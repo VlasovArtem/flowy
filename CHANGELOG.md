@@ -1,5 +1,9 @@
 # Changelog
 
+**Unreleased**
+
+- `flowy-feature`: the planning and running steps are in `planning.md` and `running.md` beside `SKILL.md`; a session loads only the phase it needs.
+
 ## 0.18.0 - 2026-12-30
 
 - Settings can be set globally in `~/.config/flowy/config.yaml` and changed with `flowy config list|get|set|unset` or the board's config screen (`c`) (ADR 0049).

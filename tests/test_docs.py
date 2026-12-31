@@ -63,16 +63,20 @@ class DocsTest(unittest.TestCase):
         self.assertIn("## Phase files", text)
         sec = text[text.index("## Phase files"):]
         rows = [l for l in sec.splitlines() if l.startswith("|") and ("planning.md" in l or "running.md" in l)]
-        want = [("Plan-only session", "planning.md"), ("fresh start", "planning.md"),
-                ("write the task files", "planning.md"), ("run a task", "running.md"),
-                ("no `tasks/<n>/0_plan.md`", "planning.md"), ("anything else", "running.md")]
+        want = [(("Plan-only session",), "planning.md"), (("fresh start", "0_specs.md", "status: approved"), "planning.md"),
+                (("write the task files", "analyze"), "planning.md"),
+                (("run a task", "verify", "report", "review the PRs", "in-progress"), "running.md"),
+                (("no `tasks/<n>/0_plan.md`", "before `in-progress`"), "planning.md"), (("anything else",), "running.md")]
         self.assertEqual(len(rows), len(want), rows)
-        for row, (fact, f) in zip(rows, want):
-            self.assertIn(fact, row)
+        for row, (facts, f) in zip(rows, want):
+            for fact in facts:
+                self.assertIn(fact, row)
             self.assertIn(f, row.split("|")[-2] if row.count("|") >= 3 else row)
         for needle in ("approve-plan", "plan-ok", "REVIEW approve-plan", "ADD-TASK", "REVISE-PLAN", "ESCALATE",
                        "compaction", "flowy-state $F orchestrator", "Plan-only"):
             self.assertIn(needle, sec)
+        cmd = sec[sec.index("flowy-state $F orchestrator"):]
+        self.assertIn("Plan-only", sec[sec.index("On every start and resume"):sec.index("flowy-state $F orchestrator") + 40] + cmd[:80])
         self.assertIn("Every orchestrator, also on start and resume:", text)
         self.assertLess(text.index("Every orchestrator, also on start and resume:"), text.index("## Phase files"))
 
@@ -83,7 +87,10 @@ class DocsTest(unittest.TestCase):
         agterm = (ROOT / "tui" / "agterm.py").read_text()
         self.assertIn("planning.md", fixer)
         self.assertIn("running.md", fixer)
-        self.assertIn("step 5 of `skills/flowy-feature/running.md`", fixer)
+        withheld = next(l for l in fixer.splitlines() if "Any new withheld comment" in l)
+        self.assertIn("as in item 5 below", withheld)
+        self.assertNotIn("skills/flowy-feature/running.md", withheld)
+        self.assertIn("answered as in step 5 of `skills/flowy-feature/running.md`", fixer)
         self.assertIn("step 3.5 of `skills/flowy-feature/planning.md`", fixer)
         self.assertIn("running.md", resume)
         self.assertIn("then `planning.md` or `running.md` by its Phase files table", resume)
@@ -403,7 +410,8 @@ class DocsTest(unittest.TestCase):
         self.assertIn("starts the tasks that are ready", resume)
         self.assertIn("claim-next", runtime)
         old = ("one runs at a time", "one tick task", "another tick task")
-        for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"), ROOT / "README.md",
+        for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"),
+                     FEATURE_DIR / "planning.md", FEATURE_DIR / "running.md", ROOT / "README.md",
                      ROOT / "cookbook" / "agterm" / "README.md"):
             text = path.read_text()
             for phrase in old:
@@ -463,7 +471,7 @@ class DocsTest(unittest.TestCase):
         self.assertNotIn("--timeout 3600", text)
         step3 = flat(text[text.index("## 3. Plan"):text.index("## 4. Task files")])
         self.assertIn("wait --any --timeout 0", step3[step3.index("3.5"):])
-        plan_only = flat(text[text.index("### Plan-only session"):text.index("## 6. Report")])
+        plan_only = flat(text[text.index("### Plan-only session"):text.index("## 5. Run the tasks")])
         self.assertIn("wait <id> --timeout 0", plan_only)
         self.assertIn("`--poll`", asking)
         self.assertIn("all tick tasks", asking)
