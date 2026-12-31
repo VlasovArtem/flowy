@@ -113,7 +113,7 @@ class FlowySpecLintTest(unittest.TestCase):
     def test_model_call_args_env_and_prompt(self):
         code, out, err = self.run_lint()
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.argv(), ["-p", "--model", "claude-haiku-5-5", "--tools", ""])
+        self.assertEqual(self.argv(), ["-p", "--model", "claude-haiku-5-5", "--tools", "", "--strict-mcp-config"])
         self.assertTrue((self.tmp / "env").exists())
         self.assertEqual((self.tmp / "env").read_text().splitlines(), [str(self.feat.resolve()), "spec-lint"])
         self.assertTrue((self.tmp / "stdin").exists())
