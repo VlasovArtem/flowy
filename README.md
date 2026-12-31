@@ -203,7 +203,7 @@ A workspace can bring its own skills in `workspaces/<name>/skills/` (linked by `
 | `flowy-state` | Writes `state.json`, the machine-readable state the board reads (locked, atomic). Includes `sync` and `stall-branch <branch>` (used by the hooks). |
 | `flowy-state-hook.py` | PostToolUse (Bash `git push` / `flowy gh pr create` / legacy `gh pr create`) and SessionEnd hook: keeps the board state in step with the session through `flowy-state`. Best effort, no model, always exits 0. |
 | `flowy-task-step` | `branch`, `commit`, `ship`, `state`, `red`: the coordinator's mechanical steps (task branch, commit, push + draft PR, stage, the RED verdict). `commit` commits only the plan's Files paths. Progress goes through `flowy-state`; a failure sets `blocked` with the error as the note, except a commit block and `red`, which write no state. No model. |
-| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `init --agterm`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `report [--since 30d]` (findings per stage and lens across the workspace). |
+| `flowy`, `flowy-setup.py` | `ws` (workspace of the current repo), `list`, `board`, `init`, `init --agterm`, `workspace add`, `workspace update <name>`, `doctor`, `runtime`, `doc-review`, `away` (see [Away mode](#away-mode)), `report [--since 30d]` (findings per stage and lens across the workspace). |
 | `flowy resume`, `flowy features` | Resume a saved feature on an available account and list active features in the current workspace. |
 | `flowy-pr-comments`, `flowy-pr-post` | Collect unresolved PR feedback of the PR owner and `review.trusted_authors`, skipping items already handled; the rest is withheld (`--show` prints it on your terminal). Post only the replies marked approved, and never resolve threads. |
 
@@ -405,6 +405,26 @@ flowy automation bug list --workspace my-service   # review proposed bug reports
 ```
 
 Replace `my-service` with the workspace name. Schedule `poll` with cron or launchd for repeated checks. Bug reports require approval before filing. See [automation mode](docs/adr/0024-automation-mode.md).
+
+### Away mode
+
+Away mode lets a second model review and approve plans while you are away, for a limited time and budget. It is off by default and **still being tested**; see the limits below.
+
+```sh
+flowy away on --for 8h --budget 5 --approve-plans   # start a grant: shows the permission rules, then asks for `yes`
+flowy away status                                   # the grant, its approvals and decisions
+flowy away off                                      # end it early and remove the rules it added
+```
+
+Current limits:
+
+- The permission test is still open ([#872](https://github.com/VlasovArtem/flowy/issues/872)), so a run may still stop at a permission check. Do not rely on it for unattended work yet.
+- Run `on` yourself, in a terminal outside an agent session. The duration (at most 72h) and the budget in USD are required.
+- Some plans still wait for you: the [routing rules](docs/adr/0074-rule-based-routing-of-plan-approvals.md) reserve them for the developer.
+- `--merge` has no effect yet.
+- A grant guards against mistakes. It is not a security boundary, because agents run as your user.
+
+Plans approved this way are marked as not approved by a human. See [Away grants](docs/trust-boundaries.md#away-grants) and [ADR 0073](docs/adr/0073-away-mode-grant.md).
 
 ## Board (`flowy board`)
 
