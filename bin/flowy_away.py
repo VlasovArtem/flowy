@@ -13,6 +13,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,8 +44,9 @@ def grant_path() -> pathlib.Path:
     return pathlib.Path.home() / ".config" / "flowy" / "away.json"
 
 
-def load_grant():
-    """The grant dict, or None when the file is absent, unreadable, not an object or lacks a contract field."""
+def load_raw():
+    """The grant dict as stored (cleanup reads it to remove rules), or None when absent, unreadable, not an object
+    or lacks a contract field. Not validated: use load_grant for decisions."""
     try:
         g = json.loads(grant_path().read_text())
     except (OSError, ValueError):
@@ -52,6 +54,26 @@ def load_grant():
     if not isinstance(g, dict) or any(f not in g for f in FIELDS):
         return None
     return g
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _valid(g):
+    sc = g["scopes"]
+    return (isinstance(sc, list) and bool(sc) and all(isinstance(x, str) and x in SCOPES for x in sc)
+            and _num(g["budget_usd"]) and g["budget_usd"] > 0 and _num(g["cost_baseline"])
+            and isinstance(g["workspace"], str) and bool(g["workspace"])
+            and isinstance(g["created"], str) and isinstance(g["expires"], str)
+            and isinstance(g["rules_added"], list) and isinstance(g["approvals"], list)
+            and (g["leader"] is None or isinstance(g["leader"], str)))
+
+
+def load_grant():
+    """The valid grant dict, or None when the file is absent, unreadable, malformed or has a bad field."""
+    g = load_raw()
+    return g if g is not None and _valid(g) else None
 
 
 def save_grant(g):
@@ -99,13 +121,53 @@ def update_grant(fn):
         return g2
 
 
+class CostReadError(Exception):
+    """The cost snapshots could not be read consistently."""
+
+
+def _snapshots_locked(cdir):
+    """Snapshots of one cost folder, read under the lock record() takes there (shared: recorders wait)."""
+    try:
+        fd = os.open(cdir, os.O_RDONLY)
+    except OSError as e:
+        raise CostReadError(str(e))
+    try:
+        for _ in range(100):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise CostReadError(f"cost folder busy: {cdir}")
+        out = []
+        for p in sorted(pathlib.Path(cdir).glob("*.json")):
+            try:
+                x = json.loads(p.read_text())
+            except FileNotFoundError:
+                continue  # removed while we hold the lock: not a recorder's replace
+            except (OSError, ValueError):
+                continue  # corrupt: counts 0
+            if isinstance(x, dict) and isinstance(x.get("step", ""), str) \
+                    and isinstance(x.get("session_id"), str) and isinstance(x.get("models"), dict):
+                out.append(x)
+        return out
+    finally:
+        os.close(fd)
+
+
 def recorded_cost(ws_dir) -> float:
+    """Sum of models[*].usd over the cost snapshots; raises CostReadError when a folder cannot be read safely."""
     total = 0.0
-    for s in flowy_cost_readers.load_snapshots(pathlib.Path(ws_dir) / "features"):
-        for m in (s.get("models") or {}).values():
-            u = m.get("usd") if isinstance(m, dict) else None
-            if isinstance(u, (int, float)) and not isinstance(u, bool) and math.isfinite(u):
-                total += u
+    root = pathlib.Path(ws_dir) / "features"
+    for cdir in sorted(root.glob("**/cost")):
+        if not cdir.is_dir():
+            continue
+        for s in _snapshots_locked(cdir):
+            for m in s["models"].values():
+                u = m.get("usd") if isinstance(m, dict) else None
+                if _num(u):
+                    total += u
     return total
 
 
@@ -122,7 +184,7 @@ def check(scope, workspace_dir=None, now=None):
         return False, f"the grant does not name {scope}"
     try:
         spent, budget = budget_spent(g), float(g["budget_usd"])
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, CostReadError):
         return False, "the grant budget is unreadable"
     if not spent < budget:
         return False, f"the budget is spent ({spent:g} of {budget:g} USD)"
@@ -144,7 +206,7 @@ def remove_rules(g):
 
 
 def _sweep_locked(now=None):
-    g = load_grant()
+    g = load_raw()
     if g is not None and _expired(g, now or _now()):
         remove_rules(g)
         grant_path().unlink(missing_ok=True)
@@ -177,10 +239,14 @@ def _budget(s):
 
 
 def _status_lines(g):
-    spent = budget_spent(g)
-    left = max(0.0, float(g["budget_usd"]) - spent)
+    try:
+        spent = budget_spent(g)
+        budget = float(g["budget_usd"])
+        spent_txt = f"spent {spent:g} USD, left {max(0.0, budget - spent):g} USD of {budget:g}"
+    except (TypeError, ValueError, OSError, KeyError, CostReadError) as e:
+        spent_txt = f"unreadable ({e}); treated as spent"
     lines = [f"away: on", f"scopes: {', '.join(g['scopes'])}", f"expires: {g['expires']}",
-             f"budget: spent {spent:g} USD, left {left:g} USD of {float(g['budget_usd']):g}"]
+             f"budget: {spent_txt}"]
     if "merge" in g["scopes"]:
         lines.append(MERGE_NOTE)
     return lines
@@ -213,8 +279,12 @@ def cmd_on(a):
     except flowy_config.ConfigError as e:
         return _err(str(e))
     now = _now().replace(microsecond=0)
+    try:
+        baseline = recorded_cost(ws)
+    except CostReadError as e:
+        return _err(f"cannot read the recorded cost consistently: {e}")
     g = {"id": uuid.uuid4().hex, "created": _iso(now), "expires": _iso(now + delta), "workspace": ws,
-         "scopes": scopes, "budget_usd": budget, "cost_baseline": recorded_cost(ws), "leader": a.leader,
+         "scopes": scopes, "budget_usd": budget, "cost_baseline": baseline, "leader": a.leader,
          "rules_added": [], "approvals": []}
     print(f"workspace: {ws}\nscopes: {', '.join(scopes)}\nexpires: {g['expires']}\nbudget: {budget:g} USD")
     if "merge" in scopes:
@@ -231,6 +301,8 @@ def cmd_on(a):
         _sweep_locked()
         if grant_path().exists():
             return _err("a grant appeared meanwhile: run `flowy away off` first")
+        if _now() >= _parse(g["expires"]):
+            return _err("the grant would already be expired; use a longer --for")
         save_grant(g)
         apply_rules(g)
     print("away: on")
@@ -243,7 +315,7 @@ def cmd_off(a):
         if not p.exists():
             print("away: off")
             return 0
-        g = load_grant()
+        g = load_raw()
         if g is None:
             print("flowy away: the grant file was unreadable; rules it added may remain in ~/.claude/settings.json",
                   file=sys.stderr)
@@ -256,7 +328,12 @@ def cmd_off(a):
 
 def cmd_status(a):
     g = active_grant()
-    print("\n".join(_status_lines(g)) if g else "away: off")
+    if g:
+        print("\n".join(_status_lines(g)))
+    elif grant_path().exists():
+        print("away: the grant file is unreadable or invalid (nothing is approved); run `flowy away off`")
+    else:
+        print("away: off")
     return 0
 
 

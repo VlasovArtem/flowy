@@ -162,6 +162,35 @@ class AwayGrantTest(unittest.TestCase):
         self.assertTrue(why)
         self.assertNotEqual(self.run_main("check", "approve-plans")[0], 0)
 
+    def test_malformed_grant_fails_closed(self):
+        code, _, err, _ = self.run_main("on", "--for", "1h", "--budget", "2", "--approve-plans")
+        self.assertEqual(code, 0, err)
+        good = self.grant()
+        for key, bad in (("scopes", "no-approve-plans"), ("cost_baseline", float("nan")),
+                         ("budget_usd", float("inf")), ("budget_usd", "5")):
+            self.grant_file.write_text(json.dumps({**good, key: bad}))
+            self.assertFalse(flowy_away.check("approve-plans")[0], (key, bad))
+            self.assertIn("unreadable", self.run_main("status")[1])
+        self.assertEqual(self.run_main("off")[0], 0)
+        self.assertFalse(self.grant_file.exists())
+
+    def test_cost_read_waits_for_recorder_lock(self):
+        import fcntl
+        snapshot(self.ws, "a/cost/s1.json", 1.0)
+        fd = os.open(self.ws / "features" / "a" / "cost", os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            with mock.patch("time.sleep"), self.assertRaises(flowy_away.CostReadError):
+                flowy_away.recorded_cost(self.ws)
+        finally:
+            os.close(fd)
+        self.assertEqual(flowy_away.recorded_cost(self.ws), 1.0)
+
+    def test_on_refuses_a_grant_that_is_already_expired(self):
+        code, _, err, _ = self.run_main("on", "--for", "0.01m", "--budget", "2", "--approve-plans")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.grant_file.exists())
+
     def test_budget_counts_cost_since_on(self):
         snapshot(self.ws, "a/cost/s1.json", 1.0)
         snapshot(self.ws, "a/tasks/1/cost/s2.json", 0.5)
