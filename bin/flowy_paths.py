@@ -164,3 +164,18 @@ def port_state(state, fdir):
             for k in ("refused", "closed", "reason"):
                 _port_key(req, k, r)
     return state
+
+
+def home_paths(text, home=None):
+    """(line number, path) of each absolute home path in `text`. Not implemented yet."""
+    return []
+
+
+def home_to_tilde(text, home=None):
+    """`text` with each home prefix written as ~. Not implemented yet."""
+    return text
+
+
+def is_local(rel):
+    """True when the POSIX path `rel` is a local file or folder of a feature. Not implemented yet."""
+    return False
