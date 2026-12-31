@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.helpers import BIN, clone_fixture, copy_tree, write_exec
@@ -669,6 +670,96 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         self.assertEqual(upstream, f"origin/{BRANCH}")
         t = self.task_state()
         self.assertEqual((t["stage"], t["pr"]), ("pr-review", 77))
+
+    CONTRACT_SUMMARY = {
+        "level": "heavy", "round": "r1", "outcome": "degraded", "reason": "",
+        "missing": [{"name": "adversarial", "provider": "codex", "model": "gpt-6.2-sol",
+                     "lenses": ["adversarial"], "reason": "usage-limit",
+                     "detail": "codex failed: ERROR: ...", "resets": "8:20 PM"}],
+        "fallback": {"outcome": "ok", "model": "claude/sonnet:high", "lenses": ["adversarial"],
+                     "round_dir": "x"}}
+
+    def _write_summary(self, **over):
+        run = self.task / ".run"
+        run.mkdir(exist_ok=True)
+        (run / "revmux-r1.json").write_text(json.dumps({**self.CONTRACT_SUMMARY, **over}))
+
+    def test_ship_heavy_degraded_blocks_until_accepted(self):
+        self._on_task_branch_with_commit()
+        (self.task / "0_plan.md").write_text(PLAN.replace("review: standard", "review: heavy"))
+        self._write_summary()
+        copy = self.root / "body-copy.md"
+        self.fake_gh('while [ $# -gt 0 ]; do\n'
+                     f'  if [ "$1" = "--body-file" ]; then cp "$2" "{copy}"; fi\n'
+                     '  shift\ndone\necho https://github.com/o/r/pull/77\n')
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                   "--title", "My title", "--no-cost")
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("SHIP-BLOCKED", out)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+        code, out, err = self.step("accept-review", "--task-dir", str(self.task),
+                                   "--text", "accept the single-provider review")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("ACCEPT-OK digest=", out)
+        accepted = json.loads((self.task / ".run" / "review-accepted.json").read_text())
+        self.assertRegex(accepted["digest"], r"^[0-9a-f]{64}$")
+        self.assertEqual(accepted["text"], "accept the single-provider review")
+        code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                   "--title", "My title", "--no-cost")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("SHIP-OK pr=77", out)
+        create = [c for c in self.calls(self.gh_log) if c.startswith("pr create")]
+        self.assertEqual(len(create), 1)
+        self.assertIn("--draft", create[0])
+        self.assertIn("--body-file", create[0])
+        body = copy.read_text()
+        self.assertEqual(body.count("<!-- flowy:review-gap -->"), 1)
+        self.assertIn("adversarial (codex, gpt-6.2-sol) missing; filled by claude/sonnet:high.", body)
+
+    def test_ship_aborts_when_newer_attempt_blocks_while_waiting_for_input(self):
+        self._on_task_branch_with_commit()
+        self._write_summary(level="standard")
+        self.fake_gh("echo https://github.com/o/r/pull/77\n")
+        proc = subprocess.Popen([str(BIN / "flowy-task-step"), "ship", "--task-dir", str(self.task),
+                                 "--repo", str(self.repo), "--title", "My title", "--body-file", "-", "--no-cost"],
+                                cwd=self.repo, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        try:
+            time.sleep(2)  # ship is past its gate and waits for stdin
+            run = self.task / ".run"
+            newer = run / "revmux-r1-retry.json"
+            newer.write_text(json.dumps({**self.CONTRACT_SUMMARY, "outcome": "paused"}))
+            os.utime(newer, (4102444800, 4102444800))
+            out, err = proc.communicate("body\n", timeout=60)
+        finally:
+            proc.kill()
+        self.assertNotEqual(proc.returncode, 0, out + err)
+        self.assertIn("SHIP-BLOCKED", out)
+        self.assertEqual((self.calls(self.push_log), self.calls(self.gh_log)), ([], []))
+
+    def test_ship_existing_pr_gets_review_section_once(self):
+        self._on_task_branch_with_commit()
+        self._write_summary(level="standard")
+        live = self.root / "live-body.md"
+        live.write_text("Existing text\n\n## Visual check\n\nshot\n")
+        self.fake_gh('case "$2" in\n'
+                     "  create) echo 'a pull request for branch \"x\" already exists:' >&2\n"
+                     "          echo https://github.com/o/r/pull/55 >&2; exit 1;;\n"
+                     f'  view) python3 -c \'import json,sys; print(json.dumps({{"body": open(sys.argv[1]).read()}}))\' "{live}";;\n'
+                     '  edit) while [ $# -gt 0 ]; do\n'
+                     f'          if [ "$1" = "--body-file" ]; then cp "$2" "{live}"; fi; shift; done;;\n'
+                     "esac\n")
+        for _ in range(2):
+            code, out, err = self.step("ship", "--task-dir", str(self.task), "--repo", str(self.repo),
+                                       "--title", "My title", "--no-cost")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("SHIP-OK pr=55", out)
+            body = live.read_text()
+            self.assertEqual(body.count("<!-- flowy:review-gap -->"), 1, body)
+            self.assertIn("adversarial (codex, gpt-6.2-sol) missing; filled by claude/sonnet:high.", body)
+            self.assertTrue(body.startswith("Existing text\n"))
+            self.assertIn("## Visual check\n\nshot\n", body)
+        self.assertTrue(any(c.startswith("pr edit") for c in self.calls(self.gh_log)))
 
     def test_ship_marks_ai_approved_plan(self):
         self._on_task_branch_with_commit()

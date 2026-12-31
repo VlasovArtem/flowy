@@ -22,6 +22,7 @@ import flowy_skills  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_wscmds  # noqa: E402
 import flowy_design  # noqa: E402
+import flowy_review_gap  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 SETTINGS = HOME / ".claude" / "settings.json"
 TTY = sys.stdin.isatty()
@@ -2326,6 +2327,14 @@ def cmd_doctor(o):
             check(f"[{n}] revmux CLI", has_revmux, "install revmux, or set review.engine: auto|builtin")
         elif rev_engine == "auto":
             note(f"[{n}] review engine: {'revmux (installed)' if has_revmux else 'builtin (revmux not on PATH)'}")
+        rev_revmux = review_cfg.get("revmux") if isinstance(review_cfg.get("revmux"), dict) else {}
+        if rev_revmux.get("fallback_model") is not None:
+            try:
+                flowy_review_gap.parse_fallback_model(rev_revmux.get("fallback_model"))
+                fb_err = ""
+            except ValueError as err:
+                fb_err = str(err)
+            check(f"[{n}] review.revmux.fallback_model", not fb_err, fb_err)
         for t in cfg.get("trackers") or []:
             if t.get("type") == "jira":
                 note(f"[{n}] jira {t.get('project')}: needs the Atlassian MCP server in Claude Code (/mcp)")

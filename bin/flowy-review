@@ -10,8 +10,10 @@ Subcommands:
                                 context/accepted-findings.md for a follow-up round to check
                                 Exit 0 only when this invocation produced a usable report.md and
                                 findings.json (revmux itself exiting 0 or 1), else 1. The summary
-                                <task-dir>/.run/revmux-<round>.json has outcome (ok | failed),
-                                reason and revmux's raw rc. With FLOWY_AGENT set the summary also records
+                                <task-dir>/.run/revmux-<round>.json has outcome (ok | degraded |
+                                paused | failed), reason and revmux's raw rc. Exit codes: 0 (ok,
+                                degraded: a reviewer was missing, see `missing`), 1 (failed),
+                                3 (paused: Claude is out of usage; board need task-<n>). With FLOWY_AGENT set the summary also records
                                 `agent` (the selector's provider); an unknown Codex profile fails instead of starting a mixed review.
 
 Config in flowy.yaml (all optional):
@@ -31,6 +33,15 @@ Config in flowy.yaml (all optional):
       auto_exit: 3s             # TUI auto-exit delay when running in a TTY
       no_tui: false             # always pass --no-tui
       args: []                  # extra revmux CLI flags
+      fallback_model: auto      # auto | none | <executor>/<model>[:<effort>] (never codex)
+
+When only non-Claude reviewers are missing and a Claude reviewer finished, one more revmux run starts in
+its own revmux task `<task>-fallback` with a generated profile `<profile>-fallback` whose roster holds only the
+missing reviewers' lenses on `fallback_model` (auto: claude/opus:high when a finished `bugs` reviewer ran on a
+sonnet model, else claude/sonnet:high; none: no second run). It does not see the first run's findings. Its findings
+and report are merged into merged-findings.json and merged-report.md in the first round dir, which the summary
+names; `fallback` records its outcome, model, lenses and round dir. When it fails the round is failed with
+`fallback_failed` and is not retried automatically. An invalid value stops `run` before revmux starts.
 """
 import argparse
 import json
@@ -40,10 +51,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 FL = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FL / "bin"))
 from flowy_launch import script_argv  # noqa: E402
+import flowy_review_gap as gap  # noqa: E402
 
 DEFAULT_PROFILES = {
     "fast": "focused",
@@ -274,20 +287,34 @@ def check_findings(path, before):
     return None
 
 
-def finish_round(notify, summary_file, summary, error):
-    """Write the summary, notify, and return the exit code. `error` is (code, message) or None."""
+def finish_round(notify, summary_file, summary, error, outcome=None):
+    """Write the summary, notify, and return the exit code. `error` is (code, message) or None.
+
+    `outcome` is ok (default), degraded or paused; an error always means failed."""
     code, message = error or ("", "")
-    summary["outcome"] = "failed" if error else "ok"
+    outcome = "failed" if error else (outcome or "ok")
+    summary["outcome"] = outcome
     summary["reason"] = f"{code}: {message}; {FAILED_ADVICE}" if error else ""
-    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+    if code == "fallback_failed":
+        summary["reason"] = f"fallback_failed: {message}; not retried automatically, report the task blocked"
     head = f"round={summary['round']} level={summary['level']} profile={summary['profile']}"
+    names = ",".join(m["name"] for m in summary.get("missing") or [])
+    if outcome == "paused":
+        resets = next((m["resets"] for m in summary["missing"] if m.get("resets")), "") or "-"
+        summary["reason"] = "usage_limit: a reviewer is out of usage"
+        summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+        notify_agterm(notify, f"REVMUX-PAUSED {head} missing={names} resets={resets}")
+        print(f"flowy-review: paused, out of usage: {names} (resets {resets})", file=sys.stderr)
+        return 3
+    summary_file.write_text(json.dumps(summary, indent=2) + "\n")
     if error:
         notify_agterm(notify, f"REVMUX-FAILED {head} rc={summary['rc']} reason={code}")
         print(f"flowy-review: {summary['reason']}", file=sys.stderr)
         return 1
+    extra = f" missing={names}" if outcome == "degraded" else ""
     notify_agterm(
         notify,
-        f"REVMUX-DONE {head} report={summary['report_md']} findings={summary['findings_json']}",
+        f"REVMUX-DONE {head} report={summary['report_md']} findings={summary['findings_json']}{extra}",
     )
     return 0
 
@@ -310,6 +337,196 @@ def cmd_level(args):
     return 0
 
 
+def write_round_inputs(paths, task_name, feature_dir, task_dir, repo, base, level, profile, range_spec, accepted,
+                       accepted_path):
+    """Write task.md, scope.md, goal.md, profile.md and fill context/ of a revmux round; returns task.md's text."""
+    context_dir = pathlib.Path(paths["context"])
+    context_dir.mkdir(parents=True, exist_ok=True)
+    args_range, args_accepted = range_spec, accepted_path
+    diff_spec = args_range if args_range else f"origin/{base}...HEAD"
+    diff_cmd = f"git diff {diff_spec}"
+    _, diff_stat, _ = run_capture("git", "diff", "--stat", diff_spec, cwd=repo)
+    _, branch, _ = run_capture("git", "branch", "--show-current", cwd=repo)
+
+    # 1. task.md
+    task_md = (
+        f"# Review: {task_name}\n\n"
+        f"- Feature: `{feature_dir.name}`\n"
+        f"- Task dir: `{task_dir}`\n"
+        f"- Branch: `{branch or 'HEAD'}` (base: `{base}`)\n"
+        f"- Flowy review level: `{level}` -> revmux profile: `{profile}`\n"
+    )
+    pathlib.Path(paths["task_file"]).write_text(task_md)
+
+    # 2. scope.md
+    scope_parts = [
+        "# Scope\n",
+        f"Diff command (run from workdir `{repo}`):\n\n```sh\n{diff_cmd}\n```\n",
+        "Review the diff plus its blast radius (callers, sibling code paths, tests). "
+        "Do not review unrelated parts of the repository.\n",
+    ]
+    if diff_stat:
+        scope_parts.append(f"## Diff stat\n\n```\n{diff_stat}\n```\n")
+    scope_parts.append(CALLER_TRACE_NOTE)
+    if accepted:
+        scope_parts.append(
+            "## Accepted findings from earlier rounds\n\n"
+            "Check that each fix closes its finding: see `context/accepted-findings.md`.\n"
+        )
+    pathlib.Path(paths["scope"]).write_text("\n".join(scope_parts))
+
+    # 3. goal.md (inline task plan; reference full feature specs in context/ to avoid prompt bloat)
+    plan_file = task_dir / "0_plan.md"
+    specs_file = feature_dir / "0_specs.md"
+    goal_parts = [
+        "# Goal\n",
+        "Verify that every acceptance criterion (AC) for this task is implemented correctly "
+        "and covered by meaningful tests (assertions beyond 'no error', failure paths, edge cases).\n",
+    ]
+    plan_text = read_text(plan_file)
+    if plan_text:
+        goal_parts.append(f"## Task plan (`{plan_file.name}`)\n\n{plan_text}\n")
+    if specs_file.is_file():
+        goal_parts.append(
+            "## Feature specs\n\n"
+            f"Full feature specs are at `context/{specs_file.name}` if broader context is needed.\n"
+        )
+    pathlib.Path(paths["goal"]).write_text("\n".join(goal_parts))
+
+    # 4. profile.md (point to repo guides instead of duplicating files auto-loaded by agents)
+    guides = [g for g in ("CLAUDE.md", "AGENTS.md") if (repo / g).is_file()]
+    if guides:
+        pathlib.Path(paths["profile"]).write_text(
+            "Repo guides in workdir (already auto-loaded by agents; follow their conventions): "
+            + ", ".join(guides)
+            + "\n"
+        )
+    else:
+        pathlib.Path(paths["profile"]).write_text("none provided\n")
+
+    # 5. context/ (copies for direct file access)
+    for src, dest_name in ((plan_file, "0_plan.md"), (specs_file, "0_specs.md")):
+        if src.is_file():
+            shutil.copy2(src, context_dir / dest_name)
+    if accepted:
+        shutil.copyfile(args_accepted, context_dir / "accepted-findings.md")
+
+    return task_md
+
+
+def strip_flags(extras, names):
+    """`extras` without the given flags, in both `--x=v` and `--x v` forms."""
+    out, skip = [], False
+    for a in extras:
+        if skip:
+            skip = False
+        elif a in names:
+            skip = True
+        elif a.split("=", 1)[0] in names and "=" in a:
+            pass
+        else:
+            out.append(a)
+    return out
+
+
+def flag_value(extras, name):
+    value = None
+    for i, a in enumerate(extras):
+        if a == name and i + 1 < len(extras):
+            value = extras[i + 1]
+        elif a.startswith(name + "="):
+            value = a.split("=", 1)[1]
+    return value
+
+
+def prepare_fallback_config(rb, extras, repo, tasks_run_dir, profile, fb_profile, missing, model):
+    """Copy the revmux config folder to `tasks_run_dir` with a profile whose roster holds only the missing reviewers."""
+    src = flag_value(extras, "--config-dir")
+    dest = pathlib.Path(tasks_run_dir)
+    shutil.rmtree(dest, ignore_errors=True)
+    if src is not None:
+        src = str((repo / src) if not os.path.isabs(src) else src)  # revmux ran with cwd=repo
+    elif (repo / ".revmux").is_dir():
+        src = str(repo / ".revmux")
+    if src is not None:
+        shutil.copytree(src, dest)
+    else:
+        dest.mkdir(parents=True)
+    prof_dir = dest / "prompts" / "profiles"
+    prof_file = prof_dir / f"{profile}.md"
+    if prof_file.is_file():
+        text = prof_file.read_text(encoding="utf-8")
+    else:
+        # a partial config folder: the profile comes from revmux's embedded defaults, overrides stay
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([rb, "--dump-defaults", tmp], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise OSError(f"revmux --dump-defaults failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+            text = (pathlib.Path(tmp) / "prompts" / "profiles" / f"{profile}.md").read_text(encoding="utf-8")
+    prof_dir.mkdir(parents=True, exist_ok=True)
+    (prof_dir / f"{fb_profile}.md").write_text(gap.fallback_profile(text, fb_profile, missing, model), encoding="utf-8")
+    return dest
+
+
+def run_fallback(rb, model, summary, missing, repo, tasks_dir, task_name, round_name, profile, extras, no_verify,
+                 use_no_tui, auto_exit, inputs, first, run_dir):
+    """The one fallback revmux run: the missing reviewers' lenses on `model`, in its own revmux task.
+
+    Returns "" when it worked (merged files written, summary updated), else why it failed. Never runs twice."""
+    feature_dir, task_dir, base, level, range_spec, accepted, accepted_path = inputs
+    report_md, findings_json = first
+    lenses = []
+    for m in missing:
+        lenses.extend(l for l in m.get("lenses") or [] if l not in lenses)
+    fb = summary["fallback"] = {"outcome": "failed", "model": model, "lenses": lenses, "round_dir": ""}
+    fb_task = f"{task_name}-fallback"
+    profile = flag_value(extras, "--profile") or profile  # revmux takes the last --profile
+    fb_profile = f"{profile}-fallback"
+    try:
+        cfg_copy = prepare_fallback_config(rb, extras, repo, pathlib.Path(run_dir) / f"revmux-fallback-{round_name}",
+                                           profile, fb_profile, missing, model)
+        r = subprocess.run([rb, "--tasks-dir", str(tasks_dir), "--task", fb_task, "--run", round_name, "new"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return f"revmux new failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}"
+        paths = json.loads(r.stdout)
+        round_dir = pathlib.Path(paths["round_dir"])
+        fb["round_dir"] = str(round_dir)
+        write_round_inputs(paths, fb_task, feature_dir, task_dir, repo, base, level, fb_profile, range_spec, accepted,
+                           accepted_path)
+        cmd = [rb, "--tasks-dir", str(tasks_dir), "--task", fb_task, "--run", round_name, "--workdir", str(repo),
+               "--profile", fb_profile, "--config-dir", str(cfg_copy), "--markdown"]
+        if no_verify:
+            cmd.append("--no-verify")
+        cmd.extend(["--no-tui"] if use_no_tui else ["--auto-exit", auto_exit])
+        cmd.extend(strip_flags(extras, ("--config-dir", "--profile", "--lenses")))
+        fb_report, fb_findings = round_dir / "report.md", round_dir / "findings.json"
+        before = (snapshot(fb_report), snapshot(fb_findings), gap.snapshot_round(round_dir))
+        rc = subprocess.run(cmd, cwd=repo).returncode
+        if rc not in (0, 1):
+            return f"the fallback run exited with {rc}"
+        err = check_report(fb_report, before[0]) or check_findings(fb_findings, before[1])
+        if err:
+            return f"the fallback run: {err[1]}"
+        manifest, events, _ = gap.read_round(round_dir, before[2])
+        again = gap.missing_entries(manifest, events)
+        if again:
+            return "the fallback reviewer is missing too: " + ", ".join(m["name"] for m in again)
+        first_data = json.loads(findings_json.read_text(encoding="utf-8"))
+        second_data = json.loads(fb_findings.read_text(encoding="utf-8"))
+        merged = {**first_data, "findings": gap.merge_findings(first_data["findings"], second_data["findings"])}
+        merged_findings = findings_json.parent / "merged-findings.json"
+        merged_report = report_md.parent / "merged-report.md"
+        merged_findings.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        merged_report.write_text(gap.merge_reports(report_md.read_text(encoding="utf-8"),
+                                                   fb_report.read_text(encoding="utf-8"), model), encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"the fallback run could not run: {exc}"
+    summary.update(findings_json=str(merged_findings), report_md=str(merged_report))
+    fb["outcome"] = "ok"
+    return ""
+
+
 def cmd_run(args):
     rb = revmux_bin()
     if not rb:
@@ -323,6 +540,10 @@ def cmd_run(args):
     cfg = load_review_config(cwd=repo)
     rm_cfg = cfg.get("revmux") if isinstance(cfg.get("revmux"), dict) else {}
     level = (args.level or cfg.get("default") or "standard").strip().lower()
+    try:
+        gap.parse_fallback_model(rm_cfg.get("fallback_model"))
+    except ValueError as exc:
+        sys.exit(f"flowy-review: {exc}")
 
     task_dir_arg = args.task_dir or os.environ.get("FLOWY_TASK_DIR")
     if not task_dir_arg:
@@ -396,75 +617,8 @@ def cmd_run(args):
             sys.exit(f"flowy-review: {new_error}")
         return finish_round(args.notify, summary_file, summary, ("new_failed", new_error))
 
-    context_dir.mkdir(parents=True, exist_ok=True)
-
-    diff_spec = args.range if args.range else f"origin/{base}...HEAD"
-    diff_cmd = f"git diff {diff_spec}"
-    _, diff_stat, _ = run_capture("git", "diff", "--stat", diff_spec, cwd=repo)
-    _, branch, _ = run_capture("git", "branch", "--show-current", cwd=repo)
-
-    # 1. task.md
-    task_md = (
-        f"# Review: {task_name}\n\n"
-        f"- Feature: `{feature_dir.name}`\n"
-        f"- Task dir: `{task_dir}`\n"
-        f"- Branch: `{branch or 'HEAD'}` (base: `{base}`)\n"
-        f"- Flowy review level: `{level}` -> revmux profile: `{profile}`\n"
-    )
-    pathlib.Path(paths["task_file"]).write_text(task_md)
-
-    # 2. scope.md
-    scope_parts = [
-        "# Scope\n",
-        f"Diff command (run from workdir `{repo}`):\n\n```sh\n{diff_cmd}\n```\n",
-        "Review the diff plus its blast radius (callers, sibling code paths, tests). "
-        "Do not review unrelated parts of the repository.\n",
-    ]
-    if diff_stat:
-        scope_parts.append(f"## Diff stat\n\n```\n{diff_stat}\n```\n")
-    scope_parts.append(CALLER_TRACE_NOTE)
-    if accepted:
-        scope_parts.append(
-            "## Accepted findings from earlier rounds\n\n"
-            "Check that each fix closes its finding: see `context/accepted-findings.md`.\n"
-        )
-    pathlib.Path(paths["scope"]).write_text("\n".join(scope_parts))
-
-    # 3. goal.md (inline task plan; reference full feature specs in context/ to avoid prompt bloat)
-    plan_file = task_dir / "0_plan.md"
-    specs_file = feature_dir / "0_specs.md"
-    goal_parts = [
-        "# Goal\n",
-        "Verify that every acceptance criterion (AC) for this task is implemented correctly "
-        "and covered by meaningful tests (assertions beyond 'no error', failure paths, edge cases).\n",
-    ]
-    plan_text = read_text(plan_file)
-    if plan_text:
-        goal_parts.append(f"## Task plan (`{plan_file.name}`)\n\n{plan_text}\n")
-    if specs_file.is_file():
-        goal_parts.append(
-            "## Feature specs\n\n"
-            f"Full feature specs are at `context/{specs_file.name}` if broader context is needed.\n"
-        )
-    pathlib.Path(paths["goal"]).write_text("\n".join(goal_parts))
-
-    # 4. profile.md (point to repo guides instead of duplicating files auto-loaded by agents)
-    guides = [g for g in ("CLAUDE.md", "AGENTS.md") if (repo / g).is_file()]
-    if guides:
-        pathlib.Path(paths["profile"]).write_text(
-            "Repo guides in workdir (already auto-loaded by agents; follow their conventions): "
-            + ", ".join(guides)
-            + "\n"
-        )
-    else:
-        pathlib.Path(paths["profile"]).write_text("none provided\n")
-
-    # 5. context/ (copies for direct file access)
-    for src, dest_name in ((plan_file, "0_plan.md"), (specs_file, "0_specs.md")):
-        if src.is_file():
-            shutil.copy2(src, context_dir / dest_name)
-    if accepted:
-        shutil.copyfile(args.accepted, context_dir / "accepted-findings.md")
+    task_md = write_round_inputs(paths, task_name, feature_dir, task_dir, repo, base, level, profile, args.range,
+                                 accepted, args.accepted)
 
     # Build revmux invocation
     use_no_tui = bool(args.no_tui or rm_cfg.get("no_tui") or not sys.stdout.isatty())
@@ -479,7 +633,8 @@ def cmd_run(args):
         "--profile", profile,
         "--markdown",
     ]
-    if level == "fast" and not args.profile and not rm_cfg.get("verify_fast"):
+    no_verify = bool(level == "fast" and not args.profile and not rm_cfg.get("verify_fast"))
+    if no_verify:
         cmd.append("--no-verify")
     if use_no_tui:
         cmd.append("--no-tui")
@@ -487,8 +642,8 @@ def cmd_run(args):
         cmd.extend(["--auto-exit", auto_exit])
 
     extra_args = rm_cfg.get("args")
-    if isinstance(extra_args, list):
-        cmd.extend(str(a) for a in extra_args if a)
+    extras = [str(a) for a in extra_args if a] if isinstance(extra_args, list) else []
+    cmd.extend(extras)
     if args.extra:
         cmd.extend(args.extra)
 
@@ -511,6 +666,7 @@ def cmd_run(args):
         return 0
 
     before_report, before_findings = snapshot(report_md), snapshot(findings_json)
+    before_meta = gap.snapshot_round(round_dir)
     exit_error = None
     try:
         if agent and agent != "codex" and profile != fallback_profile:
@@ -545,7 +701,37 @@ def cmd_run(args):
         report_md="" if report_error else str(report_md),
         findings_json="" if findings_error else str(findings_json),
     )
-    return finish_round(args.notify, summary_file, summary, exit_error or report_error or findings_error)
+    error = exit_error or report_error or findings_error
+    manifest, events, warnings = gap.read_round(round_dir, before_meta)
+    missing = gap.missing_entries(manifest, events)
+    if not missing:
+        for w in warnings:
+            if "not found" not in w and "not rewritten" not in w:  # an absent manifest is the normal case
+                print(f"flowy-review: warning: {w}", file=sys.stderr)
+        return finish_round(args.notify, summary_file, summary, error)
+    for w in warnings:
+        print(f"flowy-review: warning: {w}", file=sys.stderr)
+    summary["missing"] = missing
+    summary["fallback"] = None
+    outcome, code = gap.decide(missing, gap.finished(manifest, missing))
+    names = ", ".join(m["name"] for m in missing)
+    if outcome == "paused":
+        if not gap.raise_need(feature_dir, task_dir.name, gap.need_text(task_dir.name, missing)):
+            print("flowy-review: warning: the board need could not be written", file=sys.stderr)
+        return finish_round(args.notify, summary_file, summary, None, "paused")
+    if outcome == "failed" and not error:
+        error = (code, f"{names} missing")
+    model = None if error else gap.plan_fallback(rm_cfg, outcome, gap.finished(manifest, missing))
+    if model:
+        why = run_fallback(
+            rb=rb, model=model, summary=summary, missing=missing, repo=repo, tasks_dir=tasks_dir, task_name=task_name,
+            round_name=round_name, profile=profile, extras=[*extras, *(args.extra or [])], no_verify=no_verify,
+            use_no_tui=use_no_tui, auto_exit=auto_exit, inputs=(feature_dir, task_dir, base, level, args.range,
+                                                                accepted, args.accepted),
+            first=(report_md, findings_json), run_dir=pathlib.Path(task_dir_arg).absolute() / ".run")
+        if why:
+            return finish_round(args.notify, summary_file, summary, ("fallback_failed", why))
+    return finish_round(args.notify, summary_file, summary, error, outcome)
 
 
 def main():
