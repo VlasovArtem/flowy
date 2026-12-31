@@ -1590,6 +1590,31 @@ def parse_tracker(spec):
     sys.exit(f"flowy: unknown tracker {spec} (jira:<PROJECT> | github[:owner/repo] | none)")
 
 
+LOCAL_IGNORES = ("**/state.local.json", "flowy.local.yaml", "**/.run/", "**/inbox/", "**/outcome/",
+                 "**/validate/logs/", "**/visual/", "**/cost/*.json", "*.lock", "*.tmp")
+LOCAL_PROBES = ("features/f/state.local.json", "flowy.local.yaml", "features/f/.run/x",
+                "features/f/tasks/1/.run/x", "features/f/inbox/x", "features/f/outcome/x",
+                "features/f/tasks/1/validate/logs/x", "features/f/tasks/1/visual/x", "features/f/cost/x.json",
+                "features/f/tasks/1/cost/x.json", "features/f/.state.lock", "features/f/coordinator.lock",
+                "features/f/state.json.tmp")
+
+
+def missing_ignore_lines(text):
+    return []
+
+
+def in_git(ws_dir):
+    return False
+
+
+def add_ignore_lines(ws_dir, lines):
+    return None
+
+
+def local_file_problems(ws_dir):
+    return []
+
+
 def cmd_workspace_add(o):
     if getattr(o, 'path', None):
         return cmd_workspace_add_path(o)

@@ -338,6 +338,65 @@ class FlowyAccountsTest(unittest.TestCase):
                     self.assertEqual(config.read_text(), bad)
 
     @unittest.skipUnless(shutil.which("yq"), "workspace updates require yq")
+    def test_workspace_update_adds_ignore_lines(self):
+        setup = test_flowy_setup.FlowySetupTest()._load()
+        old_example = (".idea/\n.DS_Store\n# per-session runtime files: filled briefs, launch scripts, Codex findings\n"
+                       "**/.run/\n# raw cost snapshots (cost.md is the rendered summary)\n**/cost/*.json\n"
+                       "# raw check logs\n**/validate/logs/\n# credentials\n.env.*\n!.env.example\n"
+                       "# created test data (holds test user passwords)\n**/testdata/\n.venv/\n**/.state.lock\n"
+                       "__pycache__/\n")
+
+        def args(**over):
+            base = dict(name="work", yes=True, print_only=False, claude_account=None, github=None,
+                        gh_account=None, tracker=None, base=None, integration=None, branch=None,
+                        second_reviewer=None, second_model=None, implementer=None, judge=None, budget=None)
+            return types.SimpleNamespace(**{**base, **over})
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            ws = home / "work"
+            ws.mkdir()
+            subprocess.run(["git", "init", "-q", str(ws)], check=True)
+            config = ws / "flowy.yaml"
+            config.write_text("repo: ~/service\n")
+            ignore = ws / ".gitignore"
+            ignore.write_text(old_example + "custom.txt\n# **/inbox/\n**/.run/   \n")
+            before = ignore.read_text()
+            with (patch.object(setup, "HOME", home), patch.object(setup, "WSROOT", home),
+                  patch.dict(os.environ, {"XDG_CONFIG_HOME": directory})):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(setup.cmd_workspace_update(args(print_only=True)), 0)
+                self.assertIn("Planned: add to .gitignore:", out.getvalue())
+                self.assertIn("**/state.local.json", out.getvalue())
+                self.assertEqual(ignore.read_text(), before)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(setup.cmd_workspace_update(args()), 0)
+                text = ignore.read_text()
+                lines = text.splitlines()
+                self.assertIn("custom.txt", lines)
+                for old in before.splitlines():
+                    self.assertIn(old, lines)
+                self.assertEqual(lines.count("**/inbox/"), 1)
+                self.assertEqual(len([l for l in lines if l.strip() == "**/.run/"]), 1)
+                for entry in setup.LOCAL_IGNORES:
+                    self.assertIn(entry, [l.strip() for l in lines])
+                self.assertEqual(setup.missing_ignore_lines(text), [])
+                self.assertEqual(config.read_text(), "repo: ~/service\n")
+                probes = "\0".join(setup.LOCAL_PROBES) + "\0"
+                r = subprocess.run(["git", "-C", str(ws), "check-ignore", "--no-index", "--stdin", "-z"],
+                                   input=probes, capture_output=True, text=True)
+                self.assertEqual(sorted(r.stdout.split("\0")[:-1]), sorted(setup.LOCAL_PROBES))
+                shared = ["features/f/state.json", "features/f/cost.md", "features/f/events.jsonl",
+                          "features/f/tasks/1/validate/results/unit.json", "features/f/tasks/1/0_plan.md"]
+                r = subprocess.run(["git", "-C", str(ws), "check-ignore", "--no-index", "--stdin", "-z"],
+                                   input="\0".join(shared) + "\0", capture_output=True, text=True)
+                self.assertEqual(r.stdout, "")
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(setup.cmd_workspace_update(args()), 0)
+                self.assertIn("Nothing to update.", out.getvalue())
+                self.assertEqual(ignore.read_text(), text)
+
+    @unittest.skipUnless(shutil.which("yq"), "workspace updates require yq")
     def test_workspace_update_refuses_a_file_changed_after_review(self):
         setup = test_flowy_setup.FlowySetupTest()._load()
         args = types.SimpleNamespace(

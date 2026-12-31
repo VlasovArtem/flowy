@@ -398,7 +398,7 @@ class FlowySetupTest(unittest.TestCase):
         _, out = self._doctor_cookbooks({})
         self.assertFalse([l for l in out.splitlines() if l.startswith(("ok   cookbook", "FAIL cookbook"))])
 
-    def _doctor_workspace(self, commands_yaml, ws_extra="", global_yaml=None, local_yaml=None, ws_repo=None):
+    def _doctor_workspace(self, commands_yaml, ws_extra="", global_yaml=None, local_yaml=None, ws_repo=None, prepare=None):
         """Run doctor against one workspace whose repo is a git repo with a committed scripts/build.sh."""
         import contextlib, io, os, pathlib, subprocess, tempfile, types
         from unittest.mock import patch
@@ -419,6 +419,8 @@ class FlowySetupTest(unittest.TestCase):
             (ws / "flowy.yaml").write_text(f"repo: {yaml_repo}\ncommands:\n{commands_yaml}{ws_extra}")
             if local_yaml is not None:
                 (ws / "flowy.local.yaml").write_text(local_yaml.format(tmp=home, repo=repo))
+            if prepare is not None:
+                prepare(ws)
             xdg = home / "xdg"  # the developer's real global file never reaches the doctor
             if global_yaml is not None:
                 (xdg / "flowy").mkdir(parents=True)
@@ -439,6 +441,49 @@ class FlowySetupTest(unittest.TestCase):
             ):
                 rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
             return rc, buf.getvalue().splitlines()
+
+    # AC-10
+    def test_doctor_fails_on_tracked_local_file(self):
+        new_example = (BIN.parent / "examples" / "workspace.gitignore").read_text()
+        old_example = (".idea/\n.DS_Store\n# per-session runtime files: filled briefs, launch scripts, Codex findings\n"
+                       "**/.run/\n# raw cost snapshots (cost.md is the rendered summary)\n**/cost/*.json\n"
+                       "# raw check logs\n**/validate/logs/\n# credentials\n.env.*\n!.env.example\n"
+                       "# created test data (holds test user passwords)\n**/testdata/\n.venv/\n**/.state.lock\n"
+                       "__pycache__/\n")
+
+        def git(ws, *args):
+            subprocess.run(["git", "-C", str(ws), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                           check=True, capture_output=True)
+
+        def make(gitignore, tracked, force=False):
+            def prepare(ws):
+                subprocess.run(["git", "init", "-q", str(ws)], check=True)
+                (ws / ".gitignore").write_text(gitignore)
+                (ws / "features" / "f").mkdir(parents=True)
+                (ws / "features" / "f" / tracked).write_text("{}\n")
+                git(ws, "add", *(["-f"] if force else []), ".")
+                git(ws, "commit", "-q", "-m", "i")
+            return prepare
+
+        commands = "  build: scripts/build.sh\n"
+        with self.subTest("a) ignored, shared state tracked"):
+            rc, out = self._doctor_workspace(commands, prepare=make(new_example, "state.json"))
+            self.assertIn("ok   [w] local files ignored", out)
+            self.assertFalse([l for l in out if l.startswith("FAIL [w]") and "local file" in l], out)
+        with self.subTest("b) old example does not ignore"):
+            rc, out = self._doctor_workspace(commands, prepare=make(old_example, "state.json"))
+            self.assertEqual(1, rc)
+            fails = [l for l in out if l.startswith("FAIL [w] .gitignore does not ignore local files")]
+            self.assertEqual(1, len(fails), out)
+            self.assertIn("features/f/state.local.json", fails[0])
+            self.assertIn("flowy workspace update w", " ".join(out))
+            self.assertNotIn("ok   [w] local files ignored", out)
+        with self.subTest("c) tracked local file"):
+            rc, out = self._doctor_workspace(commands, prepare=make(new_example, "state.local.json", force=True))
+            self.assertEqual(1, rc)
+            fails = [l for l in out if l.startswith("FAIL [w] local file tracked: features/f/state.local.json")]
+            self.assertEqual(1, len(fails), out)
+            self.assertIn("git rm --cached features/f/state.local.json", " ".join(out))
 
     def test_bad_local_file_fails_doctor(self):
         commands = "  build: scripts/build.sh\n"
