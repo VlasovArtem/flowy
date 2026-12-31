@@ -15,6 +15,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
 
 
+def feature_skill_text():
+    """SKILL.md + planning.md + running.md of skills/flowy-feature, in that order (a missing file counts as empty)."""
+    base = ROOT / "skills" / "flowy-feature"
+    return "\n".join(p.read_text() if p.is_file() else "" for p in (base / n for n in ("SKILL.md", "planning.md", "running.md")))
+
+
 def git_repo():
     """A fresh git repo in a temp dir; the caller cleans it up via .cleanup()."""
     tmp = tempfile.TemporaryDirectory()

@@ -27,7 +27,69 @@ def tracker_paragraph(step4):
     return step4[start:end if end != -1 else len(step4)]
 
 
+FEATURE_DIR = ROOT / "skills" / "flowy-feature"
+PLANNING_HEADS = ("## 1.", "## 2.", "## 3.", "## 4.", "## 4b.", "### Plan-only session")
+RUNNING_HEADS = ("## 5.", "## 6.")
+
+
+def feature_part(name):
+    p = FEATURE_DIR / name
+    return p.read_text() if p.is_file() else ""
+
+
+def has_head(text, head):
+    return any(l.startswith(head) for l in text.splitlines())
+
+
 class DocsTest(unittest.TestCase):
+    def test_feature_phase_files_hold_their_own_steps(self):
+        parts = {n: feature_part(n) for n in ("SKILL.md", "planning.md", "running.md")}
+        for n in ("planning.md", "running.md"):
+            self.assertTrue((FEATURE_DIR / n).is_file(), n)
+        for h in PLANNING_HEADS:
+            self.assertTrue(has_head(parts["planning.md"], h), f"planning.md lacks {h}")
+            self.assertFalse(has_head(parts["running.md"], h), f"running.md has {h}")
+            self.assertFalse(has_head(parts["SKILL.md"], h), f"SKILL.md has {h}")
+        for h in RUNNING_HEADS:
+            self.assertTrue(has_head(parts["running.md"], h), f"running.md lacks {h}")
+            self.assertFalse(has_head(parts["planning.md"], h), f"planning.md has {h}")
+            self.assertFalse(has_head(parts["SKILL.md"], h), f"SKILL.md has {h}")
+        for n, t in parts.items():
+            self.assertLessEqual(len(t.splitlines()), 300, n)
+        self.assertLessEqual(len(parts["SKILL.md"].encode()), 20000)
+
+    def test_feature_skill_routes_by_phase(self):
+        text = feature_part("SKILL.md")
+        self.assertIn("## Phase files", text)
+        sec = text[text.index("## Phase files"):]
+        rows = [l for l in sec.splitlines() if l.startswith("|") and ("planning.md" in l or "running.md" in l)]
+        want = [("Plan-only session", "planning.md"), ("fresh start", "planning.md"),
+                ("write the task files", "planning.md"), ("run a task", "running.md"),
+                ("no `tasks/<n>/0_plan.md`", "planning.md"), ("anything else", "running.md")]
+        self.assertEqual(len(rows), len(want), rows)
+        for row, (fact, f) in zip(rows, want):
+            self.assertIn(fact, row)
+            self.assertIn(f, row.split("|")[-2] if row.count("|") >= 3 else row)
+        for needle in ("approve-plan", "plan-ok", "REVIEW approve-plan", "ADD-TASK", "REVISE-PLAN", "ESCALATE",
+                       "compaction", "flowy-state $F orchestrator", "Plan-only"):
+            self.assertIn(needle, sec)
+        self.assertIn("Every orchestrator, also on start and resume:", text)
+        self.assertLess(text.index("Every orchestrator, also on start and resume:"), text.index("## Phase files"))
+
+    def test_feature_step_references_name_the_file(self):
+        fixer = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
+        resume = RESUME.read_text()
+        task = (ROOT / "skills" / "flowy-task" / "SKILL.md").read_text()
+        agterm = (ROOT / "tui" / "agterm.py").read_text()
+        self.assertIn("planning.md", fixer)
+        self.assertIn("running.md", fixer)
+        self.assertIn("step 5 of `skills/flowy-feature/running.md`", fixer)
+        self.assertIn("step 3.5 of `skills/flowy-feature/planning.md`", fixer)
+        self.assertIn("running.md", resume)
+        self.assertIn("then `planning.md` or `running.md` by its Phase files table", resume)
+        self.assertIn("(its step 5, in `running.md`)", task)
+        self.assertIn("section of flowy-feature (`planning.md`)", agterm)
+
     def test_skill_runs_spec_lint_before_template(self):
         text = SKILL.read_text()
         start = text.index("## 1. Folder and specs")
