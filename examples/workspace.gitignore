@@ -14,3 +14,12 @@
 .venv/
 **/.state.lock
 __pycache__/
+# local files of a feature folder (docs/config.md, Shared and local files): machine values, the repo path
+# of this device, coordinator inbox and outcomes, screenshots, locks and temporary files
+**/state.local.json
+flowy.local.yaml
+**/inbox/
+**/outcome/
+**/visual/
+*.lock
+*.tmp
