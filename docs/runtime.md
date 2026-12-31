@@ -227,6 +227,10 @@ The board shows `coordinator running` or `coordinator stopped` in the feature ca
 
 ## Board messages (agterm)
 
+Session names: `<feature>#planner`, `<feature>#planner.<rid>` (plan-only), `<feature>#orchestrator` and `<feature>#<n>` for tasks (`bin/flowy_names.py`; characters outside `[A-Za-z0-9._# -]` become `-`).
+`flowy-state <F> orchestrator --role planner|orchestrator` and `flowy resume` rename the current agterm session to its name; a failed rename is ignored.
+Lookups use session ids, never names.
+
 Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inbox-reply-channel.md)). The asker records a need with `--reply board` and waits with `flowy-msg read`; the board records the answer or request with `flowy-state`, then sends one of these messages. A polled need (`--poll`, see [Tick](#tick)) is recorded only: no message is sent, but a new orchestrator starts when the asker and the recorded orchestrator are both gone (tick needs start a pass instead); the asker reads it with `flowy-state <F> wait <id>` or `wait --any`. The core runtime asks with AskUserQuestion and sends none.
 
 Under agterm the board also nudges ([ADR 0066](adr/0066-nudge-an-idle-session.md)): on its refresh it types one fixed line that names the need, never the answer, into the target session (the plan-only asker or task coordinator, else the recorded orchestrator, else the asker) when nobody waits for a planning answer, it was not picked up, and the session runs Claude Code with status `idle` or `completed` and an empty prompt, at most every 5 minutes and 3 times per answer (count in `<F>/.run/waiters/nudge-<id>.json`). A held nudge (`nudge held (<why>)` in the Inbox row) never types: the session is busy or asks something, has unsent text, is not Claude Code, or agterm failed; type `continue` in the session or run `/flowy-feature <feature>`.

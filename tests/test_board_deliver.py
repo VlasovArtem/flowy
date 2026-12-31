@@ -79,6 +79,17 @@ class FakeRun:
         return [argv for argv, _ in self.calls if script is None or argv[0] == script]
 
 
+class _AnyOf:
+    def __init__(self, *options):
+        self.options = options
+
+    def __eq__(self, other):
+        return other in self.options
+
+    def __repr__(self):
+        return "one of %r" % (self.options,)
+
+
 class DeliverTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -105,9 +116,11 @@ class DeliverTest(unittest.TestCase):
         return agterm.deliver(st, text, need_id=need_id, to=to, brief_kind=kind, brief_ref=ref, live=live,
                               complete=complete, run=run)
 
-    def spawn_argv(self, role, brief="answer-q1.md"):
+    def spawn_argv(self, role, brief="answer-q1.md", name=None):
+        # name=None: other tests do not pin the session name (row 5 does, with `feat#orchestrator`)
+        name = name or _AnyOf("feat", "feat#orchestrator")
         return [SPAWN, "--top", "--role", role, "--step", "orchestrator", "--profile", "coordinator",
-                "--name", "feat", "--brief", str(self.run_dir / brief)]
+                "--name", name, "--brief", str(self.run_dir / brief)]
 
     @staticmethod
     def run_roles(argvs):
@@ -161,7 +174,7 @@ class DeliverTest(unittest.TestCase):
         st = self.state("S0", since=3600)
         run = FakeRun()
         self.assertTrue(self.deliver(st, run, snapshot(exited=("S1", "S0"))))
-        self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator"),
+        self.assertEqual(run.argvs(), [self.spawn_argv("orchestrator", name="feat#orchestrator"),
                                        self.state_argv("orchestrator", "NEW-SID"),
                                        self.state_argv("answer", "q1", "--sent")])
         txt, brief = self.run_dir / "answer-q1.txt", self.run_dir / "answer-q1.md"
@@ -372,7 +385,7 @@ class DeliverTest(unittest.TestCase):
         self.assertEqual(agterm.plan_request(st, "r1", run=run), ("NEW-SID", ""))
         brief = self.run_dir / "plan-r1.md"
         self.assertEqual(run.argvs(), [[SPAWN, "--top", "--role", "planner", "--step", "plan",
-                                        "--profile", "coordinator", "--name", "feat-plan-r1", "--brief", str(brief)]],
+                                        "--profile", "coordinator", "--name", "feat#planner.r1", "--brief", str(brief)]],
                          "one spawn: no flowy-msg send, no flowy-state orchestrator")
         kwargs = run.calls[0][1]
         self.assertEqual(pathlib.Path(kwargs["cwd"]), self.repo)

@@ -24,6 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "bin"))
 
 from flowy_cleanup import AGENT_VARS  # noqa: E402
+import flowy_names  # noqa: E402
 import flowy_waiters  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 AGTERM = "agtermctl"
@@ -425,7 +426,8 @@ def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subpr
     error = ""
     for role in ("orchestrator", "coordinator"):
         argv = [*script_argv(ROOT / "bin" / "flowy-spawn"), "--top", "--role", role, "--step", "orchestrator",
-                "--profile", "coordinator", "--name", st["feature"], "--brief", str(brief_path)]
+                "--profile", "coordinator", "--name", flowy_names.session_name(st["feature"], "orchestrator"),
+                "--brief", str(brief_path)]
         done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
         if done is not None:
             sid = done.stdout.strip()
@@ -521,7 +523,8 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
         except OSError as e:
             return None, str(e)
     argv = [*script_argv(ROOT / "bin" / "flowy-spawn"), "--top", "--role", "planner", "--step", "plan",
-            "--profile", "coordinator", "--name", f"{st['feature']}-plan-{rid}", "--brief", f"{base}.md"]
+            "--profile", "coordinator", "--name", flowy_names.session_name(st["feature"], f"planner.{rid}"),
+            "--brief", f"{base}.md"]
     env = {**os.environ, "FLOWY_WS": st["_ws"], "FLOWY_TASK_DIR": str(st["_dir"])}
     done, error = _try(lambda: run(argv, cwd=repo, env=env, capture_output=True, text=True, timeout=60))
     sid = done.stdout.strip() if done is not None else ""

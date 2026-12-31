@@ -19,6 +19,7 @@ import flowy_agents  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
+import flowy_names  # noqa: E402
 import flowy_skills  # noqa: E402
 
 TERMINAL_STAGES = {"released", "done", "completed", "merged", "synced", "archived", "cancelled", "canceled", "closed"}
@@ -345,6 +346,8 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
                 else:
                     env.pop(variable, None)
             print(f"flowy: resuming {checkpoint['feature']} with {target} for {phase}", file=sys.stderr, flush=True)
+            flowy_names.rename_current(flowy_names.session_name(
+                checkpoint["feature"], "planner" if phase == "planning" else "orchestrator"), env)
             try:
                 result = subprocess.run(launch_command(provider, binary, workspace, handoff, model), cwd=repo, env=env)
             except OSError:

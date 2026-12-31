@@ -5,7 +5,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
 
   init --title T [--ticket K] [--budget USD|none] [--origin automation]
                                                create state.json (keeps it if present); records repo
-  orchestrator [session-id [pane-id]]          record the feature's orchestrator/coordinator session
+  orchestrator [session-id [pane-id]] [--role planner|orchestrator]
+                                               record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
                                                records when as top-level orchestrator_since
   stage <stage>                                feature stage: todo planning decomposition in-progress
@@ -189,6 +190,7 @@ import flowy_config  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_names  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_flow  # noqa: E402
@@ -2713,6 +2715,29 @@ def main():
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     cmd, args = rest[0], rest[1:]
+    role = None
+    if cmd in ("orchestrator", "coordinator", "session") and "--role" in args:
+        i = args.index("--role")
+        if args.count("--role") > 1:
+            die("--role given more than once")
+        if i + 1 >= len(args) or args[i + 1] not in flowy_names.ROLES:
+            die(f"--role must be one of {' '.join(flowy_names.ROLES)}")
+        role, args = args[i + 1], args[:i] + args[i + 2:]
+    if role is None:
+        return dispatch(fdir, cmd, args)
+    try:
+        dispatch(fdir, cmd, args)
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            raise
+        if not args:
+            flowy_names.rename_current(flowy_names.session_name(fdir.name, role))
+        raise
+    if not args:
+        flowy_names.rename_current(flowy_names.session_name(fdir.name, role))
+
+
+def dispatch(fdir, cmd, args):
     if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)

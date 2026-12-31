@@ -228,6 +228,28 @@ class FlowyResumeTest(ResumeBase):
         self.assertIn("already running", result.stderr)
         self.assertFalse(self.events.exists())
 
+    def test_resume_renames_current_session(self):
+        fake_bin = self.root / "fakebin"
+        fake_bin.mkdir()
+        log = self.root / "agtermctl.log"
+        write_exec(fake_bin / "agtermctl", f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexit 1\n")
+        self.env["PATH"] = f"{fake_bin}{os.pathsep}{self.env['PATH']}"
+        self.env["AGTERM_SESSION_ID"] = "S9"
+        for key in ("AGTERM_SOCKET", "AGTERM_WINDOW_ID", "FLOWY_AUTOMATION_RUN"):
+            self.env.pop(key, None)
+        planning = self.workspace / "features" / "APP-43_planning"
+        planning.mkdir()
+        (planning / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
+        for feature, role in (("APP-42_example", "orchestrator"), ("APP-43_planning", "planner")):
+            with self.subTest(feature=feature):
+                log.write_text("")
+                self.events.write_text("")
+                result = self.flowy("resume", feature)
+                self.assertEqual(result.returncode, 0, result.stderr)  # a failed rename is ignored
+                self.assertEqual(log.read_text().splitlines(),
+                                 [f"session rename {feature}#{role} --target S9"])
+                self.assertFalse(self.agent_events()[-1]["probe"])  # the agent still started
+
     def test_planners_handoff_to_fresh_cost_effective_sessions_on_same_account(self):
         cases = (
             ("codex_1", "gpt-6.2-astra", "gpt-6-luna"),
