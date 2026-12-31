@@ -423,8 +423,15 @@ def registry_lock(root=None):
 
 @contextlib.contextmanager
 def settings_lock(settings):
-    """Hold the writer lock of the Claude settings file `settings` (stub: task 3 of 872 takes the lock)."""
-    yield
+    """Hold the writer lock of the Claude settings file `settings` (lock file next to it). Not re-entrant."""
+    base = Path(settings).parent
+    base.mkdir(parents=True, exist_ok=True)
+    with open(base / ".flowy-settings.lock", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def write_pointer(name: str, target, root=None) -> Path:

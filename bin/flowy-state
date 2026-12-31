@@ -2853,6 +2853,11 @@ def send_input(fdir, cmd, event, out, st, args):
 
 
 def main():
+    try:
+        if flowy_away.grant_path().exists():
+            flowy_away.sweep()
+    except Exception as err:
+        print(f"flowy-state: away sweep failed: {err}", file=sys.stderr)
     fdir, rest = resolve_target(sys.argv[1:])
     if fdir is None or not rest:
         print(__doc__, file=sys.stderr)

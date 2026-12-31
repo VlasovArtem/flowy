@@ -1009,25 +1009,26 @@ def cmd_workspace_add_path(o):
                     continue
                 if isinstance(r, str) and r.strip() and repo_identity(r) == repo:
                     sys.exit(f"flowy: {repo} already has the workspace {taken} ({taken_dir / 'flowy.yaml'})")
-        try:
-            staged, changed = stage_workspace_grants(extra=[d])
-        except ValueError as err:
-            sys.exit(f"flowy: {err}")
-        if o.print_only:
-            print(f"would write {pointer}: {d}")
-            return 0
-        try:
-            flowy_config.write_pointer(name, d, WSROOT)
-        except (OSError, flowy_config.ConfigError) as err:
-            sys.exit(f"flowy: {err}")
-        granted = False
-        if changed:
+        with flowy_config.settings_lock(SETTINGS):
             try:
-                write_settings_atomic(staged)
-                granted = True
-            except OSError as err:
-                pointer.unlink(missing_ok=True)
-                sys.exit(f"flowy: cannot write {SETTINGS}: {err}; {pointer} was not kept")
+                staged, changed = stage_workspace_grants(extra=[d])
+            except ValueError as err:
+                sys.exit(f"flowy: {err}")
+            if o.print_only:
+                print(f"would write {pointer}: {d}")
+                return 0
+            try:
+                flowy_config.write_pointer(name, d, WSROOT)
+            except (OSError, flowy_config.ConfigError) as err:
+                sys.exit(f"flowy: {err}")
+            granted = False
+            if changed:
+                try:
+                    write_settings_atomic(staged)
+                    granted = True
+                except OSError as err:
+                    pointer.unlink(missing_ok=True)
+                    sys.exit(f"flowy: cannot write {SETTINGS}: {err}; {pointer} was not kept")
     print(f"Registered {name}: {pointer} -> {d}")
     if granted:
         print(f"  added {d} to additionalDirectories in {tilde(SETTINGS)}")
@@ -1090,15 +1091,16 @@ def apply_init_plan(*, accounts, saved_accounts, agents=None, saved_agents=None,
         if flowy_skills.create_link(s, t, replace_symlink=True):
             logs.append(f"  link {tilde(t)} -> {tilde(s)}")
     if install_hooks:
-        _, new_settings, changed = claude_settings_plan(SETTINGS)
-        if changed:
-            if SETTINGS.exists():
-                bak = SETTINGS.with_name(f"settings.json.bak-flowy-{datetime.datetime.now():%Y%m%d%H%M%S}")
-                shutil.copy2(SETTINGS, bak)
-                logs.append(f"  backup {tilde(bak)}")
-            SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-            SETTINGS.write_text(json.dumps(new_settings, indent=2) + "\n")
-            logs.append(f"  updated {tilde(SETTINGS)}")
+        with flowy_config.settings_lock(SETTINGS):
+            _, new_settings, changed = claude_settings_plan(SETTINGS)
+            if changed:
+                if SETTINGS.exists():
+                    bak = SETTINGS.with_name(f"settings.json.bak-flowy-{datetime.datetime.now():%Y%m%d%H%M%S}")
+                    shutil.copy2(SETTINGS, bak)
+                    logs.append(f"  backup {tilde(bak)}")
+                SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+                SETTINGS.write_text(json.dumps(new_settings, indent=2) + "\n")
+                logs.append(f"  updated {tilde(SETTINGS)}")
     if install_zsh_completion:
         rc = completion_pending()
         if rc:

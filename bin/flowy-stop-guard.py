@@ -36,6 +36,14 @@ def bound_dir(path):
 
 
 try:
+    if os.path.exists(os.path.expanduser("~/.config/flowy/away.json")):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import flowy_away
+        flowy_away.sweep()
+except Exception as e:
+    print(f"flowy-stop-guard: away sweep failed: {e}", file=sys.stderr)
+
+try:
     h = json.load(sys.stdin)
     if not isinstance(h, dict) or h.get("stop_hook_active"):
         sys.exit(0)
