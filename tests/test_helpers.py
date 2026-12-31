@@ -16,6 +16,9 @@ from tests import helpers
 from tests.helpers import clone_fixture, copy_tree, write, write_exec
 from tests.state_helper import read_state, state_path, write_state
 
+sys.path.insert(0, str(helpers.BIN))
+import flowy_statefile  # noqa: E402
+
 
 class HelpersTest(unittest.TestCase):
     def setUp(self):
@@ -147,8 +150,16 @@ class StateHelperTest(unittest.TestCase):
         write_state(self.tmp, data)
         self.assertEqual(read_state(self.tmp), data)
         self.assertEqual(state_path(self.tmp), self.tmp / "state.json")
-        text = (self.tmp / "state.json").read_text(encoding="utf-8")
-        self.assertEqual(text, json.dumps(data, indent=1) + "\n")
+        text = (self.tmp / "state.json").read_text(encoding="utf-8")  # raw-state-ok
+        self.assertEqual(text, json.dumps(flowy_statefile.strip(data), indent=1) + "\n")
+        local = json.loads((self.tmp / "state.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(local["dir"], os.path.realpath(self.tmp))
+        self.assertIsInstance(local["device"], str)
+        self.assertRegex(local["device"], r"^[0-9a-f]{32}$")
+        self.assertEqual((local["repo"], local["tasks"], local["needs"]),
+                         ("/r", {"1": {"session": "s", "worktree": "/w"}}, {"n": {"to": "x"}}))
+        for key in ("repo", "session", "worktree", "to"):
+            self.assertNotIn(key, text)
         self.assertFalse((self.tmp / "state.json.tmp").exists())
         other = dict(data, feature="g")
         write_state(str(self.tmp), other, home=self.tmp)

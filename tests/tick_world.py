@@ -82,7 +82,7 @@ class World:
         self.worktree = self.t / "wt"
         self.worktree.mkdir()
         write_state(self.feature, {"feature": "demo", "stage": "in-progress", "repo": str(self.worktree), "needs": [], "requests": [],
-             "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}})
+             "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}}, home=self.t)
         self.case = case
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.t), "FLOWY_TEST": "1", "FLOWY_WS": "ws",
                     "FLOWY_TICK_FAKE": "fake-agent", "FLOWY_RUNTIME": "harness", "FLOWY_NOTIFY": "off",
@@ -120,7 +120,7 @@ class World:
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
             state["tasks"]["3"].pop(key, None)
         state["tasks"]["3"]["stage"] = "todo"
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.t)
         (self.feature / "events.jsonl").unlink(missing_ok=True)
 
     def release(self, n=None):
@@ -365,7 +365,7 @@ class World:
     # -- observations
 
     def read(self):
-        return read_state(self.feature)
+        return read_state(self.feature, home=self.t)
 
     def task_state(self, n=3):
         return self.read()["tasks"][str(n)]
@@ -399,7 +399,7 @@ class World:
     def set_task(self, **fields):
         state = self.read()
         state["tasks"]["3"].update(fields)
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.t)
 
     def events(self, kind=None):
         return [r for r in flowy_events.read_events(self.feature) if kind is None or r["type"] == kind]

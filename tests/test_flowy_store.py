@@ -6,11 +6,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 from tests.helpers import BIN, register_workspace
-from tests.state_helper import read_state, write_state
+from tests.state_helper import read_local, read_shared, read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_config  # noqa: E402
@@ -50,23 +51,30 @@ def _bound_names(text):
         else:
             pairs = [(left[0], m.group(2))] if len(left) == 1 else []
         for name, expr in pairs:
-            if re.search(r"[\"']state\.json[\"']\s*\)*\s*$", expr.strip()) and name.isidentifier():
+            if re.search(r"[\"']state(\.local)?\.json[\"']\s*\)*\s*$", expr.strip()) and name.isidentifier():
                 names.add(name)
     return names
 
 
+_ACCESS = ("json.load(", "json.loads(", "open(", ".read_text(", ".write_text(", "replace(", ".with_suffix(",
+           "write_durable(")
+_NAMES = ("state.json", "state.local.json")
+
+
 def direct_reads(files):
-    """`name:line: text` of each line that parses state.json itself; `files` maps a repo-relative name to its text."""
+    """`name:line: text` of each line that reads or writes state.json or state.local.json itself; `files` maps a
+    repo-relative name to its text. A plain mention (a constant, a docstring, a .gitignore line) is not flagged."""
     found = []
     for name, text in files.items():
         bound = _bound_names(text)
         for no, line in enumerate(text.splitlines(), 1):
             if "statefile-ok" in line:
                 continue
-            bad = "state.json" in line and any(p in line for p in _PARSE)
+            bad = any(n in line for n in _NAMES) and any(p in line for p in _ACCESS)
             for n in bound:
                 if re.search(r"json\.loads?\(\s*" + re.escape(n) + r"\.read_text", line) or re.search(
-                        r"open\(\s*" + re.escape(n) + r"\b", line):
+                        r"(open|write_durable|replace)\(\s*" + re.escape(n) + r"\b", line) or re.search(
+                        r"\b" + re.escape(n) + r"\.(read_text|write_text|with_suffix)\(", line):
                     bad = True
             if bad:
                 found.append(f"{name}:{no}: {line.strip()}")
@@ -112,19 +120,34 @@ class StoreTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.dir = pathlib.Path(self._tmp.name)
+        self.dir = pathlib.Path(self._tmp.name) / "f"
+        self.dir.mkdir()
+        self._home = tempfile.TemporaryDirectory()
+        self.addCleanup(self._home.cleanup)
+        env = mock.patch.dict(os.environ, {"HOME": self._home.name})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_load_missing_is_none(self):
         self.assertIsNone(flowy_store.load(self.dir))
 
     def test_save_then_load(self):
-        flowy_store.save(self.dir, {"a": 1, "t": "ü"})
-        self.assertEqual(flowy_store.load(self.dir), {"a": 1, "t": "ü"})
-        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["state.json"])
+        data = {"a": 1, "t": "ü", "orchestrator": {"session": "S"}, "tasks": {"1": {"stage": "todo", "session": "X"}}}
+        flowy_store.save(self.dir, data)
+        self.assertEqual(flowy_store.load(self.dir), data)
+        shared = read_shared(self.dir)
+        self.assertNotIn("orchestrator", shared)
+        self.assertNotIn("session", shared["tasks"]["1"])
+        self.assertEqual(read_local(self.dir)["orchestrator"], {"session": "S"})
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["state.json", "state.local.json"])
 
     def test_save_order_is_fsync_file_replace_fsync_dir(self):
         ops = FailAt(None)
-        flowy_store.save(self.dir, {"a": 1}, ops)
+        data = {"a": 1, "tasks": {"1": {"session": "S"}}}
+        flowy_store.save(self.dir, data, ops)
+        self.assertEqual(ops.calls, ["fsync_file", "replace", "fsync_dir"] * 2)  # the local file, then state.json
+        ops = FailAt(None)
+        flowy_store.save(self.dir, dict(data, a=2), ops)  # the local file is unchanged: not rewritten
         self.assertEqual(ops.calls, ["fsync_file", "replace", "fsync_dir"])
 
     def test_failed_fsync_keeps_old_state(self):
@@ -192,6 +215,11 @@ class StateFileTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = pathlib.Path(self._tmp.name).resolve()
+        self.home = self.tmp / "devhome"
+        self.home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
         flowy_statefile._REPO_CACHE.clear()
         self.addCleanup(flowy_statefile._REPO_CACHE.clear)
         self.ws = self.tmp / "ws"
@@ -298,6 +326,153 @@ class StateFileTest(unittest.TestCase):
         }
         found = direct_reads(samples)
         self.assertEqual(sorted({f.split(":")[0] for f in found}), ["a.py", "b.py", "c.py"])
+        loc = "state.local" + ".json"
+        more = {
+            "r.py": f'raw = open(d / "{loc}").read()\n',
+            "w.py": f'p = d / "{loc}"\np.with_suffix(".tmp").write_text(x)\nos.replace(tmp, p)\n',
+            "w2.py": f'write_durable(d / "{sj}", data, ops)\n',
+            "m.py": f'LOCAL = "{loc}"\n"""The {sj} and {loc} files."""\nprint("add {loc} to .gitignore")\n',
+        }
+        found = direct_reads(more)
+        self.assertEqual(sorted({f.split(":")[0] for f in found}), ["r.py", "w.py", "w2.py"])
+
+    # -- the local file (task 4)
+
+    def _local(self, fdir, **kw):
+        data = {"dir": os.path.realpath(fdir), "device": flowy_statefile.device_id(create=True)}
+        data.update(kw)
+        flowy_statefile.local_path(fdir).write_text(json.dumps(data), encoding="utf-8")
+
+    def _old_dir(self, name, state, *, sessions=True):
+        d = self.tmp / name
+        (d / ".run").mkdir(parents=True)
+        (d / "state.json").write_text(json.dumps(state), encoding="utf-8")  # raw-state-ok
+        if sessions:
+            (d / ".run" / "sessions.jsonl").write_text("{}\n")
+        return d
+
+    def test_same_path_on_other_device_is_foreign(self):
+        old = {"repo": "/r", "orchestrator": {"session": "S"}, "tasks": {"1": {"stage": "todo", "session": "OLD"}}}
+        repo = self.tmp / "wsrepo"
+        repo.mkdir()
+        other_repo = self.tmp / "otherrepo"
+        other_repo.mkdir()
+
+        def run(label, state, *, untracked=True, common=None, local=None, sessions=True, want):
+            d = self._old_dir("old-" + label.replace(" ", "-"), state, sessions=sessions)
+            if local is not None:
+                (d / "state.local.json").write_text(json.dumps(local), encoding="utf-8")
+
+            def git(args, cwd):
+                if args[0] == "ls-files":
+                    return subprocess.CompletedProcess(args, 1 if untracked else 0, "", "")
+                if args[0] == "rev-parse":
+                    path = str(common(cwd)) if common else str(cwd)
+                    return subprocess.CompletedProcess(args, 0, path + "\n", "")
+                return subprocess.CompletedProcess(args, 1, "", "")
+
+            flowy_statefile._REPO_CACHE.clear()
+            with mock.patch.object(flowy_statefile, "_git", autospec=True, side_effect=git) as g, \
+                    mock.patch.object(flowy_statefile, "workspace_repo_of", return_value=str(repo)):
+                with self.subTest(label):
+                    self.assertEqual(flowy_statefile.status(d), want)
+                    self.assertEqual(flowy_statefile.is_foreign(d), want == "foreign")
+                    got = flowy_statefile.load(d, repo=False)
+                    if want == "legacy":
+                        self.assertEqual(got["tasks"]["1"].get("session"), "OLD")
+                    else:
+                        self.assertNotIn("session", got["tasks"]["1"])
+                    if not sessions:
+                        g.assert_not_called()
+
+        device = flowy_statefile.device_id(create=True)
+        run("other device", old, local={"dir": os.path.realpath(self.tmp / "old-other-device"), "device": "other"},
+            want="foreign")
+        run("other dir", old, local={"dir": "/elsewhere", "device": device}, want="foreign")
+        run("no sessions", old, sessions=False, want="foreign")
+        run("tracked", old, untracked=False, want="foreign")
+        old_here = dict(old, repo=str(other_repo))
+        run("other common dir", old_here, common=lambda cwd: self.tmp / ("common-" + pathlib.Path(cwd).name),
+            want="foreign")
+        run("no machine key", {"tasks": {"1": {"stage": "todo"}}}, want="foreign")
+        run("empty repo", dict(old, repo=""), want="legacy")
+        same = self.tmp / "common"
+        run("same common dir", old_here, common=lambda cwd: same, want="legacy")
+
+    def test_crash_between_writes_keeps_values(self):
+        class FailState(flowy_store.FileOps):
+            def replace(self, src, dst):
+                if pathlib.Path(dst).name == "state.json":
+                    raise OSError("replace failed")
+                super().replace(src, dst)
+
+        def tasks(**sessions):
+            return {n: {"stage": "todo", **({"session": v} if v else {})} for n, v in sessions.items()}
+
+        with self.subTest("valid local file"):
+            d = self.tmp / "crash1"
+            write_state(d, {"stage": "implementation", "tasks": tasks(**{"1": "S1"})})
+            new = {"stage": "ai-review", "tasks": tasks(**{"1": None, "2": "S2"})}
+            with self.assertRaises((OSError, flowy_statefile.StateFileError)):
+                flowy_statefile.save(d, new, durable=True, ops=FailState())
+            got = flowy_statefile.load(d, repo=False)
+            self.assertEqual(got["stage"], "implementation")
+            self.assertNotIn("session", got["tasks"]["1"])  # the cleared value does not come back
+            self.assertNotIn("2", got["tasks"])  # state.json does not know task 2 yet
+        with self.subTest("old file migrates"):
+            old = {"stage": "implementation", "orchestrator": {"session": "OLD"},
+                   "tasks": tasks(**{"1": "S1"})}
+            d = self._old_dir("crash2", old)
+            flowy_statefile._REPO_CACHE.clear()
+            self.assertEqual(flowy_statefile.status(d), "legacy")
+            new = {"stage": "ai-review", "tasks": tasks(**{"1": "S9"})}
+            with self.assertRaises((OSError, flowy_statefile.StateFileError)):
+                flowy_statefile.save(d, new, durable=True, ops=FailState())
+            self.assertEqual(flowy_statefile.status(d), "local")
+            got = flowy_statefile.load(d, repo=False)
+            self.assertEqual(got["tasks"]["1"]["session"], "S9")
+            self.assertNotIn("orchestrator", got)  # the old keys of state.json are ignored now
+
+    def test_merge_takes_machine_keys_only_from_valid_local(self):
+        shared = {"stage": "todo", "tasks": {"1": {"stage": "todo"}}, "needs": [{"id": "q1", "text": "t"}]}
+        local = {"dir": "/d", "device": "x", "stage": "released", "orchestrator": {"session": "O"},
+                 "tasks": {"1": {"session": "S", "worktree": "/w", "stage": "done"}, "9": {"session": "Z"}},
+                 "needs": {"q1": {"to": "A:B"}, "gone": {"to": "C:D"}}}
+        merged = flowy_statefile.merge(shared, local)
+        self.assertEqual(merged["stage"], "todo")
+        self.assertEqual(merged["tasks"], {"1": {"stage": "todo", "session": "S", "worktree": "/w"}})
+        self.assertEqual(merged["needs"], [{"id": "q1", "text": "t", "to": "A:B"}])
+        self.assertEqual(merged["orchestrator"], {"session": "O"})
+        self.assertNotIn("dir", merged)
+        self.assertEqual(shared["tasks"]["1"], {"stage": "todo"})  # the input is not changed
+        part_shared, part_local = flowy_statefile.split(merged, fdir=self.tmp, device="x")
+        self.assertEqual(part_shared, shared)
+        self.assertEqual(part_local["dir"], os.path.realpath(self.tmp))
+        self.assertEqual(part_local["device"], "x")
+        self.assertEqual(part_local["tasks"], {"1": {"session": "S", "worktree": "/w"}})
+        self.assertEqual(part_local["needs"], {"q1": {"to": "A:B"}})
+        self.assertNotIn("repo", flowy_statefile.split(dict(merged, repo="/r"), fdir=self.tmp, device="x",
+                                                       keep_repo=False)[1])
+        self.assertEqual(flowy_statefile.split(dict(merged, repo="/r"), fdir=self.tmp, device="x")[1]["repo"], "/r")
+        self.assertEqual(flowy_statefile.split(merged, fdir=self.tmp, device="x", adopted="T")[1]["adopted"], "T")
+        with self.subTest("device id"):
+            self.assertIsNone(flowy_statefile.device_id(home=self.tmp / "empty"))
+            first = flowy_statefile.device_id(create=True)
+            self.assertRegex(first, r"^[0-9a-f]{32}$")
+            self.assertEqual(flowy_statefile.device_id(create=True), first)
+            path = self.home / ".config" / "flowy" / "device-id"
+            self.assertEqual(path.read_text().strip(), first)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            fresh = self.tmp / "fresh"
+            got = []
+            threads = [threading.Thread(target=lambda: got.append(flowy_statefile.device_id(create=True, home=fresh)))
+                       for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(len(set(got)), 1)
+            self.assertEqual((fresh / ".config" / "flowy" / "device-id").read_text().strip(), got[0])
 
 
 if __name__ == "__main__":

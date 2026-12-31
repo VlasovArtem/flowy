@@ -430,7 +430,7 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(out["requests"], [{"request": "r1", "do": "close"}])
         self.assertEqual(out["needs"], [])
         self.assertEqual(self.raw(), before)
-        self.assertEqual(sorted(set(os.listdir(self.dir)) - {".state.lock"}), ["state.json"])  # no state.md either
+        self.assertEqual(sorted(set(os.listdir(self.dir)) - {".state.lock"}), ["state.json", "state.local.json"])  # no state.md either
 
     def test_dry_run_lists(self):
         refused = {"attempt": 1, "step": "done", "open": [], "count": 0}

@@ -128,7 +128,7 @@ class GitFixtureMixin:
             raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
 
     def task_state(self):
-        return read_state(self.feature)["tasks"]["3"]
+        return read_state(self.feature, home=self.root)["tasks"]["3"]
 
     def step(self, *args):
         r = subprocess.run([str(BIN / "flowy-task-step"), *args], cwd=self.repo, env=self.env,
@@ -153,9 +153,9 @@ class GitFixtureMixin:
 
     def set_state_branch(self, value):
         path = self.feature / "state.json"
-        st = read_state(self.feature)
+        st = read_state(self.feature, home=self.root)
         st["tasks"]["3"]["branch"] = value
-        write_state(self.feature, st)
+        write_state(self.feature, st, home=self.root)
 
     def refs(self, repo):
         out = git(repo, "show-ref").stdout
@@ -765,11 +765,11 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
     def test_ship_marks_ai_approved_plan(self):
         self._on_task_branch_with_commit()
         path = self.feature / "state.json"
-        st = read_state(self.feature)
+        st = read_state(self.feature, home=self.root)
         st.pop("github_repo", None)
         st["plan_approval"] = {"need": "approve-plan", "answer": "approved by claude-opus-5-5",
                                "ts": "2026-01-01T00:00:00Z", "approver": "claude-opus-5-5"}
-        write_state(self.feature, st)
+        write_state(self.feature, st, home=self.root)
         copy = self.root / "body-copy.md"
         self.fake_gh('while [ $# -gt 0 ]; do\n'
                      f'  if [ "$1" = "--body-file" ]; then cp "$2" "{copy}"; fi\n'
@@ -925,7 +925,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
         self.assertNotEqual(self.root, old_root)
         self.assertEqual(self.refs(template_origin), template_refs)
         self.assertNotIn("edited", (self.feature / "state.json").read_text())  # raw-state-ok
-        self.assertEqual(read_state(self.feature)["repo"], str(self.repo))
+        self.assertEqual(read_state(self.feature, home=self.root)["repo"], str(self.repo))
         self.assertEqual(git(self.repo, "remote", "get-url", "origin").stdout.strip(), str(self.origin))
         subprocess.run(["gh", "probe"], env=self.env, check=True, capture_output=True)
         git_wrapper = subprocess.run([str(self.bindir / "git"), "push", "--dry-run", "origin", "main"], cwd=self.repo,
@@ -949,9 +949,9 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
 
     def _close_task(self):
         path = self.feature / "state.json"
-        st = read_state(self.feature)
+        st = read_state(self.feature, home=self.root)
         st["tasks"]["3"]["stage"] = "closed"
-        write_state(self.feature, st)
+        write_state(self.feature, st, home=self.root)
 
     def test_ship_closed_task_has_no_side_effects(self):
         self._on_task_branch_with_commit()

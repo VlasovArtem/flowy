@@ -604,7 +604,7 @@ class FeaturePrTest(CommandsCase):
             with self.subTest(name), self.assertRaises(flowy_commands.PollError):
                 flowy_commands.feature_pr(self.fdir, run=run)
         self.assertEqual((self.fdir / "state.json").read_text(), before)  # raw-state-ok
-        self.assertEqual(os.listdir(self.fdir), ["state.json"])
+        self.assertEqual(sorted(os.listdir(self.fdir)), ["state.json", "state.local.json"])
 
 
 if __name__ == "__main__":

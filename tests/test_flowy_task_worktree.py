@@ -67,9 +67,9 @@ class Fixture:
         self.assertEqual(r.returncode, 0, r.stderr)
         self.state("task", "3", "stage=todo", "title=Step")
         sp = self.feature / "state.json"  # the plan approval the guard needs before a flow starts
-        st = read_state(self.feature)
+        st = read_state(self.feature, home=self.t)
         st["plan_approval"] = {"need": "plan-ok", "answer": "Approve", "ts": "t"}
-        write_state(self.feature, st)
+        write_state(self.feature, st, home=self.t)
         self.worktree_path = self.t / "flowy" / "workspaces" / ".worktrees" / "ws-demo-3"
 
     def write_config(self, generate=None, extra_steps=()):
@@ -90,7 +90,7 @@ class Fixture:
         return r
 
     def task_state(self):
-        return read_state(self.feature)["tasks"]["3"]
+        return read_state(self.feature, home=self.t)["tasks"]["3"]
 
     def worktree_list(self, repo=None):
         out = git(repo or self.repo, "worktree", "list", "--porcelain").stdout
@@ -203,9 +203,9 @@ class WorktreeTest(Fixture, unittest.TestCase):
 
     def test_worktree_refuses_closed_task(self):
         path = self.feature / "state.json"
-        st = read_state(self.feature)
+        st = read_state(self.feature, home=self.t)
         st["tasks"]["3"]["stage"] = "closed"
-        write_state(self.feature, st)
+        write_state(self.feature, st, home=self.t)
         r = self.worktree()
         self.assertEqual(r.returncode, 1)
         self.assertIn("task 3 is closed", r.stderr)
