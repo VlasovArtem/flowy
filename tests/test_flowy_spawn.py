@@ -160,11 +160,16 @@ class HeadlessSpawnTest(unittest.TestCase):
     def test_spawn_role_without_model_and_effort(self):
         self.set_agents("  bare:\n    provider: codex\n  noprov:\n    model: m1\n"
                         "  nlmodel:\n    provider: claude\n    model: \"a\\nb\"\n"
+                        "  nulmodel:\n    provider: claude\n    model: \"m1\\0low\"\n    effort: high\n"
+                        "  trailnl:\n    provider: claude\n    model: |\n      m1\n    effort: high\n"
                         "  esceffort:\n    provider: claude\n    model: m1\n    effort: \"x\\e[0m\"\n")
         with self.subTest("provider only"):
             r = self.dry_role("bare")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("null", r.stdout + r.stderr)
+            self.assertRegex(r.stdout, r"exec codex\b")
+            self.assertNotIn("--model", r.stdout)
+            self.assertNotIn("effort", r.stdout)
         with self.subTest("no provider"):
             r = self.dry_role("noprov")
             self.assertEqual(r.returncode, 2, r.stderr)
@@ -173,7 +178,10 @@ class HeadlessSpawnTest(unittest.TestCase):
             r = self.dry_role("coordinator", FLOWY_AGENT="claude")
             self.assertEqual(r.returncode, 2, r.stderr)
             self.assertIn("agents.coordinator is not set in flowy.yaml", r.stderr)
-        for role in ("nlmodel", "esceffort"):
+        with self.subTest("trailing newline stripped per field"):
+            r = self.dry_role("trailnl")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for role in ("nlmodel", "esceffort", "nulmodel"):
             with self.subTest("control characters " + role):
                 r = self.dry_role(role)
                 self.assertEqual(r.returncode, 2, r.stderr)

@@ -101,7 +101,7 @@ elif args[0] == "api":
         sys.exit(1)
 else:
     sys.exit(1)
-""".replace("@PY@", sys.executable)
+""".replace("@PY@ -IS", f"{sys.executable} -IS" if not any(c.isspace() for c in sys.executable) else "/usr/bin/env python3")
 
 _gh_code = None
 

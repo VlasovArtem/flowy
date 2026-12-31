@@ -61,7 +61,8 @@ except ValueError:
     d = None
 if not isinstance(d, dict):
     d = {}
-sys.stdout.write("\0".join("" if d.get(k) is None else str(d[k]) for k in ("provider", "model", "effort")))
+# trailing LFs are stripped per field (as $(...) did); an embedded NUL becomes \x01 so the control-character check rejects it
+sys.stdout.write("\0".join("" if d.get(k) is None else str(d[k]).rstrip("\n").replace("\0", "\1") for k in ("provider", "model", "effort")))
 ')}")
   provider=${rv[1]-}; model=${rv[2]-}; effort=${rv[3]-}
   # ws() hides stderr: show why the lookup failed (e.g. an override with no model) before the generic error.
