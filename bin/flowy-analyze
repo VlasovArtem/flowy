@@ -602,12 +602,12 @@ def main():
             ws_cfg = load_yaml_json(ws_yaml)
             ws_commands = ws_cfg.get("commands")
             ws_commands = ws_commands if isinstance(ws_commands, dict) else {}
-            ws_repo = ws_cfg.get("repo")
-            if ws_cfg.get("commands") is not None and isinstance(ws_repo, str) and ws_repo:
+            ws_repo = flowy_config.workspace_repo(ws_yaml.parent)
+            if ws_cfg.get("commands") is not None and ws_repo is not None:
                 links = resolve_linked_workspaces(ws_yaml.parent, cfg=ws_cfg) if ws_cfg.get("linked_workspaces") else {"links": []}
                 linked = [l["repo"] for l in links["links"] if l.get("repo")]
                 for level, key, problem, fix in flowy_wscmds.check(
-                        ws_yaml, pathlib.Path(os.path.expanduser(ws_repo)), linked, git_base):
+                        ws_yaml, ws_repo, linked, git_base):
                     (fail if level == "FAIL" else warn)(f"{key}: {problem}" + (f" - {fix}" if fix else ""))
         except (YamlLoadError, OSError, AttributeError, flowy_config.ConfigError) as err:
             warn(f"workspace commands not checked: {err}")

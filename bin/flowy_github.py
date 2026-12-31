@@ -68,14 +68,21 @@ def lookup_token_cmd(ws_name, timeout):
     raise TokenError(f"flowy ws github.token_cmd failed (exit {r.returncode}): {err}")
 
 
-def token_env(ws_name, timeout=None):
-    """Env dict for `gh`, with GH_TOKEN from github.token_cmd when configured. The token is never printed."""
+def token_env(ws_name, timeout=None, cwd=None):
+    """Env dict for `gh`, with GH_TOKEN from github.token_cmd when configured. The token is never printed.
+    The command runs in `cwd`, default the workspace repo (flowy.local.yaml over flowy.yaml) when it is a dir."""
     env = dict(os.environ)
     cmd = lookup_token_cmd(ws_name, timeout)
     if not cmd:
         return env
+    if cwd is None:
+        try:
+            repo = flowy_config.workspace_repo(ws_name, _wsroot())
+            cwd = repo if repo is not None and repo.is_dir() else None
+        except (flowy_config.ConfigError, OSError, ValueError):
+            cwd = None
     try:
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     except subprocess.TimeoutExpired:
         raise TokenError(f"github.token_cmd timed out after {timeout:g}s")
     if r.returncode != 0:
@@ -167,12 +174,13 @@ def _load_cfg(name, deadline, ydir=None):
     return cfg
 
 
-def _registered_repo(cfg):
-    """The configured repo path, or None when the setting is missing or unusable."""
-    repo = cfg.get("repo")
-    if not isinstance(repo, str) or not repo.strip():
-        return None
-    return pathlib.Path(os.path.expanduser(repo)).resolve()
+def _registered_repo(ws_dir):
+    """The repo path of the workspace dir (flowy.local.yaml over flowy.yaml), or None when no repo is set.
+    A file that cannot be read is a GitHubError, never an absent repo (ADR 0022)."""
+    try:
+        return flowy_config.workspace_repo(ws_dir)
+    except flowy_config.ConfigError as err:
+        raise GitHubError(str(err))
 
 
 def _all_workspaces():
@@ -244,12 +252,12 @@ def resolve_workspace(cwd, workspace=None, feature_dir=None, task_dir=None, dead
     for entry, real, message in flowy_config.broken_entries(_wsroot()):
         if not (real / "flowy.yaml").is_file():
             continue  # a missing target registers no repo
-        path = _registered_repo(_load_cfg(entry.name, deadline, ydir=real))
+        path = _registered_repo(real)
         if path is not None and ((_checkout_top(path, deadline, clean_env=True) if path.is_dir() else None) == top
                                  or path == top):
             raise GitHubError(f"cannot tell whether {top} is registered: {message}")
     for n in _all_workspaces():
-        path = _registered_repo(_load_cfg(n, deadline))
+        path = _registered_repo(_ws_dir(n))
         if path is None:
             broken.append(n)
             continue
@@ -505,7 +513,7 @@ def _run(args, *, cwd, workspace, feature_dir, task_dir, allow_standalone, timeo
     if name is not None:
         cfg = _load_cfg(name, deadline)
         cmd = _token_cmd_of(name, cfg)
-        repo = _registered_repo(cfg)
+        repo = _registered_repo(_ws_dir(name))
         if cmd is not None:
             full = args + [str(a) for a in configured_args]
             try:

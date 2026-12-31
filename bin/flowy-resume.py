@@ -16,7 +16,7 @@ ENGINE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE / "bin"))
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
-from flowy_config import ConfigError, feature_workspace  # noqa: E402
+from flowy_config import ConfigError, feature_workspace, workspace_repo  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_names  # noqa: E402
@@ -496,7 +496,9 @@ def main():
         text, state = read_state(feature)
         if is_finished(text, state):
             raise ValueError(f"{feature.name} is already finished")
-        repo = pathlib.Path(config["repo"]).expanduser().resolve()
+        repo = workspace_repo(workspace)
+        if repo is None:
+            raise ValueError(f"{workspace / 'flowy.yaml'} has no repo")
         common_dir = git_output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if not common_dir:
             raise ValueError(f"workspace repository is not available at {repo}")

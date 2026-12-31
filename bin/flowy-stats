@@ -20,6 +20,7 @@ if __name__ == "__main__":
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(BIN), str(BIN.parent / "tui")]
 import flowy_agents  # noqa: E402
+import flowy_config  # noqa: E402
 from flowy_cleanup import Blocked, _expected_path, _yq, process_cwds  # noqa: E402
 
 TYPES = ("feature", "fix", "bugfix", "unknown")
@@ -145,11 +146,11 @@ def _ram(ws_dir, worktrees, board_pid):
         return ram
     roots = [ws_dir, *worktrees]
     try:
-        repo = _yq(ws_dir / "flowy.yaml", "-r", '.repo // ""').strip()
-    except Blocked:
+        repo = flowy_config.workspace_repo(ws_dir)
+    except flowy_config.ConfigError:
         return ram
-    if repo:
-        roots.append(pathlib.Path(repo).expanduser().resolve())
+    if repo is not None:
+        roots.append(repo)
     inside = {pid for pid, cwd in cwds if any(pathlib.Path(cwd).resolve().is_relative_to(r) for r in roots)}
     agents = [rss for pid, rss, comm in rows
               if pid in inside and pid != board_pid and os.path.basename(comm).split(" ")[0] in AGENTS]  # "claude bg-spare"

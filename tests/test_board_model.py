@@ -90,7 +90,7 @@ class ModelTest(unittest.TestCase):
                     return "github"
                 if "github" in expr:
                     return "owner/a"
-                return "/src/a" if expr.startswith(".repo") else ""
+                return ""
 
             with mock.patch.object(board_model, "WORKSPACES", root), mock.patch.object(board_model, "_yq", yq):
                 got = {w["name"]: w for w in board_model.load_workspaces()}
@@ -101,7 +101,8 @@ class ModelTest(unittest.TestCase):
                              (root / "a", "github", "owner/a", "/src/a"))
             self.assertEqual([st["_github_repo"] for st in a["features"]], ["owner/a"] * len(a["features"]))
             self.assertTrue(a["features"], "the repo fallback needs a feature to attach to")
-            self.assertEqual((b["tracker"], b["github_repo"], b["repo"]), ("none", "", ""))
+            self.assertEqual((b["tracker"], b["github_repo"], b["repo"]), ("none", "", "/src/b"))
+            self.assertFalse([c for c in calls if c[1].startswith(".repo")], "the repo is not read through yq")
             self.assertEqual(len(calls), len(set(calls)), "each yq key is read once per workspace")
             # no workspace prefix on feature names; the owning workspace is recorded instead
             self.assertEqual([f["feature"] for f in b["features"]], ["asks"])

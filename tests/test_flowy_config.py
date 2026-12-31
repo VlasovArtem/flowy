@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -680,6 +681,128 @@ class RegistryTest(unittest.TestCase):
                     found.append(f"{rel}:{n}: {line.strip()}")
         self.assertEqual([], found)
 
+    def local(self, ws_dir, text):
+        (ws_dir / flowy_config.LOCAL_FILE).write_text(text, encoding="utf-8")
+
+    def test_local_repo_override_used_by_all_readers(self):
+        h = self.base / "h"
+        h.mkdir()
+        ws = self.folder(self.root / "b", "repo: ~/a/x\n")
+        lookup = lambda target=ws: flowy_config.workspace_repo(target, home=h)
+        with self.subTest("a: flowy.yaml only"):
+            self.assertEqual(h / "a" / "x", lookup())
+        self.local(ws, "repo: ~/b/y\n")
+        with self.subTest("b: local override"):
+            self.assertEqual(h / "b" / "y", lookup())
+        for text in ("", "{}\n", 'repo: ""\n', "repo: null\n", 'repo: "  "\n'):
+            with self.subTest("c: falls back", local=text):
+                self.local(ws, text)
+                self.assertEqual(h / "a" / "x", lookup())
+        with self.subTest("d: missing dir, no fallback"):
+            self.local(ws, "repo: /nonexistent/z\n")
+            self.assertEqual(pathlib.Path("/nonexistent/z"), lookup())
+        with self.subTest("f: by name equals by dir"):
+            self.local(ws, "repo: ~/b/y\n")
+            self.assertEqual(lookup(), flowy_config.workspace_repo("b", root=self.root, home=h))
+        with self.subTest("g: symlink is resolved"):
+            real = self.base / "real"
+            real.mkdir()
+            link = self.base / "lnk"
+            link.symlink_to(real)
+            self.local(ws, f"repo: {link}\n")
+            self.assertEqual(real.resolve(), lookup())
+        with self.subTest("h: relative to the workspace dir"):
+            self.local(ws, "repo: rel/p\n")
+            self.assertEqual((ws / "rel" / "p").resolve(), lookup())
+        with self.subTest("e: no repo at all"):
+            bare = self.folder(self.root / "bare", "x: 1\n")
+            self.assertIsNone(flowy_config.workspace_repo(bare, home=h))
+        with self.subTest("i: no other reader of repo"):
+            top = pathlib.Path(__file__).resolve().parent.parent
+            files = ["bin/flowy", "bin/flowy-setup.py", "bin/flowy-automation", "bin/flowy-stats", "bin/flowy-resume.py",
+                     "bin/flowy-analyze", "bin/flowy_github.py", "bin/flowy_links.py", "tui/board_model.py"]
+            patterns = [re.compile(r) for r in (r"yq[^|]*\.repo\b", r"['\"]\.repo( //[^'\"]*)?['\"]",
+                                                r"(cfg|config)(\.get\(|\[)['\"]repo['\"]", r"declared_repo\(")]
+            hits = []
+            for rel in files:
+                for number, line in enumerate((top / rel).read_text(encoding="utf-8").splitlines(), 1):
+                    if "github.repo" in line:
+                        continue
+                    if any(pattern.search(line) for pattern in patterns):
+                        hits.append(f"{rel}:{number}: {line.strip()}")
+            self.assertEqual([], hits)
+
+    def test_local_override_edge_cases(self):
+        ws = self.folder(self.root / "e", "repo: /r\n")
+        path = ws / flowy_config.LOCAL_FILE
+        home = self.root / "h"
+        path.symlink_to(self.root / "gone.yaml")
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.workspace_repo(ws, home=home)
+        self.assertIn(str(path), str(cm.exception))
+        path.unlink()
+        path.write_text('repo: "a\\u0000b"\n')
+        with self.assertRaises(flowy_config.ConfigError) as cm:
+            flowy_config.workspace_repo(ws, home=home)
+        self.assertIn(str(path), str(cm.exception))
+        path.write_text("repo: ~//src/x\n")
+        self.assertEqual((home / "src/x").resolve(), flowy_config.workspace_repo(ws, home=home))
+        path.write_text("repo: 0x10\n")
+        with self.assertRaises(flowy_config.ConfigError):
+            flowy_config.workspace_repo(ws, home=home)
+
+    def test_bad_local_file_raises(self):
+        ws = self.folder(self.root / "b", "repo: /r\n")
+        path = ws / flowy_config.LOCAL_FILE
+        cases = ["repo: ~/b/y\nbranch: x\n", "- a\n", "repo: [1]\n", "repo: 5\n", "repo: [\n", None]
+        for text in cases:
+            with self.subTest(local=text):
+                if text is None:
+                    if os.geteuid() == 0:
+                        continue
+                    path.write_text("repo: /x\n")
+                    path.chmod(0)
+                    self.addCleanup(path.chmod, 0o600)
+                else:
+                    path.write_text(text)
+                with self.assertRaises(flowy_config.ConfigError) as caught:
+                    flowy_config.workspace_repo(ws, home=self.base)
+                self.assertIn(str(path), str(caught.exception))
+                if text == cases[0]:
+                    self.assertIn("branch", str(caught.exception))
+                    self.assertIn("only repo", str(caught.exception).replace("holds ", ""))
+
+    def test_registry_repo_cli(self):
+        h = self.base / "h"
+        h.mkdir()
+        b = self.folder(self.root / "b", "repo: ~/a/x\n")
+        self.local(b, "repo: ~/b/y\n")
+        c = self.folder(self.root / "c", "repo: ~/c\n")
+        self.local(c, "x: 1\n")
+        self.folder(self.root / "d", "x: 1\n")
+
+        def run(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"HOME": str(h)}), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                rc = flowy_config.registry_main(list(args))
+            return rc, out.getvalue(), err.getvalue()
+
+        rc, out, err = run("repo", "b")
+        self.assertEqual((0, f"{h}/b/y\n"), (rc, out))
+        rc, out, err = run("repos")
+        self.assertEqual(0, rc)
+        self.assertIn(f"b\t{h}/b/y", out.splitlines())
+        self.assertIn("d\t", out.splitlines())
+        self.assertNotIn("c\t", out)
+        self.assertNotIn(flowy_config.LOCAL_FILE, out)
+        self.assertTrue(err.startswith("flowy: ") and flowy_config.LOCAL_FILE in err, err)
+        rc, out, err = run("repo", "c")
+        self.assertEqual((1, ""), (rc, out))
+        self.assertTrue(err.startswith("flowy: ") and str(c / flowy_config.LOCAL_FILE) in err, err)
+        rc, out, err = run("repo", "d")
+        self.assertEqual((0, "\n"), (rc, out))
+
     @unittest.skipUnless(HAS_YQ, "needs yq")
     def test_bash_ws_and_list_use_the_name(self):
         home = self.base / "fhome"
@@ -698,6 +821,25 @@ class RegistryTest(unittest.TestCase):
                                 cwd=self.base, timeout=60)
         self.assertEqual(0, listed.returncode, listed.stderr)
         self.assertEqual(["b"], [line.split()[0] for line in listed.stdout.splitlines()])
+        # the local override beside flowy.yaml is the repo of every reader (AC-1)
+        (a / flowy_config.LOCAL_FILE).write_text("repo: ~/b/y\n", encoding="utf-8")
+        target = self.base / "h" / "b" / "y"
+        target.mkdir(parents=True)
+        env["FLOWY_WS"] = "b"
+        shown = subprocess.run([str(home / "bin" / "flowy"), "ws", "repo"], env=env, capture_output=True, text=True,
+                               cwd=self.base, timeout=60)
+        self.assertEqual(0, shown.returncode, shown.stderr)
+        self.assertEqual(str(target.resolve()), shown.stdout.strip())
+        env.pop("FLOWY_WS")
+        listed = subprocess.run([str(home / "bin" / "flowy"), "list"], env=env, capture_output=True, text=True,
+                                cwd=self.base, timeout=60)
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertEqual(["b", str(target.resolve())], listed.stdout.split())
+        subprocess.run(["git", "init", "-q", str(target)], check=True)
+        named = subprocess.run([str(home / "bin" / "flowy"), "ws", "name"], env=env, capture_output=True, text=True,
+                               cwd=target, timeout=60)
+        self.assertEqual(0, named.returncode, named.stderr)
+        self.assertEqual("b", named.stdout.strip())
 
 
 class PointerHardeningTest(unittest.TestCase):

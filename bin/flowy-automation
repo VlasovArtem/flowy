@@ -301,7 +301,10 @@ def _bug_approve_locked(ws_dir, auto_dir, draft_id):
     gh_repo = yq_value(ws_dir, ".github.repo")
     if not gh_repo:
         die("flowy.yaml needs `github.repo` to file bugs", 1)
-    repo_path = os.path.expanduser(yq_value(ws_dir, ".repo")) or str(ws_dir)
+    try:
+        repo_path = str(_config().workspace_repo(ws_dir) or "") or str(ws_dir)
+    except _config().ConfigError as err:
+        die(str(err))
     d["state"] = "filing"
     write_json_atomic(path, d)
     try:
@@ -457,7 +460,10 @@ def cmd_poll(ws_dir):
         if not cfg["enabled"]:
             return 0
         gh_repo = yq_value(ws_dir, ".github.repo")
-        repo_path = os.path.expanduser(yq_value(ws_dir, ".repo"))
+        try:
+            repo_path = str(_config().workspace_repo(ws_dir) or "")
+        except _config().ConfigError as err:
+            die(str(err))
         if not gh_repo or not repo_path:
             die("flowy.yaml needs `repo` and `github.repo` for automation")
         cfg["ws_dir"], cfg["auto_dir"] = ws_dir, auto_dir
@@ -465,7 +471,7 @@ def cmd_poll(ws_dir):
             runs = adopt_orphans(auto_dir, load_runs(auto_dir))
             sys.path.insert(0, str(FLOWY_HOME / "bin"))
             from flowy_github import token_env
-            issues = list_issues(cfg["label"], gh_repo, token_env(ws_name(ws_dir)))
+            issues = list_issues(cfg["label"], gh_repo, token_env(ws_name(ws_dir), cwd=repo_path))
         except Exception as e:
             sys.stderr.write(f"flowy-automation: poll: {e}\n")
             try:
