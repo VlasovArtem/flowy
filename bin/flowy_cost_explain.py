@@ -9,6 +9,7 @@ import os
 import pathlib
 import sys
 
+FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 PARTS = (("input", ("input",)), ("cache read", ("cache_read",)),
          ("cache write", ("cache_write_5m", "cache_write_1h")), ("output", ("output",)))
 
@@ -76,8 +77,56 @@ def _row_sums(rows):
     return tot
 
 
-def _window(rows, snaps, folder, sid, paths, cost, readers):
+def _requests(paths, cost):
+    """The deduplicated requests of the transcripts, streamed, as scan(rows=) counts them but with the recorder's
+    effective stamp in `ts` (an unstamped request takes the previous one's, else ""). Malformed records are skipped."""
+    seen, last, rows = set(), None, []
+    for i, p in enumerate(paths):
+        agent = None
+        try:
+            fh = open(p, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                if '"usage"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                msg = rec.get("message") if isinstance(rec, dict) else None
+                if not isinstance(msg, dict):
+                    continue
+                u, mid, model = msg.get("usage"), msg.get("id"), msg.get("model")
+                if not isinstance(u, dict) or not u or not isinstance(model, str) or not model or model == "<synthetic>":
+                    continue
+                own_ts = rec.get("timestamp")
+                ts = own_ts if isinstance(own_ts, str) else last
+                last = ts
+                key = (mid, rec.get("requestId"))
+                if mid and key in seen:
+                    continue
+                seen.add(key)
+                cc = u.get("cache_creation")
+                cc = cc if isinstance(cc, dict) else {}
+                w1h = _num(cc.get("ephemeral_1h_input_tokens"))
+                w5m = cc.get("ephemeral_5m_input_tokens")
+                w5m = _num(w5m) if w5m is not None else _num(u.get("cache_creation_input_tokens")) - w1h
+                if agent is None:
+                    agent = cost._agent(p, i == 0)
+                rows.append({"ts": ts or "", "model": model, "input": _num(u.get("input_tokens")),
+                             "output": _num(u.get("output_tokens")), "cache_read": _num(u.get("cache_read_input_tokens")),
+                             "cache_write_5m": max(w5m, 0), "cache_write_1h": w1h, "agent": agent})
+    return rows
+
+
+def _window(rows, snaps, folder, sid, cost, readers):
     """(rows the snapshots counted, ok); ok False when they could not be told apart."""
+    n, want = _sums(snaps)
+    if n == 0 and all(not m or all(isinstance(t, dict) and "messages" in t for t in m.values())
+                      for m in (s["models"] for s in snaps)):
+        return [], True  # the snapshot counted no request
     upper = None
     try:
         for line in (folder / f"{sid}.requests.jsonl").read_text().splitlines():
@@ -93,17 +142,18 @@ def _window(rows, snaps, folder, sid, paths, cost, readers):
         stamps = [e for e in (cost._epoch(s.get("updated")) for s in snaps if s.get("updated")) if e is not None]
         if stamps:
             upper = readers._stamp(max(stamps) + 2)
+    rows = sorted(rows, key=lambda r: r["ts"])
+    allrows = rows
     if upper is not None:
-        rows = [r for r in rows if (r["ts"] or "") <= upper]
-    rows = sorted(rows, key=lambda r: r["ts"] or "")
+        rows = [r for r in rows if r["ts"] <= upper]
     bind = next((s["before_bind"] for s in snaps if isinstance(s.get("before_bind"), dict)), None)
     if bind is not None:
         skip = bind.get("requests")
-        ok, since = readers.since_after(paths, skip if isinstance(skip, int) else 0)
-        if not ok:
+        skip = skip if isinstance(skip, int) else 0
+        if skip and skip >= len(allrows):
             return [], False
-        return [r for r in rows if not since or (r["ts"] or "") >= since], True
-    n, want = _sums(snaps)
+        since = allrows[skip]["ts"] if skip else None
+        return [r for r in rows if not since or r["ts"] >= since], True
     if n and len(rows) > n:
         for pick in (rows[-n:], rows[:n]):
             if _row_sums(pick) == want:
@@ -112,35 +162,49 @@ def _window(rows, snaps, folder, sid, paths, cost, readers):
     return rows, True
 
 
+def _rate(r, p, f):
+    """The price of field f of request r: the long-context tier applies to the whole request over the threshold."""
+    lc = p.get("long_context")
+    if lc and sum(r[x] for x in FIELDS if x != "output") > lc["above"]:
+        return lc[f]
+    return p[f]
+
+
 def _cost(rows, pricing, cost):
-    """(usd, unpriced) of the rows, priced per model."""
-    per = {}
+    """(usd of the priced models, {unpriced model: tokens})."""
+    per, un = {}, {}
     for r in rows:
-        cost._add(per, r["model"], r, pricing)
-    usd, unpriced = 0.0, False
-    for m, t in per.items():
-        p = pricing.get(cost.model_key(m, pricing))
+        p = pricing.get(cost.model_key(r["model"], pricing))
         if p:
-            usd += cost._raw(t, p) / 1e6
+            cost._add(per, r["model"], r, pricing)
         else:
-            unpriced = True
-    return usd, unpriced
+            un[r["model"]] = un.get(r["model"], 0) + sum(r[f] for f in FIELDS)
+    usd = 0.0
+    for m, t in per.items():
+        usd += cost._raw(t, pricing[cost.model_key(m, pricing)]) / 1e6
+    return usd, {m: n for m, n in un.items() if n}
 
 
 def _parts(rows, pricing, cost):
-    """{part: (tokens, usd or None)}: the $ of one field only, per model."""
+    """{part: (tokens, priced usd, priced tokens, {unpriced model: tokens})}: the $ of one field only."""
     out = {}
     for name, fields in PARTS:
-        tokens, usd, unpriced = 0, 0.0, False
+        tokens, usd, ptok, un = 0, 0.0, 0, {}
         for r in rows:
-            tokens += sum(r[f] for f in fields)
+            n = sum(r[f] for f in fields)
+            tokens += n
             p = pricing.get(cost.model_key(r["model"], pricing))
             if p:
-                usd += sum(r[f] * p[f] for f in fields) / 1e6
-            elif sum(r[f] for f in fields):
-                unpriced = True
-        out[name] = (tokens, None if unpriced else usd)
+                usd += sum(r[f] * _rate(r, p, f) for f in fields) / 1e6
+                ptok += n
+            elif n:
+                un[r["model"]] = un.get(r["model"], 0) + n
+        out[name] = (tokens, usd, ptok, un)
     return out
+
+
+def _unpriced(un, cost):
+    return ", ".join(f"{cost.fmt(n)} unpriced ({m})" for m, n in sorted(un.items()))
 
 
 def _explain(folder, sid, snaps, cost, readers, pricing, ledger):
@@ -154,9 +218,8 @@ def _explain(folder, sid, snaps, cost, readers, pricing, ledger):
     if tp is None:
         return [f"  transcript missing: snapshot {_usd(snap_usd)}"], None
     paths = [str(tp)] + [str(p) for p in sorted(tp.with_suffix("").glob("subagents/*.jsonl"))]
-    rows = []
-    cost.scan(paths, pricing=pricing, rows=rows)
-    rows, ok = _window(rows, snaps, folder, sid, paths, cost, readers)
+    rows = _requests(paths, cost)
+    rows, ok = _window(rows, snaps, folder, sid, cost, readers)
     main = [r for r in rows if r["agent"] == "main"]
     subs = {}
     for r in rows:
@@ -168,18 +231,24 @@ def _explain(folder, sid, snaps, cost, readers, pricing, ledger):
         out.append(f"  requests {len(main)}, context avg {cost.fmt(sum(ctx) // len(ctx))}, max {cost.fmt(max(ctx))}")
     else:
         out.append("  requests 0")
-    main_usd, main_unpriced = _cost(main, pricing, cost)
+    main_usd, main_un = _cost(main, pricing, cost)
     parts = _parts(main, pricing, cost)
-    for name, (tokens, usd) in parts.items():
-        out.append(f"  {name:<12} {cost.fmt(tokens):>8}  {'unpriced' if usd is None else _usd(usd)}")
-    total, unpriced = main_usd, main_unpriced
+    out.append("  main transcript:")
+    for name, (tokens, usd, ptok, un) in parts.items():
+        if un and not ptok:
+            shown = "unpriced"
+        else:
+            shown = _usd(usd) + (" + " + _unpriced(un, cost) if un else "")
+        out.append(f"  {name:<12} {cost.fmt(tokens):>8}  {shown}")
+    total, unpriced = main_usd, bool(main_un)
     if subs:
         out.append("  subagents (separate from the main transcript):")
         for agent in sorted(subs):
             usd, un = _cost(subs[agent], pricing, cost)
             total += usd
-            unpriced = unpriced or un
-            out.append(f"    {agent:<20} requests {len(subs[agent])}  {'unpriced' if un else _usd(usd)}")
+            unpriced = unpriced or bool(un)
+            shown = "unpriced" if un and not usd else _usd(usd) + (" + " + _unpriced(un, cost) if un else "")
+            out.append(f"    {agent:<20} requests {len(subs[agent])}  {shown}")
     line = f"  = session {_usd(total)}"
     if unpriced:
         line += " (partial: a model has no price)"
@@ -218,8 +287,7 @@ def run(d, cost):
             lines, usd = _explain(folder, sid, snaps, cost, readers, pricing, ledger)
         except Exception as e:  # never print an exception message: it may carry a transcript path
             lines, usd = [f"  not explained ({type(e).__name__})"], None
-        if usd is None:
-            usd = sum(_num(s.get("usd")) for s in snaps)
+        usd = sum(_num(s.get("usd")) for s in snaps)  # the totals are sums of snapshot usd
         for line in lines:
             print(line)
         sums["orchestrator" if owner == "orchestrator" else "tasks"] += usd

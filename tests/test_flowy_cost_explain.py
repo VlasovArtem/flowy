@@ -282,5 +282,69 @@ class ExplainTest(unittest.TestCase):
         self.assertEqual(state(), before)
 
 
+class ExplainFindingsTest(ExplainTest):
+    """Reproductions of review findings (long context, mixed pricing, snapshot sums, windows, malformed usage)."""
+    test_session_split_adds_up_and_marks_unpriced = test_subagents_listed_by_type = None
+    test_total_matches_snapshot_in_bound_window = test_missing_transcript_other_provider_and_empty_folder = None
+    test_orchestrator_and_task_totals = test_output_has_no_transcript_text = test_explain_writes_nothing = None
+
+    def test_long_context_parts_add_up(self):
+        r = [req(1, model="claude-haiku-5-5", input=200_000)]
+        self.transcript("sess-lc", r)
+        p = json.loads((BIN.parent / "pricing.json").read_text())["models"]["claude-haiku-5-5"]
+        total = 200_000 * p["long_context"]["input"] / 1e6
+        self.snap("cost/sess-lc.json", snapshot("sess-lc", r, usd_value=total))
+        _, out, _ = self.explain()
+        self.assertTrue(has(line_with(out, "input"), total), out)
+        self.assertNotIn("differs", out)
+
+    def test_mixed_models_show_priced_and_unpriced_separately(self):
+        r = [req(1, input=M), req(2, model="mystery-model-x", input=123)]
+        self.transcript("sess-mx", r)
+        a, b = json.loads(snapshot("sess-mx", r[:1])), json.loads(snapshot("sess-mx", r[1:], usd_value=0))
+        a["models"].update(b["models"])
+        self.snap("cost/sess-mx.json", json.dumps(a))
+        _, out, _ = self.explain()
+        line = line_with(out, "input ")
+        self.assertTrue(has(line, 2.0) and "123 unpriced" in line, out)
+
+    def test_footer_uses_snapshot_usd(self):
+        r = [req(1, input=M)]
+        self.transcript("sess-ft", r)
+        self.snap("cost/sess-ft.json", snapshot("sess-ft", r, usd_value=9))
+        _, out, _ = self.explain()
+        self.assertIn("total $9.00", out)
+
+    def test_zero_request_snapshot_is_empty_window(self):
+        r = [req(1, input=M)]
+        self.transcript("sess-z", r)
+        self.snap("cost/sess-z.json", json.dumps({"session_id": "sess-z", "step": "x", "models": {}, "usd": 0,
+                                                  "updated": "2026-12-01T10:00:00+00:00"}))
+        _, out, _ = self.explain()
+        self.assertIn("requests 0", out)
+
+    def test_malformed_usage_is_skipped(self):
+        r = [req(1, input=M), req(3, input=M)]
+        sid = "sess-bad"
+        bad = {"type": "assistant", "timestamp": "2026-12-01T10:00:02.000Z", "message": {"id": "x", "model": MODEL, "usage": "oops"}}
+        write(self.home, f".claude/projects/p/{sid}.jsonl", lines(record(r[0]), bad, record(r[1])))
+        self.snap(f"cost/{sid}.json", snapshot(sid, r))
+        _, out, _ = self.explain()
+        self.assertIn("requests 2", out)
+
+    def test_unstamped_request_follows_previous_stamp(self):
+        sid = "sess-us"
+        a, b, c = req(1, input=M), req(5, input=2 * M), req(6, input=3 * M)
+        c_rec = record(c)
+        c_rec.pop("timestamp")
+        write(self.home, f".claude/projects/p/{sid}.jsonl", lines(record(a), record(b), c_rec))
+        s = json.loads(snapshot(sid, [b, c]))
+        s["before_bind"] = {"requests": 1, "usd": 2.0}
+        self.snap(f"cost/{sid}.json", json.dumps(s))
+        _, out, _ = self.explain()
+        self.assertIn("requests 2", out)
+        self.assertNotIn("differs", out)
+
+
 if __name__ == "__main__":
     unittest.main()
