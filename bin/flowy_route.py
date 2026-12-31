@@ -29,6 +29,24 @@ def listed(path, patterns) -> bool:
     return any(fnmatch.fnmatchcase(path, p) for p in patterns)
 
 
+def _snapshot_problem(path):
+    """Why one cost snapshot cannot be trusted (it would be skipped or miscounted by the aggregate), or None."""
+    try:
+        x = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"{path.name} is unreadable: {type(e).__name__}"
+    if not isinstance(x, dict):
+        return f"{path.name} is not an object"
+    if not isinstance(x.get("session_id"), str) or not isinstance(x.get("step", ""), str) \
+            or not isinstance(x.get("models"), dict):
+        return f"{path.name} lacks session_id, step or models"
+    for name, m in x["models"].items():
+        u = m.get("usd") if isinstance(m, dict) else None
+        if isinstance(u, bool) or not isinstance(u, (int, float)) or not math.isfinite(u):
+            return f"{path.name}: usd of {name} is not a number"
+    return None
+
+
 def feature_cost(fdir):
     """(total usd, None) or (None, why): every cost file must parse, else the cost is unreadable."""
     root = pathlib.Path(fdir)
@@ -36,8 +54,9 @@ def feature_cost(fdir):
         if (root / "cost").exists():
             os.listdir(root / "cost")
         for path in sorted([*root.glob("cost/*.json"), *root.glob("tasks/*/cost/*.json")]):
-            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
-                return None, f"{path.relative_to(root)} is not an object"
+            why = _snapshot_problem(path)
+            if why:
+                return None, why
         spec = importlib.util.spec_from_file_location("flowy_cost_script", os.path.join(BIN, "flowy-cost.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -49,7 +68,7 @@ def feature_cost(fdir):
         return None, f"the feature cost is unreadable: {type(e).__name__}: {e}"
 
 
-PLAIN_LINE = re.compile(r" *(#.*)?| *(- )?[\w./-]+:( +[\w./:@+ -]*)? *(#.*)?| *- [\w./:@+ -]+ *")
+PLAIN_LINE = re.compile(r" *(#.*)?| *(- +[\w./+-]+|[\w./-]+:( +[\w./+-]+( +[\w./+-]+)*)?)( +#.*)? *")
 
 
 def _plain_without_routing(path):
@@ -69,18 +88,22 @@ def load_lists(fdir):
         return lists["sensitive_paths"], lists["developer_paths"], []
     try:
         data = load_yaml_json(path)
-    except (YamlLoadError, OSError):
+    except (YamlLoadError, OSError, ValueError):
         return lists["sensitive_paths"], lists["developer_paths"], ["routing"]
-    raw = data.get("routing")
-    if raw is None:
+    if data is None:  # an empty file
         return lists["sensitive_paths"], lists["developer_paths"], []
+    if not isinstance(data, dict):
+        return lists["sensitive_paths"], lists["developer_paths"], ["routing"]
+    if "routing" not in data:
+        return lists["sensitive_paths"], lists["developer_paths"], []
+    raw = data["routing"]
     if not isinstance(raw, dict):
         return lists["sensitive_paths"], lists["developer_paths"], ["routing"]
     errors = []
     for key in KEYS:
-        v = raw.get(key)
-        if v is None:
+        if key not in raw:
             continue
+        v = raw[key]
         if isinstance(v, list) and all(isinstance(x, str) and x for x in v):
             lists[key] = v
         else:
@@ -92,7 +115,7 @@ def read(path):
     """Text of the file, or None when it cannot be read."""
     try:
         return pathlib.Path(path).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -122,17 +145,16 @@ def plan_paths(plan):
 
 def _open_items(text):
     for line in section(text, "Open questions").splitlines():
-        if re.match(r"\s*(?:[-*]|\d+\.)\s+\S", line) and "(answer:" not in line:
+        if re.match(r"\s*(?:[-*+]|\d+[.)])\s+\S", line) and "(answer:" not in line:
             return True
     return False
 
 
 def open_decision(fdir, plan):
     root = pathlib.Path(fdir)
-    if (root / "0_specs.md").exists():
-        specs = read(root / "0_specs.md")
-        if specs is None or _open_items(specs):
-            return True
+    specs = read(root / "0_specs.md")  # missing or unreadable counts as open
+    if specs is None or _open_items(specs):
+        return True
     if _open_items(plan):
         return True
     for cells in table(section(plan, "Decisions")):
@@ -152,6 +174,19 @@ def _num(v):
     return x if math.isfinite(x) and not isinstance(v, bool) else None
 
 
+def _grant_costs_trusted(grant):
+    try:
+        return all(_snapshot_problem(p) is None for p in pathlib.Path(grant["workspace"]).glob("features/**/cost/*.json"))
+    except (OSError, KeyError, TypeError):
+        return False
+
+
+def budget_rule(fdir, grant=None):
+    """True when the budget rule fires for the plan in the feature folder (also unreadable inputs)."""
+    plan = read(pathlib.Path(fdir) / "1_plan.md")
+    return True if plan is None else _budget_fires(fdir, frontmatter(plan), grant)
+
+
 def _budget_fires(fdir, fm, grant):
     plan_budget = _num(fm.get("budget_usd"))
     if plan_budget is None:
@@ -160,11 +195,13 @@ def _budget_fires(fdir, fm, grant):
     if why or total >= plan_budget:
         return True
     if grant is not None:
+        if not _grant_costs_trusted(grant):
+            return True
         try:
-            remaining = float(grant["budget_usd"]) - float(flowy_away.budget_spent(grant))
+            remaining = round(float(grant["budget_usd"]) - float(flowy_away.budget_spent(grant)), 4)
         except Exception:
             return True
-        if not math.isfinite(remaining) or remaining <= 0 or plan_budget > remaining:
+        if not math.isfinite(remaining) or remaining <= 0 or round(plan_budget - total, 4) > remaining:
             return True
     return False
 
@@ -193,7 +230,8 @@ def route(fdir, grant=None, budget=True):
     if ok:
         try:
             repo = json.loads((pathlib.Path(fdir) / "state.json").read_text(encoding="utf-8")).get("repo")
-            ok = isinstance(repo, str) and bool(repo) and not any((pathlib.Path(repo) / e).is_dir() for e in entries)
+            ok = isinstance(repo, str) and bool(repo) and pathlib.Path(repo).is_dir() \
+                and os.access(repo, os.R_OK | os.X_OK) and not any((pathlib.Path(repo) / e).is_dir() for e in entries)
         except (OSError, ValueError, AttributeError):
             ok = False
     if not ok:

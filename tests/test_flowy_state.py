@@ -948,6 +948,7 @@ class ApprovalGuardTest(StateBase):
     def eligible_fixture(self):
         """A plan the route rules send to `leader` (the workspace has no flowy.yaml: default lists) and a checkout for the state's repo."""
         (self.dir / "1_plan.md").write_text(ELIGIBLE_PLAN)
+        (self.dir / "0_specs.md").write_text("# Specs\n\n## Open questions\n\n- q (answer: yes)\n")
         (self.ws.parent / "repo").mkdir(exist_ok=True)
 
     def init(self, md=None):

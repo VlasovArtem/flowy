@@ -201,6 +201,7 @@ import flowy_config  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_approval  # noqa: E402
+import flowy_route  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_labels  # noqa: E402
@@ -1000,6 +1001,10 @@ def parse_flags(cmd, args, allowed, usage):
     return out
 
 
+class BudgetShort(Exception):
+    """Under the grant lock the plan's remaining cost no longer fits the grant's remaining budget."""
+
+
 class GrantReplaced(Exception):
     """The grant under the lock is not the one the approval was checked on."""
 
@@ -1064,6 +1069,8 @@ def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts, chec
                 raise GrantReplaced()
         except (TypeError, ValueError, OSError, flowy_away.CostReadError):
             raise GrantReplaced() from None
+        if flowy_route.budget_rule(fdir, g):
+            raise BudgetShort()
         if by == "leader" and (not g.get("leader") or g["leader"] != os.environ.get("CLAUDE_CODE_SESSION_ID")):
             raise GrantReplaced()
         g["approvals"].append(entry)
@@ -1073,6 +1080,8 @@ def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts, chec
         granted = flowy_away.update_grant(append_approval)
     except GrantReplaced:
         refuse_flow(cmd, "away grant changed during the approval: approval not recorded")
+    except BudgetShort:
+        refuse_flow(cmd, "the plan budget no longer fits the grant (rule: budget): approval not recorded")
     if granted is None:
         refuse_flow(cmd, "away grant ended: approval not recorded")
     if open_round is not None:
