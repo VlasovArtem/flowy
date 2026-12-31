@@ -348,7 +348,10 @@ def cmd_check(a):
 def cmd_state(a):
     """`approve` / `reject`: flowy-state does every check."""
     state = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flowy-state")
-    return subprocess.run([sys.executable, state, a.feature, a.cmd, *a.rest]).returncode
+    feature = os.path.abspath(os.path.expanduser(a.feature))
+    if not os.path.isdir(feature):  # a name would let the feature argument change which command runs
+        return _err(f"{a.cmd}: the feature must be an existing folder: {a.feature}")
+    return subprocess.run([sys.executable, state, feature, a.cmd, *a.rest]).returncode
 
 
 def main(argv=None) -> int:

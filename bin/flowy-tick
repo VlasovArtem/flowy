@@ -989,7 +989,7 @@ def append_note(plan, block):
     return plan.rstrip(b"\n") + f"\n\n{block}\n".encode()
 
 
-class ClaimBusy(Exception):
+class ClaimBusy(TickError):
     """The state lock stayed busy: the claim is left open for the next pass."""
 
 
@@ -1058,7 +1058,12 @@ def begin_flow(fdir, n, flow, text="", request=False):
     if flow:
         must_state(fdir, n, "flow-continue", n, *extra)
     else:
-        must_state(fdir, n, "flow-start", n, "--config", json.dumps(config), *extra)
+        r = state(fdir, "flow-start", n, "--config", json.dumps(config), *extra)
+        if r.returncode:
+            hold = flowy_approval.away_refusal(fdir, read_state(fdir))
+            if hold:
+                raise ClaimBusy(hold)  # a review opened after the claim: the claim waits for the approval
+            raise TickError(f"task {n}: {r.stderr.strip()}")
     hook("started")
 
 

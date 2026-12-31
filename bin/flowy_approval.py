@@ -58,10 +58,12 @@ def _open_need(st):
     return next((n for n in st.get("needs") or [] if n.get("id") == "approve-plan"), None)
 
 
-def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None):
+def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None, current=None):
     """Why an AI approval (or a model's rejection) is refused, or None."""
-    if not by:
+    if not by or not by.strip():
         return "no approver name: --by is required"
+    if by != by.strip():
+        return "the approver name has leading or trailing whitespace"
     if by == "developer":
         return "an AI approval is never recorded as developer: the developer answers the need"
     real = pathlib.Path(os.path.realpath(fdir))
@@ -84,7 +86,7 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None):
         return "no open approve-plan need"
     if "answer" in need:
         return "the approve-plan need has an answer: left to the developer"
-    current = plan_sha(fdir)
+    current = current or plan_sha(fdir)
     rounds = (st.get("away_review") or {}).get("rounds") or []
     if by == "leader":
         if not g.get("leader") or g["leader"] != session:
@@ -94,6 +96,8 @@ def ai_approve_refusal(fdir, st, by, token=None, sha=None, session=None):
         if failed_rounds(st) >= round_limit(fdir):
             return "the review round limit failed: the developer approves"
         return None
+    if failed_rounds(st) >= round_limit(fdir):
+        return "the review round limit failed: the developer approves"
     if not token:
         return "no token: --token is required"
     rnd = next((r for r in rounds if r.get("status") == "open"), None)

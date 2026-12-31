@@ -1153,6 +1153,24 @@ class ApprovalGuardTest(StateBase):
         self.assertEqual(st["away_review"], {"open": False, "rounds": []})
         self.ok("stage", "in-progress")
 
+    def test_round_limit_and_blank_values(self):
+        self.init()
+        self.grant()
+        self.ok("need", "approve-plan", "approve the plan", env=self.PLANNER)
+        for blank in ("", "  "):
+            with self.subTest(session=blank):
+                r = self.st("approval-round", "open", "--token-hash", "h", "--sha", self.psha(), "--session", blank,
+                            env=self.PLANNER)
+                self.assertEqual(r.returncode, 1, r.stderr)
+        for _ in range(2):
+            self.open_round()
+            self.ok("approval-round", "fail", str(len(self.state()["away_review"]["rounds"])), "timeout")
+        with self.subTest("a third round"):
+            self.refused(1, "approval-round", "open", "--token-hash", "h", "--sha", self.psha(), "--session", "appr",
+                         env=self.PLANNER)
+        with self.subTest("a blank approver"):
+            self.refused(1, "approve", "--by", "  ", "--token", "t1", env=self.APPR)
+
     def test_approval_round_commands(self):
         self.init()
         self.grant()
