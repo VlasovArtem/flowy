@@ -203,6 +203,7 @@ import flowy_actions  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_labels  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_trust  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
@@ -1076,6 +1077,34 @@ def record_ai_approval(fdir, st, cmd, by, psha, g0, open_round, review, ts):
     close_need(st, "approve-plan")
     st["away_review"] = {"open": False, "rounds": []}
     return "ok"
+
+
+def mark_ai_approval(fdir, st):
+    """After an AI approval is saved: the `plan-ai-approved` label and `reviews/plan-<n>.json` with the approver. Failures are reported only."""
+    who = flowy_approval.ai_approver(st)
+    if not who:
+        return
+    try:
+        if flowy_labels.github_tracker(fdir):
+            ok, msg = flowy_labels.apply_label(fdir, st, "plan-ai-approved")
+            if not ok:
+                print(f"flowy-state: label plan-ai-approved not set: {msg}", file=sys.stderr)
+    except Exception as e:
+        print(f"flowy-state: label plan-ai-approved not set: {e}", file=sys.stderr)
+    try:
+        rdir = fdir / "reviews"
+        rdir.mkdir(exist_ok=True)
+        n = 1
+        while True:
+            try:
+                with open(rdir / f"plan-{n}.json", "x", encoding="utf-8") as f:
+                    json.dump({"files": [], "submitted": now(), "approver": who}, f)
+                    f.write("\n")
+                break
+            except FileExistsError:
+                n += 1
+    except OSError as e:
+        print(f"flowy-state: review file not written: {e}", file=sys.stderr)
 
 
 def approval_round(fdir, st, args):
@@ -3385,6 +3414,8 @@ def dispatch(fdir, cmd, args):
                 flowy_events.append(fdir, line)
             except (OSError, flowy_events.EventError) as e:  # the state is saved; the next decide adds it
                 print(f"flowy-state: decision line not written: {e}", file=sys.stderr)
+    if out == "ok" and (cmd == "approve" or cmd == "approval-round" and args[:1] == ["commit"]):
+        mark_ai_approval(fdir, st)  # gh and the review file: never under the state lock
     print(out)
     flowy_notify.send(fdir, items)  # never under the lock
 

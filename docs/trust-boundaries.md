@@ -216,6 +216,16 @@ An audit record is one line in `<workspace>/trust/<feature>/audit.jsonl`, append
 
 Never recorded: tokens, environment values, request headers, command arguments, URL query strings, comment bodies or file contents. For a command, only the program name is kept.
 
+## Away grants
+
+`flowy away on --for <time> --budget <usd> --approve-plans [--merge]` is the developer's grant to let an AI approve plans while they are away ([ADR 0073](adr/0073-away-mode-grant.md)). It names scopes, an expiry (at most 72h) and a budget, and adds the allow rules for the away commands to `~/.claude/settings.json` after the developer types `yes` at a terminal; `off` or expiry removes only the rules `on` added. Nothing uses the `merge` scope yet (#873).
+
+`flowy-state approve` checks, before it records anything: a named approver that is not `developer`, a valid `approve-plans` grant for the workspace of the feature, a session that did not write the plan, an open unanswered `approve-plan` need, the plan files as reviewed, and the review round (or the leader session and the sha256 of the revision it read). Every `plan_approval` record names its approver.
+
+An AI-approved plan is marked: issue label `plan-ai-approved`, the approver in `state.json` and `reviews/plan-<n>.json`, the line "Plan approved by <who>, not by a human" in the PR body, an `AI` tag on the board and the list of approvals in `flowy away status`.
+
+Limit: agents run as the developer's user, so without a sandbox (#268, #273) a grant or an approval can be forged. Spawn profiles that already allow `bin/*` are protected only by the checks above.
+
 ## Configuration and migration
 
 ```yaml

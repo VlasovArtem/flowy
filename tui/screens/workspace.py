@@ -7,6 +7,7 @@ from textual.binding import Binding
 from textual.widgets import Static
 
 import agterm
+from flowy_approval import ai_approver
 import board_links
 from board_links import esc
 from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, stage_sections, task_is_stale,
@@ -84,6 +85,8 @@ class WorkspaceScreen(BoardScreen):
         tasks = st.get("tasks") or {}
         dot = f"[{RED}]●[/]" if feature_group(st) == "blocked" else ""
         label = f"[b]{esc(st.get('ticket') or st['feature'])}[/]"
+        if ai_approver(st):
+            label += f" [{YELLOW}]AI[/]"
         if st.get("title"):
             label += f" [{DIM}]{esc(st['title'])}[/]"
         if st.get("legacy"):

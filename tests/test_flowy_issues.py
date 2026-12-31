@@ -1,4 +1,6 @@
 """bin/flowy-issues: plan and create --ok [--parent-only] (subprocess tests)."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
@@ -7,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, copy_tree, write_exec
 
@@ -645,6 +648,54 @@ class FlowyIssuesWorkspaceTokenTest(unittest.TestCase):
         self.assertEqual(calls[1]["args"][:3], ["issue", "edit", "101"])
         self.assertEqual(calls[1]["args"][calls[1]["args"].index("--repo") + 1], "Owner/Target")
         self.assertEqual(self.state()["tasks"]["1"]["issue"], 101)
+
+
+class FlowyIssuesLabelTest(unittest.TestCase):
+    """`create` marks a new parent issue of an AI-approved plan (ADR 0073)."""
+
+    def load(self):
+        loader = importlib.machinery.SourceFileLoader("flowy_issues_inproc", str(BIN / "flowy-issues"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        saved = list(sys.path)
+        try:
+            loader.exec_module(module)
+        finally:
+            sys.path[:] = saved
+        return module
+
+    def test_create_labels_ai_approved_parent(self):
+        for name, approval, labelled in (("model", {"approver": "opus"}, True), ("developer", {"approver": "developer"}, False)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                fdir = pathlib.Path(tmp) / "ws" / "features" / "f"
+                fdir.mkdir(parents=True)
+                st = {"feature": "f", "title": "F", "plan_approval": approval, "tasks": {}}
+                (fdir / "state.json").write_text(json.dumps(st))
+                mod = self.load()
+                seen = []
+
+                def link(fd, *args):
+                    cur = json.loads((fd / "state.json").read_text())
+                    cur["issue"] = 77
+                    (fd / "state.json").write_text(json.dumps(cur))
+                    seen.append("link")
+
+                def label(fd, state, lbl, **kw):
+                    seen.append(("label", lbl, state.get("issue")))
+                    return True, "ok"
+
+                gh = subprocess.CompletedProcess([], 0, "https://github.com/o/r/issues/77\n", "")
+                with mock.patch.object(mod, "run_gh", return_value=gh), \
+                        mock.patch.object(mod, "flowy_state", side_effect=link), \
+                        mock.patch.object(mod, "resolve_repo", return_value="o/r"), \
+                        mock.patch.object(mod, "workspace_info", return_value=("ws", None)), \
+                        mock.patch.object(mod, "apply_label", autospec=True, side_effect=label) as apply:
+                    mod.cmd_create(fdir, True, True)
+                if labelled:
+                    self.assertEqual(apply.call_count, 1)
+                    self.assertEqual(apply.call_args.args[2], "plan-ai-approved")
+                    self.assertEqual(seen, ["link", ("label", "plan-ai-approved", 77)])
+                else:
+                    apply.assert_not_called()
 
 
 if __name__ == "__main__":

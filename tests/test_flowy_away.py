@@ -15,6 +15,7 @@ from tests.helpers import BIN, register_workspace
 
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
+import flowy_approval  # noqa: E402
 import flowy_away  # noqa: E402
 
 FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost_baseline", "leader",
@@ -280,6 +281,31 @@ class AwayGrantTest(AwayBase):
 
 def iso(t):
     return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class AwayStatusApprovalsTest(AwayBase):
+    def test_status_lists_approvals_and_changed_plan(self):
+        self.assertEqual(self.on()[0], 0)
+        entries = []
+        for name, who, ts in (("alpha", "claude-opus-5-5", "2026-12-30T01:02:03Z"), ("beta", "leader", "2026-12-30T04:05:06Z")):
+            fdir = self.ws / "features" / name
+            fdir.mkdir()
+            (fdir / "1_plan.md").write_text("plan v1\n")
+            entries.append({"feature": name, "approver": who, "ts": ts, "plan_sha": flowy_approval.plan_sha(fdir)})
+        g = self.grant()
+        g["approvals"] = entries
+        self.grant_file.write_text(json.dumps(g))
+        (self.ws / "features" / "beta" / "1_plan.md").write_text("plan v2\n")
+        code, out, err, _ = self.run_main("status")
+        self.assertEqual(code, 0, err)
+        lines = {n: [l for l in out.splitlines() if n in l] for n in ("alpha", "beta")}
+        self.assertEqual([len(v) for v in lines.values()], [1, 1], out)
+        for name, who, ts in (("alpha", "claude-opus-5-5", "2026-12-30T01:02:03Z"), ("beta", "leader", "2026-12-30T04:05:06Z")):
+            self.assertIn(who, lines[name][0])
+            self.assertIn(ts, lines[name][0])
+        self.assertNotIn("plan changed since approval", lines["alpha"][0])
+        self.assertIn("plan changed since approval", lines["beta"][0])
+        self.assertEqual(out.count("plan changed since approval"), 1)
 
 
 class RulesTest(AwayBase):

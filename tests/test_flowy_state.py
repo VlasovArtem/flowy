@@ -29,6 +29,7 @@ sys.path.insert(0, str(BIN))
 import flowy_names  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_away  # noqa: E402
+import flowy_labels  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 
 MD = """# State: demo
@@ -1421,6 +1422,93 @@ class InitOriginTests(unittest.TestCase):
         st = self.state()
         self.assertEqual(st["origin"], "automation")
         self.assertEqual(st["budget_usd"], 5.0)
+
+
+class ApprovalMarksTest(StateBase):
+    """Marks of an AI-approved plan (ADR 0073, task 5 of #872): helpers, the label and the review file."""
+
+    PLANNER = ApprovalGuardTest.PLANNER
+    APPR = ApprovalGuardTest.APPR
+    grant = ApprovalGuardTest.grant
+    open_round = ApprovalGuardTest.open_round
+    ready = ApprovalGuardTest.ready
+    psha = ApprovalGuardTest.psha
+
+    def ok(self, *args, env=None):
+        r = self.st(*args, env=env)
+        self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+        return r
+
+    def setUp(self):
+        super().setUp()
+        self.ws = self.dir / "ws"
+        self.dir = self.ws / "features" / "f1"
+        self.dir.mkdir(parents=True)
+        (self.dir / "1_plan.md").write_text("plan v1\n")
+        home = self.ws.parent / "home"
+        home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        spent = mock.patch.object(flowy_away, "budget_spent", autospec=True, return_value=0.0)
+        spent.start()
+        self.addCleanup(spent.stop)
+
+    def edit(self, fn):
+        st = self.state()
+        fn(st)
+        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+
+    def test_mark_helpers(self):
+        line = "Plan approved by opus, not by a human"
+        for name, st, who in (("no plan_approval", {}, None),
+                              ("no approver", {"plan_approval": {"need": "approve-plan"}}, None),
+                              ("developer", {"plan_approval": {"approver": "developer"}}, None),
+                              ("leader", {"plan_approval": {"approver": "leader"}}, "leader"),
+                              ("model", {"plan_approval": {"approver": "opus"}}, "opus")):
+            with self.subTest(name):
+                self.assertEqual(flowy_approval.ai_approver(st), who)
+        ai = {"plan_approval": {"approver": "opus"}}
+        with self.subTest("body"):
+            once = flowy_approval.marked_body("Closes #1", ai)
+            self.assertEqual(once, "Closes #1\n\n" + line)
+            self.assertEqual(flowy_approval.marked_body(once, ai), once)
+            self.assertEqual(once.count(line), 1)
+            for st in ({}, {"plan_approval": {"approver": "developer"}}):
+                self.assertEqual(flowy_approval.marked_body("Closes #1", st), "Closes #1")
+        (self.dir / "1_plan.md").write_text("plan v1\n")
+        sha = flowy_approval.plan_sha(self.dir)
+        for name, stored, changed in (("equal", sha, False), ("different", "0" * 64, True), ("none", None, False)):
+            with self.subTest("plan_changed " + name):
+                pa = {"approver": "opus"}
+                if stored:
+                    pa["plan_sha"] = stored
+                self.assertIs(flowy_approval.plan_changed(self.dir, {"plan_approval": pa}), changed)
+
+    def test_ai_approve_labels_and_writes_review_file(self):
+        self.ready()
+        reviews = self.dir / "reviews"
+        reviews.mkdir()
+        old = '{"files": [], "submitted": "2026-01-01T00:00:00Z"}\n'
+        (reviews / "plan-1.json").write_text(old)
+        with mock.patch.object(flowy_labels, "apply_label", autospec=True, return_value=(True, "ok")) as label:
+            r = self.st("approve", "--by", "opus", "--token", "wrong", env=self.APPR)
+            self.assertNotEqual(r.returncode, 0)
+            label.assert_not_called()
+            self.assertEqual(sorted(p.name for p in reviews.iterdir()), ["plan-1.json"])
+            r = self.st("approve", "--by", "opus", "--token", "t1", env=self.APPR)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            label.assert_not_called()
+            self.ok("approval-round", "commit", "1", env=self.PLANNER)
+            self.assertEqual(label.call_count, 1)
+            self.assertEqual(label.call_args.args[2], "plan-ai-approved")
+        self.assertEqual((reviews / "plan-1.json").read_text(), old)
+        rec = json.loads((reviews / "plan-2.json").read_text())
+        self.assertEqual(rec["approver"], "opus")
+        self.assertEqual(rec["files"], [])
+        self.assertIn("submitted", rec)
+        self.assertEqual(self.state()["plan_approval"]["approver"], "opus")
 
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_evidence, flowy_red, flowy_scope  # noqa: E401,E402
 import flowy_github  # noqa: E402
+from flowy_approval import ai_approver, marked_body  # noqa: E402
 import flowy_tick_report  # noqa: E402
 from flowy_github import GitHubError, run_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
@@ -1142,7 +1143,9 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     link = task_link(ctx)
     if link:
         verify_task_issue(ctx, link[0], link[1])
+    if link or ai_approver(ctx["state"]):
         text = read_body(ctx, body_file, body)  # before the push: a local input error publishes nothing
+        text = marked_body(linked_body(text, *link) if link else text, ctx["state"])
     code, _, err = run(["git", "push", "--no-follow-tags", "-u", "origin", f"{ref}:{ref}"], repo)
     if code:
         blocked(ctx, "SHIP", "git push failed", "git push failed", err)
@@ -1150,10 +1153,10 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
     cmd = ["pr", "create", "--draft", "--assignee", assignee or "@me", "--base", base, "--title", title]
     temp_body = None
     try:
-        if link:
+        if link or ai_approver(ctx["state"]):
             with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False, encoding="utf-8") as f:
                 temp_body = body_file = f.name
-                f.write(linked_body(text, *link))
+                f.write(text)
         cmd += ["--body-file", body_file] if body_file else ["--body", body or ""]
         try:
             r = create_pr(ctx, cmd, repo, head)
@@ -1180,7 +1183,7 @@ def cmd_ship(ctx, title, body_file, body, base, assignee, render_cost):
         blocked(ctx, "SHIP", "no PR URL", "gh pr create did not return a PR URL", "")
     pr = m.group(1)
     if existed:
-        refresh_visual(ctx, repo, pr, text if link else _ship_text(ctx, body_file, body))
+        refresh_visual(ctx, repo, pr, text if (link or ai_approver(ctx["state"])) else _ship_text(ctx, body_file, body))
     set_state(ctx, "stage=pr-review", f"pr={pr}", f"base={base}", "note=")
     cost = HERE / "flowy-cost.py"
     if render_cost and cost.exists():

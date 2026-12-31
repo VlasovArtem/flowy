@@ -1034,6 +1034,14 @@ class TrustBoundariesDocsTest(unittest.TestCase):
         self.assertIn("(adr/0026-agent-trust-boundaries-and-role-permissions.md)", head)
         self.assertTrue((TRUST.parent / "adr" / "0026-agent-trust-boundaries-and-role-permissions.md").exists())
 
+    def test_trust_page_away_grant(self):
+        text = self.page()
+        self.assertIn("## Away grants", text)
+        section = text.split("## Away grants", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("flowy away on", section)
+        self.assertIn("(adr/0073-away-mode-grant.md)", section)
+        self.assertTrue((TRUST.parent / "adr" / "0073-away-mode-grant.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
