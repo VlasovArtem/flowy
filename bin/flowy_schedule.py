@@ -90,6 +90,13 @@ def stopped(task):
     return bool(flow) and flow.get("step") in ("blocked", "failed")
 
 
+def branch_stop(task):
+    """Stopped (not paused) in the `branch` step: worktree and branch are not ready, so no other task starts."""
+    flow = active_flow(task)
+    return (stopped(task) and not flow.get("paused") and task.get("stage") not in TERMINAL
+            and (flow.get("before") or {}).get("step") == "branch")
+
+
 def end_request(request, **fields):
     """End a request in place: `done`, no `waiting`, and the fields that are not None (`closed`, `refused`...)."""
     request["status"] = "done"
@@ -138,7 +145,7 @@ def plan(state, order, deps, runner, cap, live, auto=True, hold=False):
     numbers, while `state["tasks"]` is keyed by strings. A task missing from `deps` has no dependencies, so a
     string-keyed `deps` silently means none. Tasks with a key that is not a canonical whole number (`3a`, `01`) are never picked; they only count
     toward the cap (a model task by its string key in `live`). `auto=False` picks only requested tasks and
-    open claims.
+    open claims. No automatic pick while a tick task is stopped in its `branch` step; requests still start.
     """
     out = {"picks": [], "close": [], "refuse": [], "waiting": {}}
     tasks = state.get("tasks") or {}
@@ -233,7 +240,7 @@ def plan(state, order, deps, runner, cap, live, auto=True, hold=False):
                 why = "not started: the task has no flow to continue"
             out["close"].append({"request": rid, "reason": why})
 
-    if auto and auto_open(state) and not hold:
+    if auto and auto_open(state) and not hold and not any(branch_stop(t) for t in ticks.values()):
         for n in order:
             task = ticks.get(n)
             if (task is None or used >= cap or n in picked or n in requested or task.get("stage") != "todo"
