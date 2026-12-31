@@ -89,6 +89,7 @@ UNIT_FILES = frozenset((
     "test_plan_sections",
     "test_runner_selection",
     "test_flowy_flow_state",
+    "test_flowy_answers",
     "test_flowy_state",
     "test_flowy_state_close",
     "test_flowy_state_links",

@@ -20,6 +20,7 @@ from unittest import mock
 from datetime import datetime, timedelta
 
 from tests.helpers import BIN
+from tests.state_inproc import run_state
 from tests.test_flowy_step_feature import PASS, feature
 
 sys.path.insert(0, str(BIN))
@@ -175,6 +176,32 @@ class LoopCase(unittest.TestCase):
 
     def rig(self, **kw):
         return Rig(self.tmp, f"r{len(os.listdir(self.tmp))}", **kw)
+
+
+class DecisionLogTest(LoopCase):
+    """A developer approval of a coordinator feature is logged by the coordinator that saves it (task 2 of #878)."""
+
+    def test_coordinator_approval_logged(self):
+        rig = self.rig()
+        st = rig.state()
+        st["needs"] = [{"id": "approve-plan", "task": None, "text": "approve 1_plan.md", "kind": "question",
+                        "answer": "reviewed r.json", "since": "2026-12-27T14:00:00"}]
+        flowy_store.save(rig.fdir, st)
+        log = rig.fdir / "answers.jsonl"
+        r = run_state(rig.fdir, "done", "approve-plan", env={**os.environ, "FLOWY_STATE_WAIT": "0"})
+        self.assertFalse(log.exists(), r.stderr)  # the flowy-state preview of a coordinator feature writes no line
+        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-done", "type": "state-change", "feature": "f",
+                                               "ts": "2026-12-27T14:00:00", "data": {"op": "done", "id": "approve-plan"}})
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertIn("plan_approval", rig.state())
+        lines = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual((lines[0]["kind"], lines[0]["answer"], lines[0]["by"], lines[0]["scope"]),
+                         ("plan-approval", "approved", "developer", "feature"))
+        self.assertIn("route", lines[0])
+        self.assertIn("rules", lines[0])
+        self.assertEqual(rig.loop().run(), 0)  # a later turn that changes nothing adds no line
+        self.assertEqual(len(log.read_text().splitlines()), 1)
 
 
 class LoopOrderTest(LoopCase):

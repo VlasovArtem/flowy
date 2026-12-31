@@ -308,6 +308,52 @@ class AwayStatusApprovalsTest(AwayBase):
         self.assertEqual(out.count("plan changed since approval"), 1)
 
 
+class StatusDecisionsTest(AwayBase):
+    """`status` lists the plan decisions of the grant's workspace since the grant started (task 2 of #878; ADR 0074)."""
+
+    def put(self, feature, *records, raw=()):
+        fdir = self.ws / "features" / feature
+        fdir.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps(r) for r in records] + list(raw)
+        (fdir / "answers.jsonl").write_text("".join(x + "\n" for x in lines))
+
+    def rec(self, by, ts, answer="approved", route="leader", rules=(), cost=None):
+        return {"kind": "plan-approval", "question": "approve 1_plan.md", "fingerprint": "abc", "answer": answer, "by": by,
+                "confidence": None, "scope": "feature", "ts": ts, "held": None, "route": route, "rules": list(rules),
+                "cost_usd": cost}
+
+    def test_status_lists_decisions(self):
+        self.assertEqual(self.on()[0], 0)
+        started = parse(self.grant()["created"])
+        iso = lambda delta: (started + dt.timedelta(seconds=delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        code, out, err, _ = self.run_main("status")
+        self.assertEqual(code, 0, err)
+        self.assertIn("decisions: none", out)
+        self.put("alpha", self.rec("before-man", iso(-3600)),
+                 self.rec("opus-late", iso(60), route="plan_approver", rules=["risk"], cost=0.5))
+        self.put("beta", self.rec("rejector", iso(120), answer="rejected", route="plan_approver", rules=["tasks"]),
+                 raw=["{not json"])
+        code, out, err, _ = self.run_main("status")
+        self.assertEqual(code, 0, err)
+        decisions = [l for l in out.splitlines() if l.startswith("decision:")]
+        self.assertEqual(len(decisions), 2, out)
+        self.assertNotIn("before-man", out)
+        self.assertNotIn("decisions: none", out)
+        late = next(l for l in decisions if "opus-late" in l)
+        for part in ("alpha", "approved", "by opus-late", "route plan_approver", "risk", "cost 0.5"):
+            self.assertIn(part, late)
+        rej = next(l for l in decisions if "rejector" in l)
+        for part in ("beta", "rejected", "route plan_approver", "tasks", "cost -"):
+            self.assertIn(part, rej)
+        self.assertIn("decisions: 1 malformed line(s) skipped", out)
+        self.assertLess(out.index("opus-late"), out.index("decisions: 1 malformed"))
+        self.put("alpha", self.rec("before-man", iso(-3600)))
+        self.put("beta", self.rec("before-man", iso(-60)))
+        code, out, err, _ = self.run_main("status")
+        self.assertIn("decisions: none", out)
+        self.assertNotIn("decision:", out)
+
+
 class RulesTest(AwayBase):
     """Permission rules in ~/.claude/settings.json: added by `on`, removed by `off` and by the sweep (task 3 of 872)."""
 
