@@ -47,6 +47,9 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = pathlib.Path(tmp.name).resolve()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.root / "home")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         self.F = self.root / "features" / FEATURE
         self.F.mkdir(parents=True)
         self.popens, self.runs = [], []
@@ -484,7 +487,6 @@ class CoordinatorScreenTest(BoardCase):
 WRITERS = {
     "bin/flowy-state": "every command of model and tick features, under its lock; a coordinator feature is refused "
                        "or turned into an input first (run_as_input), `init` creates the file",
-    "bin/flowy_store.py": "the coordinator's durable save",
     "bin/flowy-coordinator": "the coordinator itself (through flowy_store); it exits for a feature with another engine",
     "bin/flowy_version.py": "the version-check state of the install, not a feature's state.json",
 }

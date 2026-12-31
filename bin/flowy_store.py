@@ -1,6 +1,7 @@
 """The durable state of a coordinator feature (<F>/state.json), docs/coordinator.md section 1.
 
-Only the coordinator saves. A save is: write state.json.tmp, fsync it, rename over state.json, fsync the folder.
+Only the coordinator saves. A save writes two files, state.local.json first (when changed), then state.json; each is:
+write a .tmp, fsync it, rename it over the file, fsync the folder.
 Reads go through flowy_statefile. A reader sees the old state or the new one, never half of one. Standard library only."""
 import json, os, pathlib
 
@@ -72,6 +73,8 @@ def load(folder):
 
 
 def save(folder, state, ops=None):
-    """Durably replace <folder>/state.json with `state`."""
-    data = (json.dumps(state, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode()
-    write_durable(pathlib.Path(folder) / "state.json", data, ops)
+    """Durably replace <folder>/state.local.json (when it changes), then <folder>/state.json with `state`."""
+    try:
+        flowy_statefile.save(folder, state, durable=True, ops=ops)
+    except flowy_statefile.StateFileError as exc:
+        raise StoreError(str(exc)) from None

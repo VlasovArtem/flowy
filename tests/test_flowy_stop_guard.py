@@ -54,7 +54,7 @@ class StopGuardTest(unittest.TestCase):
         self.feature.mkdir()
 
     def state(self, needs):
-        write_state(self.feature, {"needs": needs})
+        write_state(self.feature, {"needs": needs}, home=_default_home())  # the hook runs under it
 
     def transcript(self, bind=True):
         lines = [{"type": "user", "message": {"content": "hi"}}]

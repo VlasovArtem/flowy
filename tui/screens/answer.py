@@ -86,7 +86,7 @@ class AnswerForm(Widget):
             yield Input(placeholder=note.lower() if not self.visual else "note", id="note")
             with Vertical(id="sends"):
                 yield Static("", id="preview", markup=False)
-                if not self.need.get("poll"):
+                if not self.need.get("poll") and self.need.get("to"):
                     yield Static(Text(SESSION_GONE))
         with Vertical(classes="fixed"):
             yield Static(f"Esc list {HINT}", classes="hint")
@@ -145,7 +145,7 @@ class AnswerForm(Widget):
     def update_preview(self) -> None:
         for preview in self.query("#preview"):
             text = self.answer() or "…"
-            if self.need.get("poll"):
+            if self.need.get("poll") or not self.need.get("to"):
                 preview.update(Text(f'RECORDS {self.need["id"]}: "{text}" (the asker reads it, nothing is sent)'))
             else:
                 preview.update(Text(f'SENDS flowy-msg send {self.need["to"]} "ANSWER {self.need["id"]}: {text}"'))
@@ -177,7 +177,7 @@ class AnswerForm(Widget):
         option = self.options[self.query_one(RadioSet).pressed_index] if self.visual and text else ""
         if self.visual and option in tv.NOTE_ANSWERS and not self.query_one("#note", Input).value.strip():
             self.notify(f"{option} needs a note", severity="warning", markup=False)
-        elif not self.need.get("poll") and not agterm.has_agterm(self.st["_ws"]):  # a polled answer is not sent
+        elif not self.need.get("poll") and self.need.get("to") and not agterm.has_agterm(self.st["_ws"]):  # a polled or record-only answer is not sent
             self.notify("needs agterm", severity="warning", markup=False)
         elif not text:
             self.notify("choose an option or type an answer", severity="warning", markup=False)

@@ -39,6 +39,9 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = pathlib.Path(self._tmp.name)
+        patcher = unittest.mock.patch.dict(os.environ, {"HOME": str(self.dir / "home")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def st(self, *args, env=None):
         e = dict(os.environ)

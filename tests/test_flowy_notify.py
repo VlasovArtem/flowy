@@ -49,6 +49,9 @@ class CliTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = pathlib.Path(tmp.name)
+        home = mock.patch.dict(os.environ, {"HOME": str(root / "home")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         self.dir = root / FEATURE
         self.dir.mkdir()
         self.fake = root / "fake"

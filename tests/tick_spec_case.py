@@ -105,10 +105,10 @@ class SpecFixture:
         self.roles(ROLES)
         write(self.fdir, "0_specs.md", SPECS)
         self.plan("standard")
-        self.state({"worktree": str(self.worktree)})
         env = patch.dict(os.environ, {"HOME": str(base / "home"), "XDG_CONFIG_HOME": str(base / "config")})
         env.start()
         self.addCleanup(env.stop)
+        self.state({"worktree": str(self.worktree)})
         for name in ("FLOWY_WS", "FLOWY_AGENT", "FLOWY_ORCHESTRATOR_AGENT", "FLOWY_TASK_DIR", "FLOWY_HOME"):
             os.environ.pop(name, None)
         self.spec_module = load("flowy_tick_spec_under_test", self.fh / "bin" / "flowy_tick_spec.py")

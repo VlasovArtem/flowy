@@ -118,7 +118,7 @@ class ResumeBase(unittest.TestCase):
         write_state(self.feature, {
             "stage": "in-progress",
             "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
-        })
+        }, home=self.home)  # the engine runs under it
         self.handoff = self.feature / ".run" / "resume-handoff.json"
         self.events = self.root / "events.jsonl"
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -129,7 +129,7 @@ class ResumeBase(unittest.TestCase):
             write_exec(binary, FAKE_AGENT)
             self.env[f"FLOWY_{provider.upper()}_BIN"] = str(binary)
         global_accounts = self.home / ".config" / "flowy" / "accounts.json"
-        global_accounts.parent.mkdir(parents=True)
+        global_accounts.parent.mkdir(parents=True, exist_ok=True)
         global_accounts.write_text(json.dumps({
             "claude": ["default"], "codex": ["default", str(self.backup)], "agy": ["default"],
         }))
@@ -175,7 +175,7 @@ class FlowyResumeTest(ResumeBase):
         write_state(feature, {
             "stage": "in-progress",
             "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
-        })
+        }, home=self.home)  # the engine runs under it
         (self.engine / "workspaces" / "service.path").write_text(f"{outside}\n")
         other_repo = self.root / "other-service"
         other_repo.mkdir()

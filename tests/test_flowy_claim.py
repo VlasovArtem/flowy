@@ -96,6 +96,11 @@ class ClaimTest(unittest.TestCase):
                     if k not in ("FLOWY_WS", "FLOWY_RESULT", "AGTERM_ENABLED", "AGTERM_SOCKET")}
         self.env.update(FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", FLOWY_CONFIG_PROCESS="1")  # its `flowy` is a fake
         self.script = str(self.root / "bin" / "flowy-state")
+        (self.root / "home").mkdir()
+        self.env["HOME"] = str(self.root / "home")
+        patcher = mock.patch.dict(os.environ, {"HOME": self.env["HOME"]})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.config(runner="tick", cap=2)
         self.dir = self.feature(tasks={})
 
@@ -430,7 +435,7 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(out["requests"], [{"request": "r1", "do": "close"}])
         self.assertEqual(out["needs"], [])
         self.assertEqual(self.raw(), before)
-        self.assertEqual(sorted(set(os.listdir(self.dir)) - {".state.lock"}), ["state.json"])  # no state.md either
+        self.assertEqual(sorted(set(os.listdir(self.dir)) - {".state.lock"}), ["state.json", "state.local.json"])  # no state.md either
 
     def test_dry_run_lists(self):
         refused = {"attempt": 1, "step": "done", "open": [], "count": 0}

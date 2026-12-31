@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.fakes import FakeClock
 from tests.helpers import BIN, write_exec
@@ -70,6 +71,9 @@ class SyncTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         root = pathlib.Path(self._tmp.name)
         self.dir = root / "feature"
         self.dir.mkdir()

@@ -157,10 +157,13 @@ class CleanupCase(unittest.TestCase):
         alternates.write_text(str(self.repo / ".git" / "objects") + "\n")
         self.configure()
         self.xdg = root / "xdg"  # a developer's real global settings never reach the tests
-        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
+        self.home = root / "home"  # one device for the fixture and the engine
+        self.home.mkdir(exist_ok=True)
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg), "HOME": str(self.home)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.env["XDG_CONFIG_HOME"] = str(self.xdg)
+        self.env["HOME"] = str(self.home)
         self.tasks = {}
         self.feature_pr = None  # the number of the feature PR, as `pr` in state.json
         self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],

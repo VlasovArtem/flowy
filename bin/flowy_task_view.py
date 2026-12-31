@@ -575,7 +575,7 @@ def active_stage(view):
 
 def _read_lines(path):
     try:
-        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()  # statefile-ok: any text file
     except OSError:
         return None
 

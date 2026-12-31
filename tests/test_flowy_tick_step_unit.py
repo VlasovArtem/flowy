@@ -53,6 +53,9 @@ class StepDecisionTest(StepHelpers, unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="flowy-tickstep-unit-")
         self.addCleanup(tmp.cleanup)
         self.t = pathlib.Path(tmp.name).resolve()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.t)})  # the device of the state files
+        home.start()
+        self.addCleanup(home.stop)
         self.fh = self.t / "engine"
         self.ws_dir = self.t / "workspaces" / "ws"
         self.feature = self.ws_dir / "features" / "demo"

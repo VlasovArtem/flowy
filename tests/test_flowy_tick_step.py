@@ -325,7 +325,7 @@ class StepTest(StepHelpers, Fixture, unittest.TestCase):
         with self.subTest("the feature ticket, also in the PR title"):
             state = self.state_file()
             state["ticket"] = "#387"
-            write_state(self.feature, state)
+            write_state(self.feature, state, home=self.t)
             (self.wt / "src" / "app.py").write_text("X = 3\n")
             self.result("commit")
             self.assertEqual(self.commit_subject(), "fix(demo): #387 | Fix login bug")

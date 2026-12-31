@@ -59,7 +59,8 @@ class AnalyzeFixture:
         write(self.feat, "0_specs.md", SPECS)
         write(self.feat, "1_plan.md", PLAN)
         write(self.feat, "tasks/1/0_plan.md", TASK)
-        env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.repo / "xdg-default")})
+        env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.repo / "xdg-default"),
+                                                           "HOME": str(self.repo / "home")})
         env.start()
         self.addCleanup(env.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -890,7 +891,7 @@ class RoutePathsTest(unittest.TestCase):
         write(self.feat, "0_specs.md", SPECS)
         write(self.feat, "1_plan.md", ROUTE_PLAN)
         write(self.feat, "tasks/1/0_plan.md", TASK)
-        env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "xdg")})
+        env = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "xdg"), "HOME": str(base / "home")})
         env.start()
         self.addCleanup(env.stop)
 
