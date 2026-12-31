@@ -3,12 +3,21 @@ import json
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
 
 from tests.helpers import BIN, copy_tree
 from tests.test_extension_points import make_env
+
+
+def _link_real_tools(bindir):
+    """The real python3 and git ahead of the Apple shims in /usr/bin (they cost a process start each)."""
+    (bindir / "python3").symlink_to(sys.executable)
+    git = shutil.which("git")
+    if git:
+        (bindir / "git").symlink_to(pathlib.Path(git).resolve())
 
 
 class FlowySetupTest(unittest.TestCase):
@@ -232,6 +241,7 @@ class FlowySetupTest(unittest.TestCase):
             real_yq = m.shutil.which("yq")
             if real_yq:  # `flowy runtime` reads the cwd workspace with yq
                 (bindir / "yq").symlink_to(real_yq)
+            _link_real_tools(bindir)
             if with_agtermctl:
                 ctl = bindir / "agtermctl"
                 ctl.write_text("#!/bin/sh\nexit 0\n")
@@ -354,6 +364,7 @@ class FlowySetupTest(unittest.TestCase):
             bindir = home / "stubbin"
             bindir.mkdir()
             (bindir / "yq").symlink_to(real_yq)
+            _link_real_tools(bindir)
             buf = io.StringIO()
             with (
                 patch.dict(os.environ, {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin", "XDG_CONFIG_HOME": str(xdg)}, clear=True),
