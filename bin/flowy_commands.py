@@ -77,7 +77,7 @@ class Runner:
             if log:
                 out.close()
         self.children.append(child)
-        if helper_of(argv):
+        if helper_of(argv) not in (None, "notify"):  # a notification gives no inbox result: it never keeps the loop busy
             self.helpers.append((child, helper_of(argv)))
         return child.pid
 

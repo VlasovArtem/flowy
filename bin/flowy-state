@@ -571,6 +571,31 @@ def mark_stops_seen(fdir, st, items):
         print(f"flowy-state: wait: stops-seen not written: {exc}", file=sys.stderr)
 
 
+def still_stops(fresh, fdir, st, items):
+    """The stop items of `items` that the fresh state still raises with the same `since` and the memo does not hold."""
+    if not isinstance(fresh.get("needs"), list):
+        return []
+    now = {i["id"] for i in stop_items(fresh, stops_seen(fdir))}
+
+    def since(state, nid):
+        return next((n.get("since") for n in state["needs"] if isinstance(n, dict) and n.get("id") == nid), None)
+    return [i for i in items if i["kind"] == "stop" and i["id"] in now and since(fresh, i["id"]) == since(st, i["id"])]
+
+
+def prune_stops_seen(fdir, path, st):
+    """Drop the memo pairs of needs that are gone; the write is made under the lock from the fresh state."""
+    live = {(n.get("id"), n.get("since")) for n in st["needs"] if isinstance(n, dict)}
+    if not any(p not in live for p in stops_seen(fdir)):
+        return
+    with flowy_wake._locked(fdir, "stops-seen"):
+        try:
+            fresh = flowy_statefile.load(path.parent, repo=False)
+        except (OSError, ValueError, RecursionError):
+            return
+        if isinstance(fresh, dict) and isinstance(fresh.get("needs"), list):
+            mark_stops_seen(fdir, fresh, [])
+
+
 def any_items(st, fdir, agterm, runner, listing):
     """The items `wait --any` lists for one read of the state: answers in needs order, then requests, then stop items."""
     inputs = flowy_schedule_inputs
@@ -717,7 +742,7 @@ def wait_any(fdir, path, args):
                 waiter = flowy_waiters.register(fdir, "any", None, session)
             if st is not None and not handed_over:
                 if isinstance(st.get("needs"), list):
-                    mark_stops_seen(fdir, st, [])  # drops the pairs of needs that are gone
+                    prune_stops_seen(fdir, path, st)  # drops the pairs of needs that are gone
                 covered = []
                 try:
                     items = any_items(st, fdir, agterm, runner, listing)
@@ -739,26 +764,29 @@ def wait_any(fdir, path, args):
                 except ListingPending:
                     items = []
                 if items:  # the lookup took time: the state and the ownership may have changed meanwhile
-                    try:
-                        fresh = flowy_statefile.load(path.parent, repo=False)
-                    except (OSError, ValueError, RecursionError):
-                        fresh = None
-                    if unlimited:
-                        why = unlimited_end(fdir, fresh, ancestors)
-                        if why:
-                            fail(why)
-                    if fresh is None or handed_over_to_other(fresh):
-                        if waiter is not None and handed_over_to_other(fresh or {}):
-                            waiter.release()
-                            waiter = None
-                        items = []
-                if items:
-                    print(json.dumps(items))
-                    sys.stdout.flush()
-                    mark_stops_seen(fdir, st, [i for i in items if i["kind"] == "stop"])
-                    for need in covered:
-                        flowy_waiters.mark_read(fdir, need["id"], need["answered"], need.get("answer_gen"))
-                    return
+                    with flowy_wake._locked(fdir, "stops-seen"):  # the last check, the print and the memo are one step
+                        try:
+                            fresh = flowy_statefile.load(path.parent, repo=False)
+                        except (OSError, ValueError, RecursionError):
+                            fresh = None
+                        if unlimited:
+                            why = unlimited_end(fdir, fresh, ancestors)
+                            if why:
+                                fail(why)
+                        if fresh is None or handed_over_to_other(fresh):
+                            if waiter is not None and handed_over_to_other(fresh or {}):
+                                waiter.release()
+                                waiter = None
+                            items = []
+                        if items and any(i["kind"] == "stop" for i in items):
+                            items = [i for i in items if i["kind"] != "stop"] + still_stops(fresh, fdir, st, items)
+                        if items:
+                            print(json.dumps(items))
+                            sys.stdout.flush()
+                            mark_stops_seen(fdir, fresh, [i for i in items if i["kind"] == "stop"])
+                            for need in covered:
+                                flowy_waiters.mark_read(fdir, need["id"], need["answered"], need.get("answer_gen"))
+                            return
             if unlimited:
                 time.sleep(1)
                 continue

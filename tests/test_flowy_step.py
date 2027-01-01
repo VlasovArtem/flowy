@@ -917,6 +917,11 @@ class PrStateTest(unittest.TestCase):
         self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
         self.assertEqual(len(kinds(commands, "notify")), 1)
 
+    def test_a_ci_change_on_a_closed_pull_request_raises_no_second_stop(self):
+        first, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
+        second, commands = step(first, pr_state("pr-1-44-bb", "closed", "passed"), "2027-01-01T00:05:00")
+        self.assertEqual((second["needs"], kinds(commands, "notify")), (first["needs"], []))
+
     def test_a_failed_ci_starts_a_pr_round(self):
         new, commands = step(done_state(), pr_state("pr-1-44-aa", ci="failed"), NOW)
         [launch] = kinds(commands, "launch")

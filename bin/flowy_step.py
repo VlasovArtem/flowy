@@ -766,7 +766,10 @@ def _on_pr_state(run):
     if (task.get("pr") != data["pr"] or task.get("stage") in TERMINAL or task.get("pr_state") == obs
             or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
         return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
+    was_closed = isinstance((task.get("pr_state") or {}), dict) and (task.get("pr_state") or {}).get("state") == "closed"
     task.update(pr_state=obs, updated=run.now, pr_open=False)
+    if obs["state"] == "closed" and was_closed and task.get("stage") == "failed":
+        return  # still closed (only CI or comments changed): the stop was raised on entry
     if obs["state"] == "merged":
         _end_flow(run, n, task)
         task["stage"] = "merged"
