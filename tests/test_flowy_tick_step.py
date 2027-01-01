@@ -223,6 +223,68 @@ class StepTest(StepHelpers, Fixture, unittest.TestCase):
         after = git(self.origin, "rev-parse", "--verify", "--quiet", BRANCH, check=False).stdout
         self.assertEqual(after, before, "nothing is pushed by the merge")
 
+    def conflict_two_files(self, names=("a.txt", "b.txt")):
+        self.make_worktree()
+        git(self.wt, "config", "user.name", "T")
+        git(self.wt, "config", "user.email", "t@example.com")
+        for n in names:
+            (self.wt / n).write_text("task\n")
+        git(self.wt, "add", "-A")
+        git(self.wt, "commit", "-qm", "task change")
+        for n in names:
+            (self.repo / n).write_text("base\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "base change")
+        git(self.repo, "push", "-q", "origin", "main")
+        return names
+
+    def test_merge_base_conclude_checks_what_is_committed(self):
+        with self.subTest("a staged file with markers does not hide the conflict; a staged stray blocks"):
+            names = self.conflict_two_files(("caf\u00e9.txt", "b.txt"))
+            kind, data = self.result("merge-base")
+            self.assertEqual((kind, data["files"]), ("merge-conflicted", sorted(names)), data)  # a non-ASCII path too
+            git(self.wt, "add", "b.txt")  # staged with its markers
+            (self.wt / names[0]).write_text("both\n")
+            kind, data = self.result("merge-base", "--conclude")
+            self.assertEqual((kind, data.get("cause")), ("blocked", "conflict"), data)
+            self.assertIn("b.txt", data["text"])
+            self.assertNotEqual(git(self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
+        with self.subTest("a separator left is a marker; a stray staged file is not committed"):
+            git(self.wt, "reset", "-q", "--hard")
+            kind, data = self.result("merge-base")
+            self.assertEqual(kind, "merge-conflicted", data)
+            (self.wt / "b.txt").write_text("both\n")
+            (self.wt / names[0]).write_text("x\n=======\ny\n")
+            kind, data = self.result("merge-base", "--conclude")
+            self.assertEqual(kind, "blocked", data)
+            self.assertIn(names[0], data["text"])
+            kind, data = self.result("merge-base")
+            self.assertEqual(kind, "merge-conflicted", data)
+            (self.wt / "b.txt").write_text("both\n")
+            (self.wt / names[0]).write_text("both\n")
+            (self.wt / "scratch.txt").write_text("stray\n")
+            git(self.wt, "add", "scratch.txt")
+            head = git(self.wt, "rev-parse", "HEAD").stdout
+            kind, data = self.result("merge-base", "--conclude")
+            self.assertEqual(kind, "blocked", data)
+            self.assertIn("scratch.txt", data["text"])
+            self.assertEqual(git(self.wt, "rev-parse", "HEAD").stdout, head)  # nothing was committed
+
+    def test_merge_base_leaves_a_foreign_merge_alone(self):
+        self.conflict_two_files()
+        git(self.wt, "checkout", "-q", "-b", "other", "HEAD~1")
+        (self.wt / "a.txt").write_text("other\n")
+        git(self.wt, "commit", "-qam", "other")
+        git(self.wt, "checkout", "-q", BRANCH)
+        git(self.wt, "merge", "--no-commit", "other", check=False)
+        self.assertEqual(git(self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
+        (self.task / ".run").mkdir(exist_ok=True)
+        (self.task / ".run" / "merge-base.json").write_text(json.dumps(
+            {"base": "main", "head": "0" * 40, "theirs": "1" * 40, "files": ["a.txt"]}))
+        kind, data = self.result("merge-base", "--conclude")
+        self.assertEqual((kind, data.get("cause")), ("blocked", "conflict"), data)
+        self.assertEqual(git(self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
+
     def test_ci_green(self):
         self.ci_setup([check_entry("lint-job", "pass"), check_entry("unit-job", "pass")])
         self.assertEqual(self.result("ci")[0], "ci-passed")

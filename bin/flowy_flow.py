@@ -77,6 +77,11 @@ def _conflict_reason(t, reason):
     return reason[:MAX_TEXT]
 
 
+def _in_recovery(action):
+    """The open action belongs to a conflict recovery (its merge or the fix of its conflicts)."""
+    return action["kind"] == "merge-base" or (action["kind"] == "fix" and action.get("source") == "conflict")
+
+
 def _text(value):
     return isinstance(value, str) and bool(value)
 
@@ -240,6 +245,8 @@ def resume(flow, before, attempt, event_id, config):
         task.update(attempt=attempt, open=actions, count=len(actions), fixes=0, round=0, retries={})
         if "merges" in task:
             task["merges"] = 0  # a new attempt gets its own conflict recoveries
+        if isinstance(task.get("conflict"), dict) and any(_in_recovery(a) for a in opened):
+            task["conflict"]["resumed"] = True  # the recovery it continues is charged to the new attempt's budget
         return task, deepcopy(actions)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid task, event or config structure") from exc
@@ -447,6 +454,9 @@ def _advance(t, event, cfg):
             return stop("conflict recovery limit (2)")
         t["merges"] = t.get("merges", 0) + 1
         return one("merge-base")
+    if pair in (("merge-base", "base-merged"), ("merge-base", "merge-conflicted")):
+        if isinstance(t.get("conflict"), dict) and t["conflict"].pop("resumed", False):
+            t["merges"] = t.get("merges", 0) + 1
     if pair == ("merge-base", "base-merged"):
         return one("generate")
     if pair == ("merge-base", "merge-conflicted"):

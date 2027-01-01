@@ -254,7 +254,7 @@ class Step:
         return [g.get("name") for g in self.commands().get("generate") or []]
 
     def base(self):
-        return self.task.get("base") or self.front.get("base") or "main"
+        return self.task.get("base") or (getattr(self, "front", None) or {}).get("base") or "main"
 
     def base_ref(self):
         ref = f"origin/{self.base()}"
@@ -696,55 +696,153 @@ class Step:
         base = self.base()
         ref = f"origin/{base}"
         tree = pathlib.Path(self.worktree)
+        record_path = self.task_dir / ".run" / "merge-base.json"
+        observed_path = self.task_dir / ".run" / "conflict.json"
 
         def stop(reason, abort=False):
             if abort:
                 run(["git", "merge", "--abort"], tree)
+                record_path.unlink(missing_ok=True)
             return blocked(f"conflict: {base}: {reason}", "conflict")
 
         def git_(*args):
             return run(["git", *args], tree)
+
+        def listing(r):
+            """The entries of a NUL-delimited git listing; plain lines when git gave none (ADR: literal paths)."""
+            if r.returncode:
+                return []
+            out = r.stdout
+            return [p for p in (out.split("\0") if "\0" in out else out.splitlines()) if p]
+
+        def sha(*args):
+            r = git_("rev-parse", *args)
+            return r.stdout.strip() if r.returncode == 0 else ""
+
+        def load(path):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            return data if isinstance(data, dict) else None
+
+        def save(data):
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(json.dumps(data), encoding="utf-8")
 
         def merging():
             r = git_("rev-parse", "--git-path", "MERGE_HEAD")
             return r.returncode == 0 and (tree / r.stdout.strip()).exists()
 
         def unmerged():
-            r = git_("diff", "--name-only", "--diff-filter=U")
-            return [f for f in r.stdout.splitlines() if f.strip()] if r.returncode == 0 else []
+            return listing(git_("diff", "-z", "--name-only", "--diff-filter=U"))
+
+        def marker_size(path):
+            r = git_("check-attr", "conflict-marker-size", "--", path)
+            value = r.stdout.strip().rsplit(": ", 1)[-1] if r.returncode == 0 else ""
+            return int(value) if value.isdigit() and int(value) > 0 else 7
+
+        def is_marker(line, n):
+            line = line.rstrip("\r")
+            if line == "=" * n:
+                return True
+            return any(line.startswith(c * n) and (len(line) == n or line[n] == " ") for c in "<>|")
 
         def has_markers(path):
+            """True when a conflict marker line (any of the four kinds, at the path's marker size) is left; None: no text."""
             try:
                 text = (tree / path).read_text(encoding="utf-8")
             except (OSError, ValueError):
                 return None
             if "\0" in text:
                 return None
-            return any(line.startswith(("<<<<<<< ", ">>>>>>> ")) for line in text.splitlines())
+            n = marker_size(path)
+            return any(is_marker(line, n) for line in text.split("\n"))
 
         def done(how):
             (self.task_dir / ".run" / "ci.json").unlink(missing_ok=True)  # the record belongs to the merged tree
+            record_path.unlink(missing_ok=True)
+            observed_path.unlink(missing_ok=True)
             return "base-merged", {"text": f"conflict: {base} {how}"}
 
         def handed(files):
             return "merge-conflicted", {"files": files, "text": f"conflict: {base}: agent to resolve {', '.join(files)}"}
 
-        if merging():
-            files = unmerged()
-            if not self.conclude:
-                return handed(files)
+        def stale(fresh=False):
+            """Why the worktree is no longer the one CI observed (another branch or head); None when it is."""
+            seen = load(observed_path)
+            if not seen:
+                return None
+            if fresh and seen.get("head") and sha("HEAD") != seen["head"]:
+                return "the task branch changed after CI observed the conflict"
+            if seen.get("branch") and sha("--abbrev-ref", "HEAD") != seen["branch"]:
+                return f"the worktree is no longer on {seen['branch']}"
+            return None
+
+        def analyze():
+            """(files, bad) of the open merge: unmerged text files with markers and the paths that cannot be resolved."""
+            stages = {}
+            for entry in listing(git_("ls-files", "-u", "-z")):
+                meta, _, path = entry.partition("\t")
+                parts = meta.split()
+                if len(parts) == 3 and parts[2].isdigit():
+                    stages.setdefault(path, set()).add(int(parts[2]))
+            files = sorted(stages)
+            bad = [f for f in files if stages[f] not in ({1, 2, 3}, {2, 3}) or has_markers(f) is not True]
+            return files, bad
+
+        def conclude_open():
+            rec = load(record_path)
+            if rec:
+                if rec.get("base") != base or rec.get("head") != sha("HEAD") or rec.get("theirs") != sha("MERGE_HEAD"):
+                    return stop("a merge in progress in the worktree is not the recovery's; it is left untouched")
+                files = [f for f in rec.get("files") or [] if isinstance(f, str)]
+            else:
+                files = unmerged()
             if not files:
                 return stop("the merge has no conflicted files to conclude", abort=True)
             left = [f for f in files if has_markers(f) is not False]
             if left:
                 return stop(f"conflict markers are left in {', '.join(left)}", abort=True)
-            r = git_("add", "--", *files)
+            r = run(["git", "--literal-pathspecs", "add", "--", *files], tree)
             if r.returncode:
                 return stop(f"git add failed: {one_line(r.stderr or r.stdout)[:300]}", abort=True)
-            r = git_("commit", "-q", "-m", self.merge_message(base))
+            if unmerged():
+                return stop("conflicted paths are still unmerged", abort=True)
+            allowed = set(files) | set(listing(git_("diff", "-z", "--no-renames", "--name-only", "HEAD...MERGE_HEAD")))
+            extra = sorted(set(listing(git_("diff", "--cached", "-z", "--no-renames", "--name-only"))) - allowed)
+            if extra:
+                return stop(f"the index holds paths that belong neither to the merge nor to the resolution: "
+                            f"{', '.join(extra)[:300]}; unstage them and retry")
+            commands = self.commands()
+            for name in flowy_evidence.CHECKS:  # the resolved tree passes the required checks before it is committed
+                if flowy_evidence.entry(commands, name).get("run"):
+                    passed, out = self.run_check(name)
+                    if not passed:
+                        return stop(f"check {name} fails on the resolved tree: "
+                                    f"{(failure_detail(out) or one_line(out))[:300]}", abort=True)
+            r = git_("commit", "-q", "--no-verify", "-m", self.merge_message(base))
             if r.returncode:
                 return stop(f"the merge commit failed: {one_line(r.stderr or r.stdout)[:300]}", abort=True)
             return done("merged after resolution")
+
+        if merging():
+            wrong = stale()
+            if wrong:
+                return stop(wrong)
+            if self.conclude:
+                return conclude_open()
+            rec = load(record_path)
+            if rec and (rec.get("base") != base or rec.get("head") != sha("HEAD") or rec.get("theirs") != sha("MERGE_HEAD")):
+                return stop("a merge in progress in the worktree is not the recovery's; it is left untouched")
+            files, bad = analyze()
+            if not files or bad:
+                return stop(f"{', '.join(bad) or 'the merge'} cannot be resolved as text (deleted, binary or renamed)",
+                            abort=True)
+            return handed(files)
+        wrong = stale(fresh=True)
+        if wrong:
+            return stop(wrong)
         if self.conclude and git_("merge-base", "--is-ancestor", ref, "HEAD").returncode == 0:
             return done("merged cleanly")
         st = git_("status", "--porcelain", "--untracked-files=no")
@@ -753,23 +851,18 @@ class Step:
         r = git_("fetch", "origin", base)
         if r.returncode:
             return stop(f"cannot fetch {ref}: {one_line(r.stderr or r.stdout)[:300]}")
-        r = git_("merge", "--no-ff", "-m", self.merge_message(base), ref)
+        before = sha("HEAD")
+        r = git_("merge", "--no-ff", "--no-overwrite-ignore", "-m", self.merge_message(base), ref)
         if r.returncode == 0:
             return done("merged cleanly")
         if not merging():
             return stop(f"git refused the merge: {one_line(r.stderr or r.stdout)[:300]}")
-        stages = {}
-        for line in git_("ls-files", "-u").stdout.splitlines():
-            meta, _, path = line.partition("\t")
-            parts = meta.split()
-            if len(parts) == 3 and parts[2].isdigit():
-                stages.setdefault(path, set()).add(int(parts[2]))
-        files = sorted(stages)
+        files, bad = analyze()
         if not files:
             return stop("git reported a conflict without conflicted files", abort=True)
-        bad = [f for f in files if stages[f] not in ({1, 2, 3}, {2, 3}) or has_markers(f) is not True]
         if bad:
             return stop(f"{', '.join(bad)} cannot be resolved as text (deleted, binary or renamed)", abort=True)
+        save({"base": base, "head": before, "theirs": sha("MERGE_HEAD"), "files": files})
         return handed(files)
 
     def merge_message(self, base):
@@ -872,6 +965,18 @@ class Step:
         if not isinstance(view, dict) or view.get("mergeable") != "CONFLICTING" or view.get("headRefOid") != head:
             return None
         base = str(view.get("baseRefName") or self.base())
+        if base != self.base():
+            return self.ci_result("blocked", {"text": (
+                f"conflict: PR {pr} targets {base}, not the task's base {self.base()}; the recovery merges nothing"),
+                "cause": "conflict"}, None, head)
+        seen = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], self.worktree)
+        try:
+            path = self.task_dir / ".run" / "conflict.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"head": head, "branch": seen.stdout.strip() if seen.returncode == 0 else "",
+                                        "base": base}), encoding="utf-8")
+        except OSError:
+            pass
         return "ci-conflict", {"pr": int(pr) if pr.isdigit() else pr, "base": base,
                                "text": f"PR {pr} conflicts with {base}"}
 

@@ -775,6 +775,20 @@ class FlowTest(unittest.TestCase):
             task, actions = self.send(self.merge_task(), "m0", "blocked", {"text": "boom", "cause": "other"}, "b2")
             self.assertEqual([a["kind"] for a in actions], ["decider"], task.get("reason"))
 
+    def test_resumed_recovery_is_charged_to_the_new_attempt(self):
+        before = self.merge_task()
+        task, _ = self.send(before, "m0", "blocked", {"text": "conflict: main: x", "cause": "conflict"}, "b1")
+        resumed, actions = flowy_flow.resume(task, before, 2, "r1", dict(self.CONFIG))
+        task, actions = self.send(resumed, actions[0]["id"], "base-merged", {"text": "conflict: main merged cleanly"}, "r2")
+        self.assertEqual(task["merges"], 1)
+        conflict = {"pr": 3, "base": "main", "text": "PR 3 conflicts with main"}
+        task["open"], task["step"] = [{"id": "ci0", "kind": "ci", "status": "pending", "timeout": 9}], "ci"
+        task, actions = self.send(task, "ci0", "ci-conflict", conflict, "r3")
+        self.assertEqual(task["merges"], 2)
+        task["open"], task["step"] = [{"id": "ci1", "kind": "ci", "status": "pending", "timeout": 9}], "ci"
+        task, actions = self.send(task, "ci1", "ci-conflict", conflict, "r4")
+        self.assertEqual((task["step"], actions), ("blocked", []), task)
+
     def test_flow_raised_stop_names_conflict(self):
         prefix = "merge conflict with main (PR 3): "
         fix = {"id": "x0", "kind": "fix", "status": "pending", "timeout": 9, "source": "conflict",
