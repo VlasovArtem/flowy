@@ -18,6 +18,7 @@ sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_feature_pr_state  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_pr_round  # noqa: E402
@@ -482,6 +483,30 @@ class BackgroundCommandTest(CommandsCase):
         running[0] = False
         flowy_commands.start_pending_feature_pr(self.ctx)
         self.assertEqual(len(self.runner.started), 2)
+        self.assertEqual(self.lines, [])
+
+    def test_a_restored_state_does_not_cancel_an_owed_feature_pr_and_the_launch_state_is_recorded(self):
+        running = [True]
+        self.runner.in_flight = lambda name=None: 1 if running[0] and name in (None, "feature-pr") else 0
+        cmd = {"id": "i.c1", "type": "feature-pr", "task": "1"}
+        a = dict(state(), issue=5)
+        a["tasks"]["1"].update(stage="implementation", issue=10)
+        b = json.loads(json.dumps(a))
+        b["tasks"]["1"]["issue"] = 11
+        c = json.loads(json.dumps(a))
+        c["tasks"]["1"]["issue"] = 12
+        self.ctx.pr_signature = flowy_feature_pr_state.signature(a)
+        flowy_commands.run(dict(cmd, id="i.c2"), self.ctx, b)
+        flowy_commands.run(dict(cmd, id="i.c3"), self.ctx, a)  # restored before the helper exits
+        self.assertIsNotNone(self.ctx.pr_pending)
+        running[0] = False
+        flowy_commands.start_pending_feature_pr(self.ctx, c)  # the task moved on again before the launch
+        self.assertEqual(len(self.runner.started), 1)
+        self.assertEqual(self.ctx.pr_signature, flowy_feature_pr_state.signature(c))
+        self.assertIsNone(self.ctx.pr_pending)
+        running[0] = True
+        flowy_commands.run(dict(cmd, id="i.c4"), self.ctx, c)
+        self.assertIsNone(self.ctx.pr_pending)
         self.assertEqual(self.lines, [])
 
     def test_the_real_runner_counts_the_helpers_that_run(self):

@@ -622,17 +622,21 @@ def feature_pr_command(cmd, ctx, state):
     import flowy_feature_pr_state
     sig = flowy_feature_pr_state.signature(state)
     if in_flight(ctx, "feature-pr"):  # one at a time; a changed task state runs one more helper after it
-        ctx.pr_pending = sig if sig != ctx.pr_signature else None
+        if sig != ctx.pr_signature:
+            ctx.pr_pending = sig  # a duplicate never cancels a request that is already owed
         return
     ctx.pr_pending = None
     start_feature_pr(ctx, sig, cmd.get("id"))
 
 
-def start_pending_feature_pr(ctx):
-    """Start the feature-pr request that waited for the running helper."""
+def start_pending_feature_pr(ctx, state=None):
+    """Start the feature-pr request that waited for the running helper; the signature is the state at launch."""
     if ctx.pr_pending is None or in_flight(ctx, "feature-pr"):
         return
     sig, ctx.pr_pending = ctx.pr_pending, None
+    if state is not None:
+        import flowy_feature_pr_state
+        sig = flowy_feature_pr_state.signature(state)
     start_feature_pr(ctx, sig, "pending")
 
 
