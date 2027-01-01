@@ -217,9 +217,15 @@ Nothing runs it all the time. It exits when no flow has an open action and no ti
 |---|---|
 | `flowy-state <F> <command>` (answer, request, task, need, release, sync, ...) | adds an input to `inbox/`, starts `flowy-coordinator`, waits up to `FLOWY_STATE_WAIT` seconds (30) for `outcome/<id>.json`; `close`, `cleanup` and the tick commands are refused |
 | the board (start, retry, answer, change request, task page answer) | the same `flowy-state` commands; the board then starts `flowy coordinate <feature>` detached when no coordinator runs, and never `flowy tick` |
-| the board's auto-sync | `flowy-state sync` is an input; when an input waits in `inbox/` and no coordinator runs, the pass starts it |
+| the board's auto-sync | queues a `sync` input only with an open PR to poll or a feature PR still to open or update, at most once per 60 s per feature; the pass also starts a stopped coordinator that has work (`wake`, at most once per 60 s) |
+| `flowy-exec` | after it delivers a result it starts a stopped coordinator (no limit) |
+| `flowy-state <F> wait --any` | starts a stopped coordinator that has work (`wake`), at most once per 60 s per feature |
 | the `PostToolUse` hook (`git push`, `gh pr create`) | `flowy-state <F> sync` with a 2 s outcome wait (the input stays queued); SessionEnd `stall-branch` writes nothing |
 | `flowy coordinate <feature>` by hand | starts it, for example after a crash |
+
+Details and limits: [coordinator.md](coordinator.md) section 8 and [ADR 0079](adr/0079-wake-the-coordinator-and-the-orchestrator.md).
+
+What still needs the orchestrator: a task that becomes blocked or failed raises the need `stop-<n>-a<k>`; `flowy-state <F> wait --any` returns it once per raise as `{"kind": "stop", "id", "task", "text"}` and the orchestrator handles it. `add-task` and `revise-plan` requests are recorded and handled by the orchestrator. PR merges into the epic branch, the epic branch, worktree cleanup, the final sync, the cost report, the feature folder commit and the template offer are not done by the engine (#569).
 
 The board shows `coordinator running` or `coordinator stopped` in the feature card (instead of the orchestrator session), read from `coordinator.lock` with a non-blocking probe that lets go at once. `f` on the feature page starts a stopped coordinator (detached, no wait). The model and tick engines are unchanged. `close` of a coordinator feature stays refused by `flowy-state` (the board's close dialog shows the refusal; a close input is a follow-up after the pilot), and `cleanup --status` is not run for it (the card shows `n/a (coordinator)`).
 
@@ -235,7 +241,7 @@ Under agterm the developer answers from the board ([ADR 0017](adr/0017-board-inb
 
 Under agterm the board also nudges ([ADR 0066](adr/0066-nudge-an-idle-session.md)): on its refresh it types one fixed line that names the need, never the answer, into the target session (the plan-only asker or task coordinator, else the recorded orchestrator, else the asker) when nobody waits for a planning answer, it was not picked up, and the session runs Claude Code with status `idle` or `completed` and an empty prompt, at most every 5 minutes and 3 times per answer (count in `<F>/.run/waiters/nudge-<id>.json`). A held nudge (`nudge held (<why>)` in the Inbox row) never types: the session is busy or asks something, has unsent text, is not Claude Code, or agterm failed; type `continue` in the session or run `/flowy-feature <feature>`.
 
-`flowy-state` sends the notification when an Inbox item appears (a new or reworded need, or a task entering `failed`, `blocked` or `stalled`), in both runtimes: `agtermctl notify` under agterm, else `osascript` (macOS) or `notify-send` (Linux). `FLOWY_NOTIFY=off` disables it, and a failed notification never fails the write. The board adds the continuous signal ([ADR 0020](adr/0020-signal-new-inbox-items.md)): it sets its own agterm session `blocked` while the Inbox is not empty (run it in its own session), and outside agterm rings the terminal bell for a new item.
+`flowy-state` sends the notification when an Inbox item appears (a new or reworded need, or a task entering `failed`, `blocked` or `stalled`), in both runtimes: `agtermctl notify` under agterm, else `osascript` (macOS) or `notify-send` (Linux). On a coordinator feature the coordinator sends it for a need it raises (its `notify` command). `FLOWY_NOTIFY=off` disables it, and a failed notification never fails the write. The board adds the continuous signal ([ADR 0020](adr/0020-signal-new-inbox-items.md)): it sets its own agterm session `blocked` while the Inbox is not empty (run it in its own session), and outside agterm rings the terminal bell for a new item.
 
 | Message | Sent by the board when | Backed in `state.json` by |
 |---|---|---|

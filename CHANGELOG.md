@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- Coordinator engine (#720): a stopped coordinator is started again without a manual command, a blocked or failed task wakes `wait --any` and notifies, `init --budget` works and the budget is checked, `result.md` has Validation and Review, and `flowy-analyze` fails a Python test name without its package (ADR 0079).
 - `bin/flowy-release` tags only a commit that is origin/main with green CI (every check run of it completed, at least one `ci` run successful); `--push` then creates the GitHub Release `vX.Y.Z` through the shared `gh` runner (workspace `github.token_cmd` where set, otherwise the maintainer's authenticated `gh`), and a rerun only adds a missing Release. `docs/releasing.md` checks the release with `tests/run-parallel --all` and waits for CI (ADR 0078; #927).
 - `python3 tests/run-parallel --json FILE` writes the result and seconds of every test process as JSON, and `--from-log LOG --json FILE` does the same from a saved CI job log (#926).
 - `python3 bin/flowy-flaky [--since YYYY-MM-DD]` lists CI tests that failed in attempt 1 of a run and passed on a rerun; what it cannot read is printed as `unknown` (#926).
