@@ -101,7 +101,7 @@ class SyncTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             coord_dir = pathlib.Path(tmp) / "features" / "c"
             (coord_dir / "inbox").mkdir(parents=True)
-            (coord_dir / "inbox" / "in-1.json").write_text("{}")
+            (coord_dir / "inbox" / "00000000000000000001-in.json").write_text("{}")
             tasks = {"1": {"stage": "todo", "runner": "tick"}}
 
             def state(argv, kwargs):
@@ -114,7 +114,7 @@ class SyncTest(unittest.TestCase):
                         feature("c", repo="o/c", engine="coordinator", _foreign=foreign, _dir=coord_dir)]
 
             for foreign in (False, True):
-                with self.subTest(foreign=foreign):
+                with self.subTest(foreign=foreign), mock.patch.dict(os.environ, {"FLOWY_WAKE": "on"}):
                     fake = FakeRun(state=state)
                     with mock.patch.object(agterm, "trigger_tick", autospec=True, return_value="") as tick, \
                             mock.patch.object(agterm, "start_coordinator", autospec=True, return_value="") as coord:
@@ -128,7 +128,7 @@ class SyncTest(unittest.TestCase):
                         tick.assert_not_called()
                         coord.assert_not_called()
                     else:
-                        self.assertEqual(synced, ["a", "c"])
+                        self.assertEqual(synced, ["a"])  # c has no PR to poll: no sync input
                         self.assertEqual(len(dry), 1)
                         tick.assert_called_once()
                         coord.assert_called_once()

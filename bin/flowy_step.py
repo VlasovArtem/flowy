@@ -596,6 +596,13 @@ def _op_sync(run, data):
     _feature_pr(run)  # a failed or timed out update is tried again
 
 
+def sync_wanted(state):
+    """A sync has work: a task with a PR to poll, or a feature PR to open or update."""
+    tasks = state.get("tasks") or {}
+    return (any(isinstance(t, dict) and _pollable(t) for t in tasks.values())
+            or _feature_pr_wanted(state))
+
+
 def _op_feature(run, data):
     values = data.get("set")
     if not (isinstance(values, dict) and values and set(values) <= set(FEATURE_KEYS)):

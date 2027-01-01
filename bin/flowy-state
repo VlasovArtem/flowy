@@ -51,7 +51,8 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                default 270; exit 124 on timeout, 1 when state.json is unreadable.
                                                --timeout 0: no limit, ends (exit 1) when the session or the
                                                feature is gone; a session that is no longer the orchestrator
-                                               stays silent. Never writes state.json, takes no lock
+                                               stays silent. Never writes state.json; for a coordinator feature it may
+                                               start the coordinator (once per 60 s, marker in .run/)
   answer <id> (<text> | -- <text> | --sent | --failed <reason>)
                                                record the answer to a need (prints the stored text; the need
                                                stays until done), or how its delivery went; after -- the
@@ -217,6 +218,7 @@ import flowy_version  # noqa: E402
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 import flowy_waiters  # noqa: E402
+import flowy_wake  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
@@ -571,7 +573,8 @@ def any_items(st, fdir, agterm, runner, listing):
 
 def wait_any(fdir, path, args):
     """`wait --any`: print what the orchestrator of a tick feature has to act on, as a JSON array; exit 124 on
-    timeout, 1 when the state was never readable. Read-only: it never takes the lock and never writes.
+    timeout, 1 when the state was never readable. Read-only: it never writes state.json; for a coordinator feature it may start the
+    coordinator (once per 60 s, marker in .run/).
     `--timeout 0` waits without limit; it ends (exit 1) with its session or feature, and a session that is not the
     recorded orchestrator stays silent."""
     timeout, it = 270, iter(args[1:])
@@ -641,6 +644,10 @@ def wait_any(fdir, path, args):
                 st, err = None, e
             handed_over = False
             if st is not None:
+                try:  # a stopped coordinator with work starts again; a failure never ends the wait
+                    flowy_wake.wake(fdir, state=st, every=flowy_wake.EVERY, start=lambda d: start_coordinator(d))
+                except Exception:
+                    pass
                 bad_since = None
                 if unlimited:
                     why = unlimited_end(fdir, st, ancestors)
@@ -2814,26 +2821,12 @@ def state_wait(env):
 
 def coordinator_lock_held(fdir):
     """True when a coordinator holds the lock of the feature."""
-    fd = os.open(fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    finally:
-        os.close(fd)  # closing releases the lock again
-    return False
+    return flowy_wake.lock_held(fdir)
 
 
 def start_coordinator(fdir):
     """Start `flowy-coordinator` for the feature, detached: never waited for, its output goes to coordinator.log."""
-    env = dict(os.environ)
-    if fdir.parent.name == "features":
-        if feature_ws_name(fdir):
-            env.setdefault("FLOWY_WS", feature_ws_name(fdir))
-    with open(fdir / "coordinator.log", "ab") as log:
-        subprocess.Popen([sys.executable, "-I", str(pathlib.Path(__file__).resolve().parent / "flowy-coordinator"),
-                          str(fdir)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                         start_new_session=True, close_fds=True)
+    flowy_wake.start(fdir)
 
 
 def wait_outcome(fdir, input_id, limit):

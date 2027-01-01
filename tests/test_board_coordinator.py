@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,13 @@ class Case(unittest.TestCase):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.addCleanup(os.close, fd)
 
+    def age_marker(self, seconds=61):
+        """Make the wake marker of the feature `seconds` old (it limits a wake to one per 60 s)."""
+        marker = self.F / ".run" / "coordinator-wake"
+        if marker.exists():
+            old = marker.stat().st_mtime - seconds
+            os.utime(marker, (old, old))
+
     def argv_words(self):
         """argv with the script as its name: the feature is given as its folder (as flowy-state does)."""
         return [[pathlib.Path(p.args[0]).name, *p.args[1:]] for p in self.popens]
@@ -141,20 +149,28 @@ class EngineRoutingTest(Case):
         self.assertEqual((severity, text), ("information", ""))
 
     def test_sync_pass_starts_a_stopped_coordinator_with_queued_input(self):
-        st = self.feature()
+        wake = mock.patch.dict(os.environ, {"FLOWY_WAKE": "on"})
+        wake.start()
+        self.addCleanup(wake.stop)
+        flow = {"attempt": 1, "step": "implement", "open": [{"id": "t1-a1-9a0c1d2e3f405162.0", "kind": "check"}]}
+        st = self.feature(tasks={"1": dict(TASK, flow=flow)})  # an open action, an empty inbox
         inbox = self.F / "inbox"
         inbox.mkdir()
         result = board_sync.TickResult()
         with mock.patch.object(agterm.subprocess, "Popen", side_effect=self.popen), \
                 mock.patch.object(agterm, "run_flowy_state", side_effect=self.run_):
-            board_sync._trigger_pass(st, result)  # nothing queued
-            self.assertEqual(self.popens, [])
-            (inbox / "0001-x.json").write_text("{}")
             board_sync._trigger_pass(st, result)
             self.assertEqual(self.argv_words(), [["flowy", "coordinate", str(self.F)]])
+            board_sync._trigger_pass(st, result)  # at once again: at most one start per 60 s
+            self.assertEqual(len(self.popens), 1)
+            self.age_marker()
+            (inbox / "00000000000000000001-x.json").write_text("{}")
+            board_sync._trigger_pass(st, result)
+            self.assertEqual(len(self.popens), 2)
+            self.age_marker()
             self.hold()
             board_sync._trigger_pass(st, result)  # it runs: nothing more
-        self.assertEqual(len(self.popens), 1)
+        self.assertEqual(len(self.popens), 2)
         self.assertEqual(self.runs, [])  # no claim-next dry run, no tick
         self.assertEqual(result.failures, [])
 
@@ -235,8 +251,50 @@ class EngineRoutingTest(Case):
             self.assertEqual(headless._waiting(st, {"tasks": {"1": {"attempt": 1}}}, 1, request),
                              "queued for the coordinator, see coordinator.log")
 
+    def polled_feature(self):
+        """A coordinator feature whose task 1 has a PR to poll."""
+        return self.feature(tasks={"1": dict(TASK, pr=7)})
+
+    def test_auto_sync_is_queued_only_with_a_pr_to_poll_or_a_feature_pr_to_update(self):
+        shipped = {"stage": "merged", "attempt": 1, "title": "one", "pr": 7, "issue": 5}
+        feature_pr = {"branch": "feature/x", "github_repo": "o/r"}
+        cases = [  # name, extra state, calls of `flowy-state sync`
+            ("no PR anywhere", {}, 0),
+            ("a task PR to poll", {"tasks": {"1": dict(TASK, pr=7)}}, 1),
+            ("a feature PR to open", dict(feature_pr, tasks={"1": dict(shipped, pr=None)}), 1),
+            ("a failed feature PR update", dict(feature_pr, pr=9, pr_issues=[], issues=[5],
+                                                tasks={"1": shipped}), 1),
+        ]
+        for name, extra, expected in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.F)
+                self.F.mkdir(parents=True)
+                calls = []
+                st = self.feature(**extra)
+                (self.F / "inbox").mkdir()
+                with mock.patch.object(agterm, "run_flowy_state",
+                                       side_effect=lambda *a, **k: calls.append(a) or state_result("ok\n")):
+                    board_sync._sync_feature(st, "/none.json", 60, board_sync.TickResult())
+                self.assertEqual(len(calls), expected)
+        with self.subTest("at most one per 60 s"):
+            shutil.rmtree(self.F)
+            self.F.mkdir(parents=True)
+            st = self.polled_feature()
+            (self.F / "inbox").mkdir()
+            calls, clock = [], [1000.0]
+            with mock.patch.object(agterm, "run_flowy_state",
+                                   side_effect=lambda *a, **k: calls.append(a) or state_result("ok\n")), \
+                    mock.patch.object(board_sync.time, "monotonic", side_effect=lambda: clock[0]):
+                for moment in (1000.0, 1030.0, 1091.0):
+                    clock[0] = moment
+                    board_sync._sync_feature(st, "/none.json", 60, board_sync.TickResult())
+            self.assertEqual(len(calls), 2)
+
     def test_repeated_sync_passes_do_not_grow_the_inbox_of_a_dead_coordinator(self):
-        st = self.feature()
+        wake = mock.patch.dict(os.environ, {"FLOWY_WAKE": "on"})
+        wake.start()
+        self.addCleanup(wake.stop)
+        st = self.polled_feature()
         inbox = self.F / "inbox"
         inbox.mkdir()
         calls = []
@@ -258,16 +316,19 @@ class EngineRoutingTest(Case):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1]["env"]["FLOWY_STATE_WAIT"], "2")  # never the 30 s wait of the sync thread
         self.assertEqual(result.failures, [])  # 124 is "queued", not a failure
-        self.assertTrue(self.popens)  # the stopped coordinator is started for the queued input
+        self.assertEqual(len(self.popens), 1)  # started for the queued input, then at most once per 60 s
+        self.assertTrue((self.F / ".run" / "coordinator-wake").exists())
 
     def test_a_consumed_sync_is_queued_again(self):
-        st = self.feature()
+        st = self.polled_feature()
         (self.F / "inbox").mkdir()
-        calls = []
+        calls, clock = [], [5000.0]
         with mock.patch.object(agterm, "run_flowy_state",
-                               side_effect=lambda *a, **k: calls.append(a) or state_result("ok\n")):
-            board_sync._sync_feature(st, "/none.json", 60, board_sync.TickResult())
-            board_sync._sync_feature(st, "/none.json", 60, board_sync.TickResult())
+                               side_effect=lambda *a, **k: calls.append(a) or state_result("ok\n")), \
+                mock.patch.object(board_sync.time, "monotonic", side_effect=lambda: clock[0]):
+            for moment in (5000.0, 5000.0, 5061.0):  # the second pass is at once, the third 61 s later
+                clock[0] = moment
+                board_sync._sync_feature(st, "/none.json", 60, board_sync.TickResult())
         self.assertEqual(len(calls), 2)
 
 

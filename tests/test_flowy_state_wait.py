@@ -1,6 +1,7 @@
 """bin/flowy-state wait and need --poll: polled answers, first answer wins, the wait loop (in process, tests.state_inproc)."""
 import contextlib
 import datetime
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -494,6 +495,27 @@ class WaitAnyTest(Base):
             self.assertEqual((code, out), (1, ""))
             self.assertTrue(self.last_stderr.strip())
             self.assertNotIn("Traceback", self.last_stderr)
+
+    def test_wait_any_starts_a_stopped_coordinator_at_most_once_per_minute(self):
+        st = self.state()
+        st["engine"] = "coordinator"
+        st["coordinator"] = {"seen": [], "outbox": [], "seq": 0, "cap": 2, "config": {},
+                             "timers": [{"id": "tm-1", "kind": "poll", "due": "2027-01-01T10:00:00"}]}
+        self.write_state(st)
+        raw = (self.dir / "state.json").read_bytes()  # raw-state-ok: bytes compared, never parsed
+        with mock.patch.dict(os.environ, {"FLOWY_WAKE": "on"}), \
+                mock.patch.object(self.module, "start_coordinator") as start:
+            for _ in range(2):  # each run turns the loop several times
+                self.assertEqual(self.run_any("--any", "--timeout", "3")[0], 124)
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(start.call_args.args, (self.dir,))
+            (self.dir / ".run" / "coordinator-wake").unlink(missing_ok=True)
+            fd = os.open(self.dir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a coordinator runs
+            self.assertEqual(self.run_any("--any", "--timeout", "3")[0], 124)
+            self.assertEqual(start.call_count, 1)
+        self.assertEqual((self.dir / "state.json").read_bytes(), raw)  # raw-state-ok
 
     def test_wait_any_fails_on_an_invalid_engine(self):
         inputs = self.module.flowy_schedule_inputs

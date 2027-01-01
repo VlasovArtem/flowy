@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_wake  # noqa: E402
 
 EXEC = str(BIN / "flowy-exec")
 WAIT = 20
@@ -329,6 +331,45 @@ class RunTest(ExecCase):
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return X.run(self.fdir, command, grace)
+
+    def test_a_delivered_result_wakes_the_coordinator_without_a_limit(self):
+        import contextlib, io
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "result.json").write_text(json.dumps({"type": "checks-passed", "data": {}}))
+        cmd = launch(["true"])
+        held = {"folder": self.folder, "action": {"kind": "check", "id": ACTION}, "attempt": 1, "fd": None}
+
+        def report():
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = X.report_action(self.fdir, cmd, 0.2, held)
+            return code, out.getvalue(), err.getvalue()
+
+        with mock.patch.object(X, "supervise", return_value={"code": 0}), \
+                mock.patch.object(flowy_wake, "wake", autospec=True) as wake:
+            with self.subTest("delivered twice"):
+                for _ in range(2):
+                    code, out, _err = report()
+                    self.assertEqual(code, 0)
+                    self.assertIn("REPORTED", out)
+                self.assertEqual(wake.call_args_list, [mock.call(self.fdir)] * 2)  # no `every`: no limit
+            wake.reset_mock()
+            with self.subTest("a wake that raises changes nothing"):
+                wake.side_effect = RuntimeError("no start")
+                code, out, err = report()
+                self.assertEqual(code, 0)
+                self.assertIn("REPORTED", out)
+                self.assertIn("coordinator not woken", err)
+                wake.assert_called_once_with(self.fdir)
+            wake.reset_mock()
+            wake.side_effect = None
+            with self.subTest("a failed delivery wakes nothing"):
+                shutil.rmtree(self.inbox)  # the earlier deliveries would make this one a no-op
+                with mock.patch.object(flowy_inbox, "write", side_effect=flowy_inbox.InboxError("no room")):
+                    code, out, _err = report()
+                self.assertEqual(code, 1)
+                self.assertNotIn("REPORTED", out)
+                wake.assert_not_called()
 
     def test_a_result_that_cannot_be_delivered_falls_back_to_agent_exited(self):
         agent = self.agent("import os, json; open(os.environ['FLOWY_RESULT'], 'w').write("
