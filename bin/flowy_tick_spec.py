@@ -24,7 +24,7 @@ import flowy_statefile  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "merge-base", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 LOG_LINES = 60
 LOG_CHARS = 8000
@@ -492,6 +492,13 @@ def _inputs(task, action, flow):
             parts.append(_fence("Screens above max_score", "\n".join(lines)))
             parts.append("Make the app match the reference images; do not change the reference. "
                          "Report `unresolved` as an empty list.")
+        elif action.get("source") == "conflict":
+            files = [f for f in action.get("files") or [] if isinstance(f, str)]
+            parts.append(_fence("Conflicted files", "\n".join(files)))
+            parts.append("The base branch is merged into the task branch and the merge is open in the worktree. "
+                         "Resolve every conflict keeping both sides' intent; edit only these files unless a check "
+                         "needs more. Remove every conflict marker. Do not run git add, commit or merge. "
+                         "Report `unresolved` as an empty list.")
         elif action.get("source") == "signoff":
             features = task.fdir.parent
             parts.append(_fence("The developer's sign-off notes", action.get("note", "")))
@@ -579,6 +586,8 @@ def build_spec(fdir, n, action, flow, agterm=False):
             argv += ["--name", action["name"]]
             if action.get("targeted"):
                 argv.append("--targeted")
+        if kind == "merge-base" and action.get("conclude"):
+            argv.append("--conclude")
         spec = {"argv": argv, "cwd": cwd}
     else:
         role, profile = _role(task, action, flow)

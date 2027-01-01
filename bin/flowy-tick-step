@@ -692,7 +692,97 @@ class Step:
         return "shipped", {"pr": int(m[1])}
 
     def merge_base(self):
-        raise Failure("merge-base is not implemented")
+        """Merge origin/<base> into the task branch; never pushes, rebases or force-pushes (ADR 0080)."""
+        base = self.base()
+        ref = f"origin/{base}"
+        tree = pathlib.Path(self.worktree)
+
+        def stop(reason, abort=False):
+            if abort:
+                run(["git", "merge", "--abort"], tree)
+            return blocked(f"conflict: {base}: {reason}", "conflict")
+
+        def git_(*args):
+            return run(["git", *args], tree)
+
+        def merging():
+            r = git_("rev-parse", "--git-path", "MERGE_HEAD")
+            return r.returncode == 0 and (tree / r.stdout.strip()).exists()
+
+        def unmerged():
+            r = git_("diff", "--name-only", "--diff-filter=U")
+            return [f for f in r.stdout.splitlines() if f.strip()] if r.returncode == 0 else []
+
+        def has_markers(path):
+            try:
+                text = (tree / path).read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                return None
+            if "\0" in text:
+                return None
+            return any(line.startswith(("<<<<<<< ", ">>>>>>> ")) for line in text.splitlines())
+
+        def done(how):
+            (self.task_dir / ".run" / "ci.json").unlink(missing_ok=True)  # the record belongs to the merged tree
+            return "base-merged", {"text": f"conflict: {base} {how}"}
+
+        def handed(files):
+            return "merge-conflicted", {"files": files, "text": f"conflict: {base}: agent to resolve {', '.join(files)}"}
+
+        if merging():
+            files = unmerged()
+            if not self.conclude:
+                return handed(files)
+            if not files:
+                return stop("the merge has no conflicted files to conclude", abort=True)
+            left = [f for f in files if has_markers(f) is not False]
+            if left:
+                return stop(f"conflict markers are left in {', '.join(left)}", abort=True)
+            r = git_("add", "--", *files)
+            if r.returncode:
+                return stop(f"git add failed: {one_line(r.stderr or r.stdout)[:300]}", abort=True)
+            r = git_("commit", "-q", "-m", self.merge_message(base))
+            if r.returncode:
+                return stop(f"the merge commit failed: {one_line(r.stderr or r.stdout)[:300]}", abort=True)
+            return done("merged after resolution")
+        if self.conclude and git_("merge-base", "--is-ancestor", ref, "HEAD").returncode == 0:
+            return done("merged cleanly")
+        st = git_("status", "--porcelain", "--untracked-files=no")
+        if st.returncode or st.stdout.strip():
+            return stop("the worktree has uncommitted changes to tracked files")
+        r = git_("fetch", "origin", base)
+        if r.returncode:
+            return stop(f"cannot fetch {ref}: {one_line(r.stderr or r.stdout)[:300]}")
+        r = git_("merge", "--no-ff", "-m", self.merge_message(base), ref)
+        if r.returncode == 0:
+            return done("merged cleanly")
+        if not merging():
+            return stop(f"git refused the merge: {one_line(r.stderr or r.stdout)[:300]}")
+        stages = {}
+        for line in git_("ls-files", "-u").stdout.splitlines():
+            meta, _, path = line.partition("\t")
+            parts = meta.split()
+            if len(parts) == 3 and parts[2].isdigit():
+                stages.setdefault(path, set()).add(int(parts[2]))
+        files = sorted(stages)
+        if not files:
+            return stop("git reported a conflict without conflicted files", abort=True)
+        bad = [f for f in files if stages[f] not in ({1, 2, 3}, {2, 3}) or has_markers(f) is not True]
+        if bad:
+            return stop(f"{', '.join(bad)} cannot be resolved as text (deleted, binary or renamed)", abort=True)
+        return handed(files)
+
+    def merge_message(self, base):
+        summary = f"merge {base} into the task branch"
+        key = flowy_tick_report.ticket(self.state, self.task, self.feature_dir)
+        try:
+            r = run([*script_argv(HERE / "flowy-commit-msg"), "--type=chore", f"--scope={self.front.get('scope', '')}",
+                     f"--ticket={key}", f"--summary={summary}"], self.worktree)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, AssertionError):  # the message is best effort: a plain one is still valid
+            pass
+        return f"chore: {key} | {summary}"
 
     def gh(self, *args):
         return run([*script_argv(HERE / "flowy"), "gh", "--task-dir", self.task_dir, *args], self.worktree)
@@ -714,6 +804,9 @@ class Step:
         reported = self.reported_failures()
         none_since, wait_since, reg_since, errors, passing = None, None, None, 0, None
         while True:
+            conflict = self.ci_conflict(pr, head)
+            if conflict:
+                return conflict
             r = self.gh("pr", "checks", pr, "--json", "name,bucket,link")
             try:
                 checks = json.loads(r.stdout)
@@ -768,6 +861,19 @@ class Step:
                         "text": f"no CI checks reported for PR {pr} in {NO_CHECKS_LIMIT // 60} minutes",
                         "cause": "metadata"}, record, head)
             time.sleep(interval)
+
+    def ci_conflict(self, pr, head):
+        """`ci-conflict` when GitHub says the PR of the local head cannot be merged; None otherwise (a failed view too)."""
+        r = self.gh("pr", "view", pr, "--json", "mergeable,headRefOid,baseRefName")
+        try:
+            view = json.loads(r.stdout) if r.returncode == 0 else None
+        except ValueError:
+            view = None
+        if not isinstance(view, dict) or view.get("mergeable") != "CONFLICTING" or view.get("headRefOid") != head:
+            return None
+        base = str(view.get("baseRefName") or self.base())
+        return "ci-conflict", {"pr": int(pr) if pr.isdigit() else pr, "base": base,
+                               "text": f"PR {pr} conflicts with {base}"}
 
     @staticmethod
     def ci_key(link):

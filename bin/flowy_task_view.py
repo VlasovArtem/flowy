@@ -25,7 +25,7 @@ KIND_STAGE = {
     **dict.fromkeys(("branch", "tests", "red", "commit-tests", "implement", "commit"), "implementation"),
     **dict.fromkeys(("generate", "check", "gate", "visual", "ci", "fix"), "validate"),
     **dict.fromkeys(("review", "verify", "decider"), "review"),
-    **dict.fromkeys(("ship", "signoff", "final"), "pr-review"),
+    **dict.fromkeys(("ship", "merge-base", "signoff", "final"), "pr-review"),
     "pr-fix": "pr-fixes",
 }
 AFTER_PR_FIX = ("fix", "generate", "check", "gate")  # these belong to PR fixes once a pr-fix ran in the attempt
@@ -34,7 +34,7 @@ PROGRESS_PHASES = ("branch", "tests", "red", "commit-tests", "implement", "gener
 STEP_PHASE = {
     "branch": "branch", "tests": "tests", "red": "red", "commit-tests": "commit-tests", "implement": "implement",
     "commit": "implement", "visual": "check", "generate": "generate", "check": "check", "gate": "check", "fix": "fix",
-    "review": "review", "verify": "review", "decider": "review", "ship": "ship", "ci": "ci", "pr-fix": "pr-fixes",
+    "review": "review", "verify": "review", "decider": "review", "ship": "ship", "merge-base": "ship", "ci": "ci", "pr-fix": "pr-fixes",
     "final": "final", "signoff": "final", "pr-review": "pr-review", "pr-fixes": "pr-fixes", "merged": "merged",
 }
 MARK = "————"
@@ -655,7 +655,7 @@ def _spawn(a):
 
 
 COST_TOKENS = ("input", "cache_read", "cache_write_5m", "cache_write_1h")
-FALLBACK_SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
+FALLBACK_SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "merge-base", "ci", "signoff", "final")
 
 
 @functools.lru_cache(maxsize=1)

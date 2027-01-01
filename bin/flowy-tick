@@ -834,6 +834,7 @@ def flow_config(fdir, plan):
     if visual:
         # one visual run per commit: one more round of commits than fixes, plus the slack of the CI and final steps
         max_actions += 2 * (max_fixes + 1) + 3
+    max_actions += 2 * (8 + len(checks))  # room for two conflict recoveries (ADR 0080)
     config = {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
               "checks": checks, "reviewers": reviewers}
     if visual:
