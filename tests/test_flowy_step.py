@@ -1408,5 +1408,54 @@ class IdsAndClockTest(unittest.TestCase):
         self.assertEqual(len(due_inputs(state, NOW)), 1)
 
 
+class FlowEventsTest(unittest.TestCase):
+    """`events` of step and recover: the flow events of the accepted results and answers (task 3 of #720)."""
+
+    def test_only_an_accepted_result_or_answer_gives_an_event(self):
+        state, _ = started()
+        waiting, _ = QuestionTest().waiting()
+        broken = feature_state({2: {"attempt": 1, "stage": "implementation",
+                                    "flow": {"task": "2", "attempt": 1, "step": "tests", "count": 1,
+                                             "open": [{"id": "b.0", "kind": "tests", "status": "started",
+                                                       "timeout": 30}], "config": CONFIG}}})
+        accepted, _ = step(state, result("t1-a1-aa", "req-1.0", "branch-ready"), NOW)
+        cases = (
+            ("accepted result", state, result("t1-a1-aa", "req-1.0", "branch-ready"),
+             [{"v": "1.1", "id": "t1-a1-aa", "task": "1", "attempt": 1, "type": "branch-ready",
+               "action": "req-1.0", "data": {}, "producer": {"role": "coordinator"}, "ts": NOW}]),
+            ("accepted answer", waiting, inp("answer", "a1", action="i.0", k=1, text="the shared one"),
+             [{"id": "a1", "task": "1", "attempt": 1, "type": "answered", "action": "i.0",
+               "data": {"answer": "the shared one"}}]),
+            ("another attempt", state, result("r1", "req-1.0", "branch-ready", attempt=0), []),
+            ("action not open", state, result("r2", "req-1.9", "branch-ready"), []),
+            ("answer nothing waits for", state, inp("answer", "a2", action="i.0", k=1, text="x"), []),
+            ("replay", accepted, result("t1-a1-aa", "req-1.0", "branch-ready"), []),
+            ("request", state, request("req-2", "retry", task=1), []),
+            ("state-change", state, change("sc-1", op="stage", stage="in-progress"), []),
+            ("broken stored flow", broken, dict(result("t2-a1-aa", "b.0", "tests-written"), task="2"), []))
+        for name, before, event, want in cases:
+            with self.subTest(name):
+                out = []
+                got = step(before, event, NOW, events=out)
+                self.assertEqual(got, step(before, event, NOW))
+                self.assertEqual(len(out), len(want), out)
+                for have, expected in zip(out, want):
+                    self.assertEqual({k: have.get(k) for k in expected}, expected)
+        with self.subTest("without events"):
+            self.assertEqual(step(state, result("t1-a1-aa", "req-1.0", "branch-ready"), NOW),
+                             step(state, result("t1-a1-aa", "req-1.0", "branch-ready"), NOW, events=[]))
+
+    def test_recover_gives_the_event_of_each_recorded_result(self):
+        state = RecoveryTest().running()
+        facts = {"c.0": {"claim": True, "alive": False, "result": {"type": "checks-passed", "data": {}}, "age": 5},
+                 "c.1": {"claim": True, "alive": True, "result": None, "age": 1}}
+        out = []
+        got = recover(state, facts, NOW, events=out)
+        self.assertEqual(got, recover(state, facts, NOW))
+        self.assertEqual([(e["id"], e["type"], e["action"]) for e in out],
+                         [("recover-c.0", "checks-passed", "c.0")])
+        self.assertIs(out[0]["data"].get("recovered"), True)
+
+
 if __name__ == "__main__":
     unittest.main()

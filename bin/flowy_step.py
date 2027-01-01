@@ -1085,7 +1085,7 @@ def _task_over(task):
     return task.get("stage") in TERMINAL + ("failed",) or flow is None or flow.get("step") in ENDED
 
 
-def recover(state, facts, now):
+def recover(state, facts, now, events=None):
     """Apply `recovery`: the results found are recorded through `step` (one synthetic `result` input each, id
     `recover-<action>`; each action is tried once, so a flow that does not close its action cannot loop), the
     relaunches, stops and cleanups go to the outbox. Returns (state', new commands)."""
@@ -1174,7 +1174,7 @@ def _close_sessions(old, run):
                                  "what": "session"})
 
 
-def step(state, input, now):  # noqa: A002 (the name of docs/coordinator.md)
+def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordinator.md)
     """Handle one input. Returns (new state, new commands); neither argument is changed."""
     if not isinstance(state, dict):
         _reject("state is not an object")

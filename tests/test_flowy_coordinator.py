@@ -33,6 +33,7 @@ import flowy_inbox  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
 import flowy_store  # noqa: E402
+import flowy_tick_report  # noqa: E402
 
 COORD = str(BIN / "flowy-coordinator")
 SMALL = {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["a"]}
@@ -239,6 +240,8 @@ class LoopOrderTest(LoopCase):
         self.assertEqual(base.loop().run(), 0)
         expected = base.state()
         self.assertEqual([t["flow"]["step"] for t in expected["tasks"].values()], ["done", "done"])
+        base_ids = sorted(e["id"] for e in flowy_events.read_events(base.fdir))
+        self.assertTrue(base_ids)
         for point in C.POINTS:
             for nth in (1, 4, 9):
                 with self.subTest(point=point, nth=nth):
@@ -264,6 +267,96 @@ class LoopOrderTest(LoopCase):
                     self.assertEqual(sorted(rig.world.runs), sorted(base.world.runs))  # each action ran once
                     seen = state["coordinator"]["seen"]
                     self.assertEqual((len(seen), len(set(seen))), (state["coordinator"]["seq"], len(seen)))
+                    ids = sorted(e["id"] for e in flowy_events.read_events(rig.fdir))
+                    self.assertEqual(ids, base_ids)  # one event line per result, also after a restart
+                    self.assertEqual(len(ids), len(set(ids)))
+
+
+class LoopEventsTest(LoopCase):
+    """The coordinator logs the flow event of each handled result before it saves (task 3 of #720)."""
+
+    def test_result_md_has_the_checks_and_the_review_at_ship_and_at_the_end(self):
+        rig = self.rig(tasks=(1,))
+        task_dir = rig.fdir / "tasks" / "1"
+        task_dir.mkdir(parents=True)
+        (task_dir / "0_plan.md").write_text("---\ntask: 1\nfeature: f\ntitle: t\nreview: standard\n---\n\n# Task 1\n")
+        texts, reviews = {}, []
+
+        class Scripted(World):
+            def answer(inner, cmd):
+                kind = cmd["kind"]
+                if kind == "ship":
+                    flow = flowy_store.load(rig.fdir)["tasks"]["1"]["flow"]
+                    flowy_tick_report.write_reports(task_dir, flow)
+                    texts["ship"] = (task_dir / "result.md").read_text()
+                    return World.answer(inner, cmd)
+                scripted = {"review": lambda: ("review-done", {"findings": [] if reviews else [
+                                {"id": "F1", "severity": "major", "text": "bad"},
+                                {"id": "M1", "severity": "minor", "text": "nit"}]}),
+                            "verify": lambda: ("verified", {"verdicts": [
+                                {"id": "F1", "verdict": "CONFIRMED", "path": "a.py:1"}]}),
+                            "fix": lambda: ("fixed", {"unresolved": []})}.get(kind)
+                if scripted is None:
+                    return World.answer(inner, cmd)
+                if kind == "review":
+                    reviews.append(1)
+                typ, data = scripted()
+                n, attempt, aid = cmd["task"], cmd["attempt"], cmd["action"]
+                flowy_inbox.write(rig.fdir / "inbox", envelope(
+                    "result", flowy_events.action_event_id(n, attempt, aid, "result"), n, attempt,
+                    action=aid, type=typ, data=data))
+
+        rig.world = Scripted(rig.fdir)
+        kick(rig.fdir)
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(rig.state()["tasks"]["1"]["flow"]["step"], "done")
+        flow = rig.state()["tasks"]["1"]["flow"]
+        flowy_tick_report.write_reports(task_dir, flow, done=True)
+        texts["end"] = (task_dir / "result.md").read_text()
+        self.assertEqual(sorted(texts), ["end", "ship"])
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertIn("passed: GATE-OK", text)
+                self.assertNotIn("no check results recorded", text)
+                self.assertIn("## Review (standard)", text)
+                self.assertIn("Accepted: 1.", text)
+                self.assertIn("Minor follow-ups: 1.", text)
+
+    def test_each_handled_result_is_one_event_line_with_the_spawn_of_its_action(self):
+        rig = self.rig(tasks=(1,))
+        written = []
+
+        class Recording(World):
+            def answer(inner, cmd):
+                written.append((cmd["action"], flowy_events.action_event_id(cmd["task"], cmd["attempt"],
+                                                                            cmd["action"], "result")))
+                return World.answer(inner, cmd)
+
+        rig.world = Recording(rig.fdir)
+        kick(rig.fdir)
+        self.assertEqual(rig.loop().run(), 0)
+        events = flowy_events.read_events(rig.fdir)
+        self.assertTrue(written)
+        self.assertEqual([e["id"] for e in events], [eid for _, eid in written])
+        self.assertEqual(len({e["id"] for e in events}), len(events))
+        self.assertEqual([e["type"] for e in events][-3:], ["shipped", "ci-passed", "final-checked"])
+        for (action, _), event in zip(written, events):
+            claim = json.loads((flowy_actions.action_dir(rig.fdir, "1", action) / "claim.json").read_text())
+            self.assertEqual(event["producer"], {"role": "coordinator", "session": claim["spawn"]})
+            self.assertEqual(event["action"], action)
+        self.assertTrue(flowy_events.has_shipped(events, "1"))
+        flowy_inbox.write(rig.fdir / "inbox", envelope("result", "stale-1", "1", 1, action="nope.9",
+                                                       type="branch-ready", data={}))
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(len(flowy_events.read_events(rig.fdir)), len(events))
+
+    def test_a_failed_append_is_logged_and_the_input_is_still_handled(self):
+        rig = self.rig(tasks=(1,))
+        kick(rig.fdir)
+        with mock.patch.object(flowy_events, "append", side_effect=OSError("disk full")):
+            self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(rig.state()["tasks"]["1"]["flow"]["step"], "done")
+        self.assertTrue([x for x in rig.lines if "events.jsonl not written" in str(x)], rig.lines)
 
 
 class LoopStartTest(LoopCase):
@@ -332,6 +425,11 @@ class LoopStartTest(LoopCase):
         self.assertIn(flowy_step._short("recover-", a1), state["coordinator"]["seen"])  # recorded once, by recover
         self.assertNotIn(a1, rig.world.runs)  # not launched again: it has a claim
         self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")
+        want = flowy_step._short("recover-", a1)
+        lines = [e for e in flowy_events.read_events(rig.fdir) if e["id"] == want]
+        self.assertEqual([(e["type"], e["task"]) for e in lines], [("branch-ready", "1")])
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertEqual(len([e for e in flowy_events.read_events(rig.fdir) if e["id"] == want]), 1)
 
     def test_start_recovers_and_launches_nothing_before_the_plan_approval(self):
         rig = self.crashed_after_save()
