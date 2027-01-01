@@ -200,8 +200,6 @@ class DecisionLogTest(LoopCase):
         self.assertEqual(r.returncode, 0, r.stderr)  # the queued input is handled by an in-process turn
         start.assert_called_once()
         self.assertFalse((rig.fdir / "coordinator.log").exists())  # no real coordinator was spawned
-        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-done", "type": "state-change", "feature": "f",
-                                               "ts": "2026-12-27T14:00:00", "data": {"op": "done", "id": "approve-plan"}})
         self.assertEqual(rig.loop().run(), 0)
         self.assertIn("plan_approval", rig.state())
         lines = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
