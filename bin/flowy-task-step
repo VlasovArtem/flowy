@@ -110,6 +110,7 @@ from flowy_launch import script_argv  # noqa: E402
 from flowy_config import feature_workspace  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_statefile  # noqa: E402
+import flowy_events  # noqa: E402
 
 
 def die(msg, code=2):
@@ -190,11 +191,13 @@ def set_state(ctx, *fields):
         sys.exit(code)
 
 
-def run(cmd, cwd):
+def run(cmd, cwd, timeout=None):
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     except (FileNotFoundError, NotADirectoryError) as e:
         return 127, "", str(e)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
     return r.returncode, r.stdout, r.stderr
 
 
@@ -380,13 +383,20 @@ def branch_exists(branch, repo):
 FEATURE_BRANCH_TASKS = 3  # fewer tasks go straight into git.base
 
 
-def ensure_feature_branch(ctx, prefix, base):
+def ensure_feature_branch(ctx, prefix, base, deadline=None):
     """For a task based on git.base: create or reuse the feature branch on origin, record it and return it.
 
     A base that already names the feature branch (`epic/<feature>`, from the plan or state) creates it whatever the
     task count. The caller has just fetched origin. Otherwise a feature already in flight without a feature branch
-    keeps `base`.
+    keeps `base`. With `deadline` (time.monotonic) every call to origin gets the time left, and none starts after it.
     """
+    def remote(cmd, repo):
+        if deadline is None:
+            return run(cmd, repo)
+        if time.monotonic() >= deadline:
+            return 124, "", "timed out"
+        return run(cmd, repo, left(deadline))
+
     if not uses_feature_branch(ctx):
         return base
     git_base = workspace_git(ctx, prefix)["base"]
@@ -404,13 +414,13 @@ def ensure_feature_branch(ctx, prefix, base):
 
     def fetch_tracking_ref():
         # a single-branch clone's refspec excludes the feature branch: fetch it into its tracking ref explicitly
-        code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], repo)
+        code, _, err = remote(["git", "fetch", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], repo)
         if code:
             blocked(ctx, prefix, "git fetch failed", f"git fetch of {name} failed", err)
 
     def remote_state():
         # ask origin itself: a plain fetch keeps the tracking ref of a deleted branch
-        code, _, err = run(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{name}"], repo)
+        code, _, err = remote(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{name}"], repo)
         if code == 2:
             return "missing"
         if code:
@@ -427,10 +437,10 @@ def ensure_feature_branch(ctx, prefix, base):
         if not recorded and not named and (own.get("pr") or own.get("worktree") or branch_exists(ctx["branch"], repo)
                              or any(task_started(t, repo) for t in others)):
             return base
-        code, _, err = run(["git", "push", "--no-follow-tags", "origin",
+        code, _, err = remote(["git", "push", "--no-follow-tags", "origin",
                             f"refs/remotes/origin/{git_base}:refs/heads/{name}"], repo)
         if code:
-            run(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
+            remote(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
             found = remote_state()
             if found == "missing":
                 blocked(ctx, prefix, "feature branch push failed", "feature branch push failed", err)
@@ -708,7 +718,121 @@ def worktrees(repo):
     return found, ""
 
 
-def cmd_worktree(ctx, base):
+FETCH_TIMEOUT = 60
+REFUSE_UNSHIPPED = ("task {n}: its work was not shipped from the other device: "
+                    "ship the task on the other device, or close it and add it again")
+
+
+def start_point(path, branch, base, local_exists, origin_exists):
+    """The `git worktree add` command: the local branch, else a new one from origin/<branch>, else from origin/<base>."""
+    if local_exists:
+        return ["git", "worktree", "add", str(path), branch]
+    return ["git", "worktree", "add", "-b", branch, str(path), f"origin/{branch if origin_exists else base}"]
+
+
+def has_work(events, n):
+    """True when task n has a work event: it was started (a first start has none before its worktree exists)."""
+    return any(isinstance(e, dict) and str(e.get("task")) == str(n) and e.get("type") in flowy_events.WORK_EVENTS
+               for e in events)
+
+
+def continue_refusal(n, adopted, worktree_here, shipped_ok, origin_branch):
+    """The refusal line of a continue that would make the worktree from work that was not shipped, or None."""
+    if not adopted or worktree_here:
+        return None
+    if shipped_ok and origin_branch:
+        return None
+    return REFUSE_UNSHIPPED.format(n=n)
+
+
+def sync_decision(fetched, behind, ahead, dirty):
+    """(action, line) for an existing worktree: keep, ff (fast-forward) or stop; never a reset.
+
+    The lines hold {path} and {branch} for the caller."""
+    if not fetched:
+        return ("keep", "fetch failed; continuing with the worktree as it is")
+    if not behind:
+        return ("keep", None)
+    if ahead:
+        return ("stop", "the worktree {path} has diverged from origin/{branch}: bring them together by hand, then retry")
+    if dirty:
+        return ("stop", "the worktree {path} has uncommitted changes and origin/{branch} has new commits: "
+                        "commit them, then retry")
+    return ("ff", None)
+
+
+def sync_worktree(ctx, path, branch, origin_ref):
+    """Fast-forward a clean worktree that is behind origin/<branch>; stop when it is dirty or diverged. No reset."""
+    code, out, err = run(["git", "-C", str(path), "rev-list", "--left-right", "--count", f"HEAD...{origin_ref}"], path)
+    parts = out.split()
+    if code or len(parts) != 2:
+        blocked(ctx, "WORKTREE", "cannot compare with origin",
+                f"cannot compare the worktree {path} with origin/{branch}", err or out)
+    ahead, behind = int(parts[0]), int(parts[1])
+    code, status, _ = run(["git", "-C", str(path), "status", "--porcelain", "-uall"], path)
+    action, line = sync_decision(True, behind, ahead, bool(code or status.strip()))
+    if action == "stop":
+        blocked(ctx, "WORKTREE", "worktree not up to date", line.format(path=path, branch=branch), "")
+    if action == "ff":
+        code, _, err = run(["git", "-C", str(path), "merge", "--ff-only", "--no-overwrite-ignore", origin_ref], path)
+        if code:
+            blocked(ctx, "WORKTREE", "cannot fast-forward", f"the worktree {path} cannot fast-forward to origin/{branch}", err)
+
+
+def left(deadline):
+    """Seconds until `deadline` (time.monotonic), at least a small positive value for subprocess."""
+    return max(deadline - time.monotonic(), 0.001)
+
+
+def remote_branch(repo, branch, deadline):
+    """("present" | "absent" | "error", stderr): is the branch on origin now; a present one is fetched into its ref.
+
+    Both git calls share one deadline (time.monotonic), so the two together take at most one FETCH_TIMEOUT."""
+    code, _, err = run(["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}"], repo,
+                       left(deadline))
+    if code == 2:
+        return "absent", ""
+    if code:
+        return "error", err
+    if time.monotonic() >= deadline:
+        return "error", "timed out"
+    code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], repo,
+                       left(deadline))
+    return ("error", err) if code else ("present", "")
+
+
+@contextlib.contextmanager
+def task_worktree_lock(ctx, name):
+    """One lock per task worktree (<git common dir>/flowy-worktree<name>.lock), held from the check of the worktree
+    to its record: creation, generation, cleanup and publication of one task never overlap. Taken before repo_lock."""
+    code, out, err = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], ctx["repo_dir"])
+    if code:
+        blocked(ctx, "WORKTREE", "git rev-parse failed", "git rev-parse failed", err)
+    try:
+        limit = float(os.environ.get("FLOWY_WORKTREE_LOCK_TIMEOUT") or 900)
+    except ValueError:
+        limit = 900.0
+    try:
+        lock = open(pathlib.Path(out.strip()) / f"flowy-worktree{name}.lock", "a")
+    except OSError as e:
+        blocked(ctx, "WORKTREE", "cannot lock the worktree", "cannot lock the worktree", str(e))
+    with lock:
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    blocked(ctx, "WORKTREE", "worktree busy",
+                            "worktree busy: another flowy step is making this task's worktree, retry the step", "")
+                time.sleep(0.1)
+            except OSError as e:
+                blocked(ctx, "WORKTREE", "cannot lock the worktree", "cannot lock the worktree", str(e))
+        yield
+
+
+def cmd_worktree(ctx, base, cont=False):
     ctx["no_state"] = True
     explicit = base is not None
     base = base or base_for(ctx)
@@ -724,16 +848,38 @@ def cmd_worktree(ctx, base):
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
     suffix = f"-{feature}-{ctx['task_n']}"
     path = (flowy_config.worktree_parent(ws_dir) / f"{ws_name}{suffix}").resolve()
+    # a shipped task's branch on origin is its own: a plain start of it (the board) continues from there; in an
+    # adopted feature a task with work is a continue too, so work of the other device is never restarted from the base
+    events = flowy_events.read_events(feature_dir)
+    cont = (cont or flowy_events.has_shipped(events, ctx["task_n"])
+            or (bool(flowy_statefile.adopted(feature_dir)) and has_work(events, ctx["task_n"])))
+    with task_worktree_lock(ctx, suffix):
+        _make_worktree(ctx, base, cont, explicit, branch, ws_dir, ws_name, suffix, path)
+
+
+def _make_worktree(ctx, base, cont, explicit, branch, ws_dir, ws_name, suffix, path):
+    """cmd_worktree under the task's worktree lock: find or make the worktree, generate, record and print it."""
+    repo = ctx["repo_dir"]
+    feature_dir = ctx["feature_dir"]
     created = False
     with repo_lock(ctx, "WORKTREE"):
         reload_state(ctx)
         refuse_closed(ctx)
         recorded = ctx["task_state"].get("worktree")
-        code, _, err = run(["git", "fetch", "origin"], repo)
-        if code:
-            blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
-        if not explicit:
-            base = ensure_feature_branch(ctx, "WORKTREE", base)
+        fetch_err = None
+        remote = "absent"
+        deadline = time.monotonic() + FETCH_TIMEOUT  # a continue spends at most one FETCH_TIMEOUT on origin
+        if cont:
+            # only the task's own ref, not a general fetch: what an old fetch left behind does not count
+            remote, err = remote_branch(repo, branch, deadline)
+            if remote == "error":
+                fetch_err = err or "git ls-remote failed"
+        else:
+            code, _, err = run(["git", "fetch", "origin"], repo)
+            if code:
+                blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
+            if not explicit:
+                base = ensure_feature_branch(ctx, "WORKTREE", base)
         listed, err = worktrees(repo)
         if listed is None:
             blocked(ctx, "WORKTREE", "git worktree list failed", "git worktree list failed", err)
@@ -754,12 +900,27 @@ def cmd_worktree(ctx, base):
                 older = parent / f"{ws_name}{suffix}"
                 if listed.get(older) == ref:
                     path = older
+        origin_ref = f"refs/remotes/origin/{branch}"
+        origin_branch = cont and remote == "present"
         if path in listed:
             if listed[path] != ref:
                 on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")
                 blocked(ctx, "WORKTREE", "wrong branch in worktree",
                         f"wrong branch in worktree {path}: on {on}, expected {branch}: git worktree remove {path}", "")
+            if cont and fetch_err is not None:
+                print(f"fetch failed: {short_err(fetch_err)}; continuing with the worktree as it is", file=sys.stderr)
+            elif cont and origin_branch:
+                sync_worktree(ctx, path, branch, origin_ref)
         else:
+            if fetch_err is not None:
+                blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", fetch_err)
+            if cont:
+                line = continue_refusal(
+                    ctx["task_n"], bool(flowy_statefile.adopted(feature_dir)), False,
+                    flowy_events.shipped_continuable(flowy_events.read_events(feature_dir), ctx["task_n"]),
+                    origin_branch)
+                if line:
+                    blocked(ctx, "WORKTREE", "unshipped work", line, "")
             if path.exists():
                 blocked(ctx, "WORKTREE", "path exists", f"path exists and is not a worktree of {repo}: {path}", "")
             for other, other_ref in listed.items():
@@ -768,12 +929,29 @@ def cmd_worktree(ctx, base):
                             f"branch {branch} is checked out in {other}", "")
             exists = run(["git", "show-ref", "--verify", "--quiet", ref], repo)[0] == 0
             path.parent.mkdir(parents=True, exist_ok=True)
-            cmd = (["git", "worktree", "add", str(path), branch] if exists
-                   else ["git", "worktree", "add", "-b", branch, str(path), f"origin/{base}"])
+            if cont and not exists and not origin_branch:  # made from the base: fetch it within the same deadline
+                if time.monotonic() >= deadline:
+                    blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", "timed out")
+                # an implicit base may name a feature branch not yet on origin: the general fetch refreshes
+                # git.base, from which ensure_feature_branch creates it (as a plain start does)
+                refspec = [] if not explicit else [f"+refs/heads/{base}:refs/remotes/origin/{base}"]
+                code, _, err = run(["git", "fetch", "origin", *refspec], repo, left(deadline))
+                if code:
+                    blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
+                if not explicit:
+                    base = ensure_feature_branch(ctx, "WORKTREE", base, deadline)
+            # only a continue starts from origin/<branch>: a first creation never takes an unrelated branch of that name
+            cmd = start_point(path, branch, base, exists, origin_branch)
             code, _, err = run(cmd, repo)
             if code:
                 blocked(ctx, "WORKTREE", "git worktree add failed", "git worktree add failed", err)
             created = True
+            if cont and exists and origin_branch:  # a local branch that was left behind
+                try:
+                    sync_worktree(ctx, path, branch, origin_ref)
+                except SystemExit:
+                    run(["git", "worktree", "remove", str(path)], repo)
+                    raise
     if created:
         generate_worktree(ctx, ws_dir, path)
     set_state(ctx, f"worktree={path}")
@@ -1568,6 +1746,8 @@ def main():
             p.add_argument("--repo")
         if name in ("branch", "worktree", "ship", "gate"):
             p.add_argument("--base")
+        if name == "worktree":
+            p.add_argument("--continue", dest="cont", action="store_true")
         if name == "branch":
             p.add_argument("--branch")
         if name == "commit":
@@ -1622,7 +1802,7 @@ def main():
     elif a.cmd == "branch":
         cmd_branch(ctx, a.branch, a.base)
     elif a.cmd == "worktree":
-        cmd_worktree(ctx, a.base)
+        cmd_worktree(ctx, a.base, cont=a.cont)
     elif a.cmd == "gate":
         cmd_gate(ctx, a.base)
     elif a.cmd == "red":

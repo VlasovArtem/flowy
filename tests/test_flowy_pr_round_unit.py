@@ -216,6 +216,39 @@ class TakeRoundTest(unittest.TestCase):
                                       ("state", "flow-pr-round", "1", "--round", "1")])
         base["update_worktree"].assert_called_once_with(str(self.folder / "wt"), "flowy/1")
 
+    def test_missing_worktree_in_adopted_feature_is_made_first(self):
+        import flowy_statefile
+        import flowy_tick_spec
+        line = "task 1: its work was not shipped from the other device: ship the task on the other device"
+        with self.subTest("adopted"):
+            ensure = mock.create_autospec(flowy_tick_spec.ensure_worktree,
+                                          side_effect=lambda *a: (self.calls.append("ensure"), (str(self.folder / "wt"), None))[1])
+            with mock.patch.object(flowy_statefile, "adopted", return_value="2027-01-01T00:00:00Z"), \
+                    mock.patch.object(flowy_tick_spec, "ensure_worktree", ensure):
+                error, _ = self.run_round()
+            self.assertIsNone(error)
+            self.assertEqual(self.calls[:4], ["sync", "ensure", "update", "lock"])
+            ensure.assert_called_once_with(self.feature, "1")
+        with self.subTest("not adopted"):
+            self.calls.clear()
+            ensure = mock.create_autospec(flowy_tick_spec.ensure_worktree, return_value=("x", None))
+            with mock.patch.object(flowy_statefile, "adopted", return_value=None), \
+                    mock.patch.object(flowy_tick_spec, "ensure_worktree", ensure):
+                self.run_round()
+            ensure.assert_not_called()
+            self.assertEqual(self.calls[:3], ["sync", "update", "lock"])
+        with self.subTest("refused"):
+            self.calls.clear()
+            before = self.files()
+            ensure = mock.create_autospec(flowy_tick_spec.ensure_worktree, side_effect=ValueError(line))
+            with mock.patch.object(flowy_statefile, "adopted", return_value="2027-01-01T00:00:00Z"), \
+                    mock.patch.object(flowy_tick_spec, "ensure_worktree", ensure):
+                error, _ = self.run_round()
+            self.assertIsInstance(error, self.tick.TickError)
+            self.assertIn(line, str(error))
+            self.assertNotIn("lock", self.calls)
+            self.assertEqual(self.files(), before)
+
     def test_only_and_escalate_are_passed_and_rounds_count_from_round_files(self):
         (self.folder / "pr" / "round-1.md").write_text("1")
         os.utime(self.folder / "pr" / "round-1.md", (1, 1))

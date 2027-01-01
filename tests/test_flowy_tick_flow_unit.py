@@ -14,6 +14,8 @@ from tests.state_helper import write_state
 import flowy_scope  # noqa: E402 (tests.tick_world puts bin on sys.path)
 
 FINDING = {"id": "f1", "severity": "major", "text": "bug"}
+UNSHIPPED = ("task 3: its work was not shipped from the other device: "
+             "ship the task on the other device, or close it and add it again")
 HAPPY = ["branch", "tests", "red", "commit-tests", "implement", "generate", "check", "gate", "commit", "review",
          "ship", "ci", "final"]
 
@@ -24,12 +26,13 @@ class TickFlowTest(unittest.TestCase):
 
     def refused_unchanged(self, *args, says=()):
         before = self.w.snapshot()
+        claims_before = self.w.claims()
         r = self.w.refused(*args)
         self.assertNotIn("not implemented", r.stderr)
         for text in says:
             self.assertIn(text, r.stderr)
         self.assertEqual(self.w.snapshot(), before)
-        self.assertEqual(self.w.claims(), [])
+        self.assertEqual(self.w.claims(), claims_before)
         return r
 
     def final_rows(self):
@@ -195,6 +198,65 @@ class TickFlowTest(unittest.TestCase):
         self.w.run = refuse_plan_hash
         self.w.refused("--task", "3")
         self.assertEqual((self.w.flow()["step"], self.w.task_state()["attempt"]), ("blocked", 1))
+
+    def stopped_after_ship(self):
+        self.w.todo()
+        self.w.behave(ci=[("blocked", {"text": "no access", "cause": "scope"}), None])
+        self.w.tick("--task", "3")
+        self.assertEqual(self.w.flow()["step"], "blocked", self.w.task_state())
+        self.assertIn("shipped", [e["type"] for e in self.w.events()])
+        self.w.adopt_without_worktree()
+
+    def test_continue_ensures_worktree_first(self):
+        self.stopped_after_ship()
+        before = self.w.task_state()["attempt"]
+        self.w.log_calls.clear()
+        self.w.tick("--task", "3")
+        kinds = [(k, a) for k, a in self.w.log_calls if k == "task-step" or "flow-continue" in a]
+        self.assertEqual(len(self.w.task_steps), 1)
+        argv = self.w.task_steps[0]
+        self.assertEqual(argv[-4:], ["worktree", "--task-dir", str(self.w.task), "--continue"])
+        self.assertEqual([k for k, _ in kinds], ["task-step", "state"])
+        self.assertEqual(self.w.task_state()["attempt"], before + 1)
+        self.assertEqual(self.w.agents_of(3).count("ship"), 1)
+        self.assertEqual(self.w.agents_of(3).count("ci"), 2)
+        self.assertEqual(self.w.flow()["step"], "done", self.w.task_state())
+
+    def test_continue_refused_when_worktree_cannot_be_made(self):
+        self.stopped_after_ship()
+        self.w.continue_answer = (1, f"WORKTREE-BLOCKED {UNSHIPPED}\n", UNSHIPPED + "\n")
+        before = self.w.task_state()
+        self.w.log_calls.clear()
+        r = self.refused_unchanged("--task", "3", says=(UNSHIPPED,))
+        self.assertEqual(len(self.w.task_steps), 1)
+        self.assertFalse([a for _, a in self.w.log_calls if "flow-continue" in a])
+        self.assertEqual(self.w.task_state(), before)
+        self.assertEqual(r.returncode, 1)
+
+    def test_runner_makes_missing_worktree_before_the_action(self):
+        self.w.behave(implement=["wait"])
+        self.w.tick()
+        self.assertTrue(self.w.queue)
+        self.w.adopt_without_worktree()
+        self.w.release()
+        self.w.log_calls.clear()
+        self.w.run_runners()
+        order = [k for k, a in self.w.log_calls if k in ("task-step", "action")]
+        self.assertEqual(order[:2], ["task-step", "action"])
+        with self.subTest("refused"):
+            self.w = World(self)
+            self.w.behave(implement=["wait"])
+            self.w.tick()
+            self.w.adopt_without_worktree()
+            self.w.continue_answer = (1, f"WORKTREE-BLOCKED {UNSHIPPED}\n", UNSHIPPED + "\n")
+            self.w.release()
+            self.w.log_calls.clear()
+            self.w.run_runners()
+            self.assertEqual([k for k, _ in self.w.log_calls if k == "action"], [])
+            self.assertEqual(len(self.w.task_steps), 1)
+            self.assertEqual(self.w.flow()["step"], "blocked", self.w.task_state())
+            texts = [e["data"]["text"] for e in self.w.events("blocked")]
+            self.assertTrue(any(UNSHIPPED in t for t in texts), texts)
 
     def test_one_final_row(self):
         self.w.set_task(runner="tick")

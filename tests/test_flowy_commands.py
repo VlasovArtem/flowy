@@ -18,6 +18,7 @@ sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_tick_spec  # noqa: E402
 
 ACTION = "t1-a1-9a0c1d2e3f405162.0"
@@ -211,6 +212,39 @@ class ExecAgentTest(CommandsCase):
             flowy_commands.exec_agent(self.fdir, "1", ACTION)
         self.assertNotEqual(stop.exception.code, 0)
         self.assertIn("no worktree recorded", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_prepare_agent_makes_missing_worktree(self):
+        spec = {"argv": ["step", "x"], "cwd": str(self.fdir)}
+        order = mock.Mock()
+        for kind, adopted in (("implement", "2027-01-01T00:00:00Z"), ("branch", "2027-01-01T00:00:00Z"),
+                              ("implement", None)):
+            with self.subTest(kind=kind, adopted=adopted):
+                order.reset_mock()
+                self.write_state(kind)
+                with mock.patch.object(flowy_statefile, "adopted", return_value=adopted), \
+                        mock.patch.object(flowy_tick_spec, "ensure_worktree", order.ensure), \
+                        mock.patch.object(flowy_tick_spec, "build_spec", order.build):
+                    order.build.return_value = spec
+                    order.ensure.return_value = ("/w", None)
+                    flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+                if kind == "implement" and adopted:
+                    self.assertEqual([c[0] for c in order.mock_calls], ["ensure", "build"])
+                    self.assertEqual(order.ensure.call_args.args, (self.fdir, "1"))
+                else:
+                    self.assertEqual([c[0] for c in order.mock_calls], ["build"])
+        self.write_state("implement")
+        with mock.patch.object(flowy_statefile, "adopted", return_value="2027-01-01T00:00:00Z"), \
+                mock.patch.object(flowy_tick_spec, "ensure_worktree", side_effect=ValueError("task 1: not shipped")), \
+                mock.patch.object(flowy_tick_spec, "build_spec", return_value=spec) as build, \
+                mock.patch.object(flowy_commands.os, "chdir") as chdir, \
+                mock.patch.object(flowy_commands.os, "execvpe") as execvpe, \
+                mock.patch("sys.stderr") as err, self.assertRaises(SystemExit) as stop:
+            flowy_commands.exec_agent(self.fdir, "1", ACTION)
+        self.assertNotEqual(stop.exception.code, 0)
+        self.assertIn("task 1: not shipped", "".join(c.args[0] for c in err.write.call_args_list))
+        build.assert_not_called()
+        chdir.assert_not_called()
+        execvpe.assert_not_called()
 
     def test_an_action_that_is_not_open_exits_non_zero(self):
         with self.assertRaises(SystemExit) as stop:

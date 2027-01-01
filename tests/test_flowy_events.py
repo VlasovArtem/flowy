@@ -323,6 +323,26 @@ class EventsTest(EventCase):
         self.assertEqual(flowy_events.stop_note(events({"code": 0}), "1", flow), "retry limit")
 
 
+    def test_unshipped_work_is_refused(self):
+        def ev(*pairs):
+            return [{"type": t, "task": n} for t, n in pairs]
+        cases = [
+            ([], False),
+            (ev(("tests-written", "3"), ("shipped", "3")), True),
+            (ev(("shipped", "3"), ("implemented", "3")), False),
+            (ev(("shipped", "3"), ("committed", "3"), ("shipped", "3")), True),
+            (ev(("shipped", "3"), ("pr-fixed", "3")), False),
+            (ev(("shipped", "3"), ("implemented", "4")), True),
+            (ev(("shipped", "3"), ("generated", "3")), False),
+            (ev(("shipped", "3"), ("fixed", "3")), False),
+        ]
+        for events, want in cases:
+            with self.subTest(events=[e["type"] + e["task"] for e in events]):
+                self.assertIs(flowy_events.shipped_continuable(events, "3"), want)
+        self.assertTrue(flowy_events.has_shipped(ev(("shipped", "3")), "3"))
+        self.assertFalse(flowy_events.has_shipped(ev(("shipped", "4")), "3"))
+
+
 class TestDelivery(EventCase):
     def test_replay_is_noop(self):
         self.accept(event())
