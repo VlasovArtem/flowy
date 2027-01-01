@@ -180,6 +180,8 @@ class World:
             self.log_calls.append(("task-step", argv))
             if self.continue_answer is not None:
                 return done(argv, *self.continue_answer)
+            n = pathlib.Path(argv[argv.index("--task-dir") + 1]).name
+            self.state("task", n, f"worktree={self.worktree}")  # as the real step records it
             return done(argv, 0, f"{self.worktree}\n")
         if name == "yq":
             return self.yq(argv)

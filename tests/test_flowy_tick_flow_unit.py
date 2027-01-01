@@ -26,12 +26,13 @@ class TickFlowTest(unittest.TestCase):
 
     def refused_unchanged(self, *args, says=()):
         before = self.w.snapshot()
+        claims_before = self.w.claims()
         r = self.w.refused(*args)
         self.assertNotIn("not implemented", r.stderr)
         for text in says:
             self.assertIn(text, r.stderr)
         self.assertEqual(self.w.snapshot(), before)
-        self.assertEqual(self.w.claims(), [])
+        self.assertEqual(self.w.claims(), claims_before)
         return r
 
     def final_rows(self):

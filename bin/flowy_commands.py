@@ -135,6 +135,13 @@ def prepare_agent(fdir, n, action_id):
     flow = state["tasks"][n]["flow"]
     entry = next(a for a in flow["open"] if a["id"] == action_id)
     import flowy_tick_spec  # heavy: only inside the wrapper
+    path = state["tasks"][n].get("worktree")
+    if entry.get("kind") != "branch" and flowy_statefile.adopted(fdir) \
+            and not (path and os.path.isdir(os.path.expanduser(path))):
+        flowy_tick_spec.ensure_worktree(fdir, n)  # ValueError: exec_agent ends with the line
+        state = flowy_statefile.load(fdir)
+        flow = state["tasks"][n]["flow"]
+        entry = next(a for a in flow["open"] if a["id"] == action_id)
     spec = flowy_tick_spec.build_spec(fdir, n, entry, flow)
     if "argv" in spec:
         return spec["argv"], dict(os.environ), spec["cwd"]

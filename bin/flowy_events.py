@@ -358,14 +358,28 @@ def read_events(fdir):
 WORK_EVENTS = ("tests-written", "implemented", "generated", "fixed", "pr-fixed", "committed")
 
 
+def _name(e):
+    return e.get("type") if isinstance(e, dict) else None
+
+
+def _of(e, n):
+    return isinstance(e, dict) and str(e.get("task")) == str(n)
+
+
 def has_shipped(events, n):
-    """True when task n has a `shipped` event (stub: not implemented)."""
-    return False
+    """True when task n has a `shipped` event."""
+    return any(_of(e, n) and _name(e) == "shipped" for e in events)
 
 
 def shipped_continuable(events, n):
-    """True when the last work of task n was shipped (stub: not implemented)."""
-    return False
+    """True when task n has a `shipped` event and no work event of task n after the last one."""
+    last = None
+    for i, e in enumerate(events):
+        if _of(e, n) and _name(e) == "shipped":
+            last = i
+    if last is None:
+        return False
+    return not any(_of(e, n) and _name(e) in WORK_EVENTS for e in events[last + 1:])
 
 
 def append(fdir, event, roots=None):
