@@ -271,7 +271,7 @@ A command never decides. If a command fails, the wrapper or the poller reports t
   `step` calls it for a `result` or `answer` input and adds scheduling (`flowy_schedule.plan`: the cap, dependencies
   that are `merged` or `released`, request order), recovery and timers around it.
 - Briefs, workflow steps, mechanical scripts and the review policy do not change.
-- The other engines keep their own paths. A feature keeps the engine it started with.
+- The `model` and `tick` engines keep their own paths. A feature keeps the engine it started with.
 - `events.jsonl` stays as the log of accepted 1.1 events; the coordinator appends to it after the save, skipping ids
   already there. It is a record, not the source of truth.
 
