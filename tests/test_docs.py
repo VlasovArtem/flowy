@@ -41,7 +41,49 @@ def has_head(text, head):
     return any(l.startswith(head) for l in text.splitlines())
 
 
+def _table_rows(section):
+    rows = []
+    for line in section.splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if cells and not set("".join(cells)) <= set("-: "):
+                rows.append(cells)
+    return rows
+
+
+def _sub(section, head):
+    part = section.split("\n" + head, 1)[1]
+    return part.split("\n### ", 1)[0]
+
+
 class DocsTest(unittest.TestCase):
+    def test_pilot_record_has_the_771_run_with_a_verdict_and_issues(self):
+        import re
+        text = (ROOT / "docs" / "measurements" / "720-coordinator-pilot.md").read_text()
+        self.assertEqual(text.count("\n## #771 run"), 1)
+        section = text.split("\n## #771 run", 1)[1].split("\n## ", 1)[0]
+        for head in ("### What ran", "### Exercises", "### Manual steps",
+                     "### Failed or blocked tasks", "### Open gaps", "### Verdict"):
+            self.assertIn("\n" + head, section)
+        rows = _table_rows(_sub(section, "### Exercises"))[1:]
+        self.assertEqual([r[0].strip("`") for r in rows],
+                         ["kill -9", "wait --any", "PR fix round", "cleanup"])
+        for r in rows:
+            self.assertIn(r[1], ("ran", "did not run"))
+        verdict = _sub(section, "### Verdict")
+        lines = [l.strip() for l in verdict.splitlines()]
+        found = [l for l in lines if l in ("`go`", "`fix`")]
+        self.assertEqual(len(found), 1)
+        if found[0] == "`go`":
+            for r in rows:
+                self.assertEqual(r[1], "ran")
+                self.assertEqual(r[2].strip("` "), "passed")
+        gaps = _table_rows(_sub(section, "### Open gaps"))[1:]
+        for r in gaps:
+            self.assertRegex(r[-1], r"#\d+")
+        self.assertTrue(any("flowy_tick_spec" in l and re.search(r"#\d+", l)
+                            for l in section.splitlines()))
+
     def test_feature_phase_files_hold_their_own_steps(self):
         parts = {n: feature_part(n) for n in ("SKILL.md", "planning.md", "running.md")}
         for n in ("planning.md", "running.md"):
