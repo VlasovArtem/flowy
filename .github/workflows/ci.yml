@@ -97,7 +97,7 @@ jobs:
         shell: bash
         run: |
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check playwright
-          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install chromium
 
       - name: Browser tests
         shell: bash
@@ -144,7 +144,7 @@ jobs:
         shell: bash
         run: |
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check playwright
-          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install chromium
 
       - name: Tests
         shell: bash
