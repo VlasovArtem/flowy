@@ -1,5 +1,9 @@
 # Changelog
 
+**Unreleased**
+
+- Coordinator: PR fix rounds start only on request (`request start-task` with `pr_round`, checked like `flowy tick --pr-round`); the automatic rounds of #720 are removed (#771).
+
 ## 0.19.0 - 2027-01-01
 
 - Feature folders can be shared through git and continued on another device: machine values live in the ignored `state.local.json`, shared records store `$REPO`-style tokens, and `flowy.local.yaml` can override `repo` for one device. A pulled feature starts nothing until `flowy-state <feature> adopt` (docs/config.md, Shared and local files; ADR 0076, ADR 0077; #869).

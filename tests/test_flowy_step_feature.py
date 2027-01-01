@@ -42,13 +42,14 @@ def iso(counter):
 class Sim:
     """The loop of docs/coordinator.md section 1 on a fake disk: everything the loop knows is in `disk`."""
 
-    def __init__(self, state, crash=False, lose=(), drop=()):
+    def __init__(self, state, crash=False, lose=(), drop=(), request_round=False):
         self.disk = {"state": json.dumps(state, sort_keys=True), "inbox": {}, "clock": 0, "claims": []}
         self.crash, self.lose, self.drop = crash, set(lose), set(drop)
         self.handled, self.recovering = [], bool(drop)
         self.restarts, self.log, self.notified = 0, [], []
         self.max_running, self.dep_stage_at_launch = 0, {}
         self.polls, self.feature_prs, self.inflight = {}, [], []
+        self.request_round, self.round_requested = request_round, False
 
     # -- the disk
     def load(self):
@@ -126,6 +127,20 @@ class Sim:
                    "ci": ci, "unresolved": 0}
             self.put(self.envelope(f"pr-{n}-{obs['pr']}-{attempt:016x}", "pr-state", n, attempt, **obs))
 
+    def ask_for_round(self):
+        """The developer asks for the PR round of task 1 once its failed CI is stored and its flow is done."""
+        if not self.request_round or self.round_requested:
+            return
+        one = self.load()["tasks"]["1"]
+        flow = one.get("flow") or {}
+        if (one.get("pr_state") or {}).get("ci") == "failed" and flow.get("step") == "done" and one["attempt"] == 1:
+            self.round_requested = True
+            self.put({"v": "coord-1", "id": "req-round-1", "type": "request", "feature": "f",
+                      "ts": iso(self.disk["clock"]),
+                      "data": {"kind": "start-task",
+                               "payload": {"task": 1, "pr_round": {"round": 1, "only": [], "ci": True,
+                                                                   "id": "round-1", "checks": ["unit"]}}}})
+
     # -- the loop
     def run(self, limit=400):
         for _ in range(limit):
@@ -155,6 +170,7 @@ class Sim:
                     again, none = step(self.load(), event, now)  # died before the delete: read again
                     self.assertSame(again, self.load(), none)
                 del self.disk["inbox"][name]
+                self.ask_for_round()
                 continue
             if self.inflight:  # idle but a helper runs: the loop waits for its input
                 self.put(self.inflight.pop(0))
@@ -196,7 +212,7 @@ def kick(sim):
 
 class FeatureRunTest(unittest.TestCase):
     def finish(self, crash=False, lose=()):
-        sim = kick(Sim(tasks3(), crash, lose))
+        sim = kick(Sim(tasks3(), crash, lose, request_round=True))
         return sim, sim.run()
 
     def test_a_feature_runs_to_the_end(self):
@@ -214,7 +230,8 @@ class FeatureRunTest(unittest.TestCase):
         self.assertEqual(state["needs"], [])  # answered and closed
         one, two = state["tasks"]["1"], state["tasks"]["2"]
         self.assertEqual(one["attempt"], 2)  # a PR round is a new attempt of the finished flow
-        self.assertEqual(one["flow"]["pr_round"], {"round": 1, "only": []})
+        self.assertEqual(one["flow"]["pr_round"],
+                         {"round": 1, "only": [], "ci": True, "id": "round-1", "checks": ["unit"]})
         self.assertEqual((one["pr"], one["flow"]["step"]), (101, "done"))
         self.assertEqual((two["attempt"], two["flow"]["fixes"]), (1, 1))  # lint failed once, one fix
         self.assertEqual(state["tasks"]["3"]["attempt"], 1)
@@ -253,7 +270,7 @@ class FeatureRunTest(unittest.TestCase):
         _, clean_state = self.finish()
         for crash in (False, True):
             with self.subTest(crash=crash):
-                sim = kick(Sim(tasks3(), crash, drop=["sc-start-s1.0"]))
+                sim = kick(Sim(tasks3(), crash, drop=["sc-start-s1.0"], request_round=True))
                 state = sim.run()
                 self.assertEqual(scrub(state), scrub(clean_state))
                 self.assertEqual(sim.log.count("sc-start-s1.0"), 2 if not crash else 4)  # lost, then relaunched
@@ -272,7 +289,7 @@ class FeatureRunTest(unittest.TestCase):
                            "open": [{"id": "b.0", "kind": "tests", "status": "started", "timeout": 30}]}}
         for crash in (False, True):
             with self.subTest(crash=crash):
-                sim = kick(Sim(feature({1: {}, 2: broken}), crash))
+                sim = kick(Sim(feature({1: {}, 2: broken}), crash, request_round=True))
                 sim.put(sim.envelope("res-b.0", "result", "2", 1, action="b.0", type="tests-written", data={}))
                 state = sim.run()
                 self.assertEqual((state["tasks"]["1"]["stage"], state["tasks"]["2"]["stage"]), ("merged", "blocked"))
@@ -357,11 +374,12 @@ class PollRunTest(unittest.TestCase):
         sim.put(other)  # a harmless GitHub updatedAt change: a new id, but step ignores the same observation
         self.assertEqual(sim.run()["tasks"], first["tasks"])
 
-    def test_a_failed_ci_found_by_a_poll_starts_a_pr_round(self):
+    def test_a_failed_ci_found_by_a_poll_starts_no_round(self):
         sim = self.sim([obs_of(rollup=FAILED)])
         state = sim.run()
         one = state["tasks"]["1"]
-        self.assertEqual((one["attempt"], one["flow"]["pr_round"]["round"]), (2, 1))
+        self.assertEqual((one["attempt"], one["stage"]), (1, "pr-review"))
+        self.assertNotIn("pr_round", one["flow"])
         self.assertEqual(one["pr_state"]["ci"], "failed")
 
     def test_a_gh_failure_changes_nothing_and_the_next_poll_goes_on(self):

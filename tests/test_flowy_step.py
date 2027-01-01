@@ -343,6 +343,22 @@ class StopTest(unittest.TestCase):
                                  [("stop", "req-1.0"), ("outcome", None)] + ended)
                 self.assertEqual(task["flow"]["before"]["step"], "branch")
 
+    def test_a_round_that_cannot_be_prepared_blocks_with_its_reason(self):
+        rnd = {"round": 1, "only": [], "ci": False, "id": "round-1", "checks": []}
+        state, commands = step(done_state(), request("r", "start-task", task=1, pr_round=rnd), NOW)
+        [launch] = kinds(commands, "launch")
+        self.assertEqual(launch["kind"], "pr-fix")
+        new, commands = step(state, result("r2", launch["id"], "blocked", attempt=2, text="worktree dirty",
+                                           cause="prepare"), NOW)
+        task = new["tasks"]["1"]
+        self.assertEqual((task["stage"], task["flow"]["step"]), ("blocked", "blocked"))
+        need = kinds(commands, "notify")[0]["need"]
+        self.assertEqual((need["id"], need["text"]),
+                         ("stop-1-a2", "task 1 blocked: PR round not prepared: worktree dirty"))
+        self.assertEqual(new["needs"], [need])
+        again, commands = step(new, request("req-9", "retry", task=1), NOW)
+        self.assertEqual([c["kind"] for c in kinds(commands, "launch")], ["pr-fix"])
+
     def test_retry_after_a_stop_continues_from_before(self):
         state, _ = started()
         stopped, _ = step(state, change("sc-1", op="task", task="1", set={"stage": "blocked"}), NOW)
@@ -639,6 +655,19 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual((done["tasks"]["2"]["depends"], launched(commands), done["needs"]),
                          ([], [("2", "branch")], []))  # applied and started by the answer itself
 
+    def test_a_close_task_answer_is_asked_again_and_not_applied_by_the_coordinator(self):
+        state = feature_state({1: {"stage": "closed"}, 2: {"depends": [1]}})
+        new, _ = poke(state)
+        self.assertEqual([n["id"] for n in new["needs"]], ["dep-2"])
+        done, commands = step(new, change("sc-a", op="answer", id="dep-2", text="close task 2"), NOW)
+        self.assertEqual(stage_of(done, 2), "todo")
+        self.assertEqual(launched(commands), [])
+        need = next(n for n in done["needs"] if n["id"] == "dep-2")
+        self.assertNotIn("answer", need)
+        self.assertNotIn("answered", need)
+        self.assertIn("flowy-state", done["tasks"]["2"].get("note", ""))
+        self.assertIn("answer", done["tasks"]["2"].get("note", ""))
+
     def test_an_open_plan_approval_stops_automatic_picks(self):
         for need_id in ("approve-plan", "plan-ok"):
             with self.subTest(need_id):
@@ -922,21 +951,87 @@ class PrStateTest(unittest.TestCase):
         second, commands = step(first, pr_state("pr-1-44-bb", "closed", "passed"), "2027-01-01T00:05:00")
         self.assertEqual((second["needs"], kinds(commands, "notify")), (first["needs"], []))
 
-    def test_a_failed_ci_starts_a_pr_round(self):
-        new, commands = step(done_state(), pr_state("pr-1-44-aa", ci="failed"), NOW)
-        [launch] = kinds(commands, "launch")
-        self.assertEqual((launch["kind"], launch["round"], launch["only"], launch["attempt"]),
-                         ("pr-fix", 1, [], 2))
-        self.assertEqual((new["tasks"]["1"]["attempt"], stage_of(new, 1), flow_of(new)["pr_round"]),
-                         (2, "implementation", {"round": 1, "only": []}))
+    def assert_no_round(self, state, commands, attempt=1):
+        task = state["tasks"]["1"]
+        self.assertEqual([c for c in kinds(commands, "launch") if c["kind"] == "pr-fix"], [])
+        self.assertEqual(task["attempt"], attempt)
+        self.assertNotIn("pr_round", task.get("flow") or {})
+        self.assertNotIn("pr_open", task)
 
-    def test_unresolved_threads_start_a_pr_round_and_the_round_counts_up(self):
-        first, commands = step(done_state(), pr_state("pr-1-44-aa", unresolved=2), NOW)
-        self.assertEqual(kinds(commands, "launch")[0]["round"], 1)
-        flow = dict(first["tasks"]["1"]["flow"], step="done", open=[])
-        first["tasks"]["1"]["flow"] = flow
-        _, commands = step(first, pr_state("pr-1-44-bb", ci="failed", head="def", attempt=2), NOW)
-        self.assertEqual(kinds(commands, "launch")[0]["round"], 2)
+    def test_a_pr_observation_never_starts_a_round(self):
+        with self.subTest("failed CI"):
+            new, commands = step(done_state(), pr_state("pr-1-44-aa", ci="failed"), NOW)
+            self.assert_no_round(new, commands)
+            self.assertEqual(new["tasks"]["1"]["pr_state"]["ci"], "failed")
+        with self.subTest("unresolved threads"):
+            new, commands = step(done_state(), pr_state("pr-1-44-aa", unresolved=2), NOW)
+            self.assert_no_round(new, commands)
+            self.assertEqual(new["tasks"]["1"]["pr_state"]["unresolved"], 2)
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
+                "open": [{"id": "f.0", "kind": "final", "status": "started", "timeout": 30}]}
+        with self.subTest("failed CI while the flow runs, then the flow is done"):
+            state = state_with(flow, 1, "implementation")
+            state["tasks"]["1"]["pr"] = 44
+            state, commands = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
+            self.assertEqual(commands, [])
+            self.assertEqual(state["tasks"]["1"]["pr_state"]["ci"], "failed")
+            state, commands = step(state, result("r2", "f.0", "final-checked", ok=True), NOW)
+            self.assertEqual(flow_of(state)["step"], "done")
+            self.assert_no_round(state, commands)
+            _, commands = poke(state, "sc-later")
+            self.assertEqual(kinds(commands, "launch"), [])
+        with self.subTest("a budget over its cost, then raised"):
+            state = done_state()
+            state.update(budget_usd=10.0, stage="in-progress")
+            state["tasks"]["2"] = {"stage": "todo", "attempt": 0}
+            state["coordinator"] = {"cost": {"total": 20.0}}
+            state, commands = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
+            self.assert_no_round(state, commands)
+            state, commands = step(state, change("sc-b", op="budget", budget=100), NOW)
+            self.assert_no_round(state, commands)
+        for name, stop in (("paused", change("sc-1", op="pause", task="1")),
+                           ("blocked by the board", change("sc-1", op="task", task="1", set={"stage": "blocked"}))):
+            with self.subTest(name + " then retried"):
+                state = state_with(flow, 1, "implementation")
+                state["tasks"]["1"]["pr"] = 44
+                state, _ = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
+                state, _ = step(state, stop, NOW)
+                self.assertEqual(state["tasks"]["1"]["stage"], "blocked")
+                state, commands = step(state, request("req-9", "retry", task=1), NOW)
+                [launch] = kinds(commands, "launch")
+                state, commands = step(state, result("r2", launch["id"], "final-checked", attempt=2, ok=True), NOW)
+                self.assertEqual([c for c in kinds(commands, "launch") if c["kind"] == "pr-fix"], [])
+                self.assertNotIn("pr_round", flow_of(state))
+                self.assertNotIn("pr_open", state["tasks"]["1"])
+
+    def test_a_requested_round_keeps_its_ci_flag_id_and_checks(self):
+        rnd = {"round": 1, "only": [], "ci": True, "id": "round-1", "checks": ["unit"]}
+        new, commands = step(done_state(), request("r", "start-task", task=1, pr_round=dict(rnd)), NOW)
+        [launch] = kinds(commands, "launch")
+        self.assertEqual((launch["kind"], launch["round"], launch["attempt"]), ("pr-fix", 1, 2))
+        self.assertEqual(flow_of(new)["pr_round"], rnd)
+        with self.subTest("a request without the keys stores only round and only"):
+            new, _ = step(done_state(), request("r", "start-task", task=1, pr_round={"round": 1, "only": []}), NOW)
+            self.assertEqual(flow_of(new)["pr_round"], {"round": 1, "only": []})
+        bad = {"ci not a bool": {"ci": "yes"}, "id not a name": {"id": "a b"}, "id not a string": {"id": 5},
+               "checks not a list": {"checks": "unit"}, "checks not strings": {"checks": ["unit", 3]},
+               "too many checks": {"checks": [f"c{k}" for k in range(21)]}}
+        for name, over in bad.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                step(done_state(), request("r", "start-task", task=1, pr_round={**rnd, **over}), NOW)
+
+    def test_a_checked_round_request_is_refused_when_the_task_moved_on(self):
+        rnd = {"round": 1, "only": [], "attempt": 1, "pr": 44}
+        flow = flow_of(done_state())
+        cases = {"another attempt": {**rnd, "attempt": 2}, "another pr": {**rnd, "pr": 99}}
+        for name, bad in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                step(done_state(), request("r", "start-task", task=1, pr_round=bad), NOW)
+        for stage in ("merged", "closed"):
+            with self.subTest(stage), self.assertRaises(ValueError):
+                state = done_state()
+                state["tasks"]["1"]["stage"] = stage
+                step(state, request("r", "start-task", task=1, pr_round=dict(rnd, pr=flow.get("pr"))), NOW)
 
     def test_nothing_to_fix_changes_only_the_stored_observation(self):
         for ci, unresolved in (("pending", 0), ("passed", 0), ("none", 0)):
@@ -952,47 +1047,9 @@ class PrStateTest(unittest.TestCase):
         self.assertEqual(new["tasks"], state["tasks"])  # not even `updated` moves
         self.assertEqual(new["coordinator"]["seen"], ["pr-1-44-new-id"])
         changed, commands = step(state, pr_state("pr-1-44-id2", ci="failed", head="other"), NOW)
-        self.assertEqual(len(kinds(commands, "launch")), 1)
-
-    def test_a_round_is_not_started_while_the_flow_runs_or_after_the_task_ended(self):
-        running, _ = started()
-        running["tasks"]["1"]["pr"] = 44
-        new, commands = step(running, pr_state("pr-1-44-aa", ci="failed"), NOW)
-        self.assertEqual(commands, [])
-        for stage in ("merged", "released", "closed"):
-            with self.subTest(stage):
-                new, commands = step(done_state(), change("sc-1", op="task", task="1", set={"stage": stage}), NOW)
-                new, commands = step(new, pr_state("pr-1-44-bb", "merged"), NOW)
-                self.assertEqual((stage_of(new, 1), commands), (stage, []))
-
-    def test_a_round_that_cannot_start_yet_starts_when_the_flow_is_done(self):
-        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
-                "open": [{"id": "f.0", "kind": "final", "status": "started", "timeout": 30}]}
-        state = state_with(flow, 1, "implementation")
-        state["tasks"]["1"]["pr"] = 44
-        state, commands = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
-        self.assertEqual(commands, [])  # the flow runs: the wish is kept, the same observation will not come again
-        state, commands = step(state, result("r2", "f.0", "final-checked", ok=True), NOW)
-        [launch] = kinds(commands, "launch")
-        self.assertEqual((launch["kind"], launch["round"], state["tasks"]["1"]["attempt"]), ("pr-fix", 1, 2))
-        done = dict(state["tasks"]["1"]["flow"], step="done", open=[])
-        state["tasks"]["1"]["flow"] = done
-        _, commands = poke(state, "sc-later")
-        self.assertEqual(kinds(commands, "launch"), [])  # one round per observation
-
-    def test_a_round_waits_for_the_budget_and_starts_when_it_allows(self):
-        state = done_state()
-        state["budget_usd"] = 10.0
-        state["stage"] = "in-progress"
-        state["tasks"]["2"] = {"stage": "todo", "attempt": 0}  # a ready task: the budget need has work to stop
-        state["coordinator"] = {"cost": {"total": 20.0}}
-        state, commands = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
-        self.assertEqual((kinds(commands, "launch"), state["tasks"]["1"]["attempt"], state["tasks"]["1"]["pr_open"]),
-                         ([], 1, True))
-        self.assertIn("budget", [n["id"] for n in state["needs"]])
-        state, commands = step(state, change("sc-b", op="budget", budget=100), NOW)
-        self.assertIn("pr-fix", [c["kind"] for c in kinds(commands, "launch")])
-        self.assertFalse(state["tasks"]["1"]["pr_open"])
+        self.assertEqual(kinds(commands, "launch"), [])
+        self.assertEqual(changed["tasks"]["1"]["pr_state"]["head"], "other")
+        self.assertEqual(changed["tasks"]["1"]["attempt"], 1)
 
     def test_init_applies_the_config_and_the_budget_in_one_transition(self):
         state = state_with()
@@ -1000,24 +1057,6 @@ class PrStateTest(unittest.TestCase):
         state["coordinator"] = {"cost": {"total": 5.0}}
         state, _ = step(state, change("sc-i", op="init", budget=None, config=CONFIG), NOW)
         self.assertIsNone(state["budget_usd"])
-
-    def test_a_paused_task_keeps_its_open_round(self):
-        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
-                "open": [{"id": "f.0", "kind": "final", "status": "started", "timeout": 30}]}
-        for name, stop, kept in (("pause", change("sc-1", op="pause", task="1"), True),
-                                 ("blocked by the board", change("sc-1", op="task", task="1", set={"stage": "blocked"}), False)):
-            with self.subTest(name):
-                state = state_with(flow, 1, "implementation")
-                state["tasks"]["1"]["pr"] = 44
-                state, _ = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
-                state, _ = step(state, stop, NOW)
-                self.assertEqual(state["tasks"]["1"]["stage"], "blocked")
-                self.assertEqual(bool(state["tasks"]["1"].get("pr_open")), kept)
-                state, commands = step(state, request("req-9", "retry", task=1), NOW)
-                [launch] = kinds(commands, "launch")
-                state, commands = step(state, result("r2", launch["id"], "final-checked", attempt=2, ok=True), NOW)
-                rounds = [(c["kind"], c["round"]) for c in kinds(commands, "launch")]
-                self.assertEqual(rounds, [("pr-fix", 1)] if kept else [])
 
     def test_other_pull_requests_and_stale_attempts_are_ignored(self):
         for name, event in (("other pr", pr_state("pr-1-45-aa", ci="failed", pr=45)),
@@ -1167,6 +1206,154 @@ class StateChangeTest(unittest.TestCase):
                             ("unknown op", change("s", op="frobnicate"))):
             with self.subTest(name), self.assertRaises(ValueError):
                 step(state_with(), event, NOW)
+
+    def held_state(self):
+        """Task 1 runs (PR 44, one open action + its timer); task 2 waits with an open start request (cap 1)."""
+        state = feature_state({1: {}, 2: {}}, stage="todo")
+        state["coordinator"]["cap"] = 1
+        state, _ = step(state, request("req-1", "start-task", task=1), NOW)
+        state["tasks"]["1"]["pr"] = 44
+        state, commands = step(state, request("req-2", "start-task", task=2), NOW)
+        self.assertEqual(launched(commands), [])
+        return state
+
+    def hold(self, state, tasks=("1", "2"), feature=False, id_="ch-1"):
+        return step(state, change(id_, op="close-hold", tasks=list(tasks), feature=feature), NOW)
+
+    def test_close_hold_stops_actions_and_holds_scheduling_without_a_stage_change(self):
+        state = self.held_state()
+        self.assertEqual(len(state["coordinator"]["timers"]), 1)
+        held, commands = self.hold(state)
+        self.assertEqual([(c["type"], c.get("action")) for c in commands if c["type"] != "outcome"],
+                         [("stop", "req-1.0")])
+        self.assertEqual([stage_of(held, 1), stage_of(held, 2)], ["implementation", "todo"])
+        flow = held["tasks"]["1"]["flow"]
+        self.assertEqual((flow["step"], flow["reason"], flow["open"]), ("blocked", "closing", []))
+        self.assertEqual(flow["before"]["step"], "branch")
+        self.assertEqual(set(held["coordinator"]["closing"]), {"1", "2"})
+        self.assertEqual(held["coordinator"]["timers"], [])
+        self.assertEqual(held["needs"], [])
+        after, commands = poke(held, "sc-poke1")
+        self.assertEqual(launched(commands), [])
+        waiting = [r for r in after["requests"] if r["payload"].get("task") == 2]
+        self.assertEqual([(r["status"], r.get("waiting")) for r in waiting], [("open", "closing")])
+        observed, commands = step(after, pr_state("pr-1-44-aa", "closed"), NOW)
+        task = observed["tasks"]["1"]
+        self.assertEqual(task["pr_state"]["state"], "closed")
+        self.assertEqual((task["stage"], observed["needs"]), ("implementation", []))
+        self.assertEqual(launched(commands), [])
+        for name, event in (("start 2", request("req-3", "start-task", task=2)),
+                            ("retry 1", request("req-4", "retry", task=1)),
+                            ("round 1", request("req-5", "retry", task=1, pr_round={"round": 1, "only": []})),
+                            ("start round 1", request("req-6", "start-task", task=1,
+                                                      pr_round={"round": 1, "only": []}))):
+            with self.subTest(name):
+                new, commands = step(after, event, NOW)
+                n = str(event["data"]["payload"]["task"])
+                self.assertEqual(launched(commands), [])
+                self.assertEqual([(c["ok"], c.get("reason")) for c in kinds(commands, "outcome")],
+                                 [(False, f"task {n} is being closed")])
+                self.assertEqual(len(new["requests"]), len(after["requests"]))
+
+    def test_close_records_closed_and_a_release_or_rerun_leaves_no_hold(self):
+        held, _ = self.hold(self.held_state())
+        ids = iter(range(100))
+
+        def go(state, **data):
+            return step(state, change(f"c-{next(ids)}", **data), NOW)
+
+        new, commands = go(held, op="close", tasks=["1", "2"], feature=False, task="1", reason="r")
+        self.assertEqual([stage_of(new, 1), stage_of(new, 2)], ["closed", "closed"])
+        self.assertEqual(new["tasks"]["1"]["close_reason"], "r")
+        self.assertEqual(new["stage"], "closed")  # derive_feature_stage: every task is closed
+        self.assertNotIn("closing", new["coordinator"])
+        self.assertEqual([c["what"] for c in kinds(commands, "cleanup")], ["session"])
+        new, _ = go(held, op="close", tasks=["1", "2"], feature=True, reason="r")
+        self.assertEqual((new["stage"], new["close_reason"]), ("closed", "r"))
+        self.assertNotIn("closing", new["coordinator"])
+        released, commands = go(held, op="close-release", tasks=["1", "2"], reason="close failed: x")
+        self.assertNotIn("closing", released["coordinator"])
+        task = released["tasks"]["1"]
+        self.assertEqual((task["stage"], task["flow"]["reason"]), ("blocked", "close failed: x"))
+        self.assertIn("close failed: x", task["note"])
+        self.assertEqual(stage_of(released, 2), "implementation")  # the release itself schedules
+        self.assertEqual(launched(commands), [("2", "branch")])
+        after, commands = poke(released, "sc-poke1")
+        retried, commands = step(after, request("req-9", "retry", task=1), NOW)
+        self.assertNotIn("the flow from before the stop is not stored", json.dumps(commands))
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
+        again, _ = go(go(self.held_state(), op="close-hold", tasks=["1", "2"], feature=False)[0],
+                      op="close-hold", tasks=["1", "2"], feature=False)
+        rerun, _ = go(again, op="close", tasks=["1", "2"], feature=False, task="1", reason="r")
+        self.assertEqual([stage_of(rerun, 1), stage_of(rerun, 2)], ["closed", "closed"])
+        self.assertNotIn("closing", rerun["coordinator"])
+        direct, _ = go(self.held_state(), op="close", tasks=["1"], feature=False, task="1", reason="r")
+        self.assertEqual(stage_of(direct, 1), "closed")
+        self.assertNotIn("closing", direct["coordinator"])
+        closed_feature = dict(self.held_state(), stage="closed")
+        for name, state, data in (("closed feature", closed_feature, {"tasks": ["1"], "feature": False}),
+                                  ("unknown task", self.held_state(), {"tasks": ["9"], "feature": False}),
+                                  ("no tasks", self.held_state(), {"tasks": [], "feature": False})):
+            with self.subTest(name):
+                new, commands = go(state, op="close-hold", **data)
+                self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [False])
+                self.assertEqual(new["tasks"], state["tasks"])
+                self.assertNotIn("closing", new["coordinator"])
+        merged = feature_state({1: {"stage": "merged"}, 2: {"stage": "merged"}})
+        held_all, commands = go(merged, op="close-hold", tasks=[], feature=True)
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
+        done, commands = go(held_all, op="close", tasks=[], feature=True, reason="r")
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
+        self.assertEqual((done["stage"], stage_of(done, 1), stage_of(done, 2)), ("closed", "merged", "merged"))
+        for pr, want in (("closed", "failed"), ("merged", "merged")):
+            with self.subTest(pr):
+                observed, _ = step(held, pr_state("pr-1-44-aa", pr), NOW)
+                self.assertEqual(stage_of(observed, 1), "implementation")
+                out, _ = go(observed, op="close-release", tasks=["1", "2"], reason="close failed: x")
+                self.assertEqual(stage_of(out, 1), want)
+                self.assertNotIn("closing", out["coordinator"])
+                if pr == "closed":
+                    self.assertEqual(out["tasks"]["1"]["note"], "PR #44 closed unmerged")
+                    self.assertEqual([n["id"] for n in out["needs"]], [f"stop-1-a{out['tasks']['1']['attempt']}"])
+
+    def test_a_hold_is_bound_to_the_planned_prs_and_the_open_need(self):
+        state = self.held_state()  # task 1 has PR 44, task 2 none
+        for prs in ({"1": None, "2": None}, {"1": 45}):
+            with self.subTest(prs=prs):
+                new, commands = step(state, change("ch-p", op="close-hold", tasks=["1", "2"], feature=False, prs=prs), NOW)
+                self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [False])
+                self.assertNotIn("closing", new["coordinator"])
+        new, commands = step(state, change("ch-q", op="close-hold", tasks=["1"], feature=False, prs={"1": 44}), NOW)
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
+        new, commands = step(state, change("ch-n", op="close-hold", tasks=["2"], feature=False, need="dep-2"), NOW)
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [False])  # the need is gone or answered
+
+    def test_a_release_applies_only_a_pr_state_seen_during_the_hold(self):
+        state = self.held_state()
+        state["tasks"]["1"]["pr_state"] = {"head": "a", "state": "closed", "ci": "pass", "unresolved": 0}
+        held, _ = self.hold(state)
+        out, _ = step(held, change("cr-1", op="close-release", tasks=["1", "2"], reason="close failed: x"), NOW)
+        self.assertNotEqual(stage_of(out, 1), "failed")
+        self.assertEqual(out["needs"], [])
+
+    def test_the_cleanup_record_sets_statuses_and_clears_only_the_named_worktree(self):
+        state = feature_state({1: {"stage": "merged", "worktree": "/w/1", "cleanup": {"status": "old"}},
+                               2: {"stage": "merged", "worktree": "/w/2-new"},
+                               3: {"stage": "implementation", "cleanup": "stale"}})
+        data = {"feature": {"status": "F"}, "tasks": {"1": {"status": "A"}, "2": {"status": "B"}, "3": {"status": "C"}}, "worktrees": {"1": "/w/1", "2": "/w/2"}}
+        new, commands = step(state, change("cl-1", op="cleanup", **data), NOW)
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
+        self.assertEqual(new["cleanup"], {"status": "F"})
+        task1, task2, task3 = (new["tasks"][n] for n in "123")
+        self.assertEqual((task1["cleanup"], task1["worktree"]), ({"status": "A"}, ""))
+        self.assertEqual((task2["cleanup"], task2["worktree"]), ({"status": "B"}, "/w/2-new"))
+        self.assertNotIn("cleanup", task3)
+        again, commands = step(new, change("cl-1", op="cleanup", **data), NOW)
+        self.assertEqual((again, commands), (new, []))
+        with self.assertRaises(ValueError):
+            step(state, change("cl-2", op="cleanup", **dict(data, feature=["F"])), NOW)
+        with self.assertRaises(ValueError):  # a record is an object, never a string
+            step(state, change("cl-3", op="cleanup", **dict(data, tasks={"1": "A"})), NOW)
 
 
 class RecoveryTest(unittest.TestCase):
@@ -1507,6 +1694,125 @@ class FlowEventsTest(unittest.TestCase):
         self.assertEqual([(e["id"], e["type"], e["action"]) for e in out],
                          [("recover-c.0", "checks-passed", "c.0")])
         self.assertIs(out[0]["data"].get("recovered"), True)
+
+
+class PlanFactTest(unittest.TestCase):
+    """`coordinator.plans`: facts the coordinator read from each task's 0_plan.md (task 1 of #771)."""
+
+    @staticmethod
+    def level(config, level, reviewers):
+        return dict(config, level=level, reviewers=reviewers)
+
+    def plans_state(self, plans, tasks=None, **extra):
+        state = feature_state(tasks or {1: {}, 2: {}}, **extra)
+        state["coordinator"]["plans"] = plans
+        return state
+
+    def test_a_start_takes_the_config_and_hash_of_the_task_plan(self):
+        fast, heavy = self.level(CONFIG, "fast", ["a"]), self.level(CONFIG, "heavy", ["a", "b", "c"])
+        plans = {"1": {"hash": "h1", "config": fast}, "2": {"hash": "h2", "config": heavy}}
+        with self.subTest("the request for task 1"):
+            new, _ = step(self.plans_state(plans), request("req-1", "start-task", task=1), NOW)
+            new, _ = step(new, change("sc-1", op="phase", phase="running"), NOW)
+            task = new["tasks"]["1"]
+            self.assertEqual((task["flow"]["config"], task.get("plan_hash")), (fast, "h1"))
+        with self.subTest("the automatic pick of 2"):
+            new, _ = poke(self.plans_state(plans))
+            self.assertEqual((new["tasks"]["2"]["flow"]["config"], new["tasks"]["2"].get("plan_hash")), (heavy, "h2"))
+            self.assertEqual((new["tasks"]["1"]["flow"]["config"], new["tasks"]["1"].get("plan_hash")), (fast, "h1"))
+        with self.subTest("the payload config wins, the hash is stored"):
+            state = self.plans_state(plans, {1: {}})
+            state["coordinator"]["cap"] = 1
+            new, _ = step(state, request("req-2", "start-task", task=1, config=CONFIG), NOW)
+            new, _ = step(new, change("sc-2", op="phase", phase="running"), NOW)
+            task = new["tasks"]["1"]
+            self.assertEqual((task["flow"]["config"], task.get("plan_hash")), (CONFIG, "h1"))
+        with self.subTest("no entry for the task"):
+            new, _ = poke(self.plans_state({"2": {"hash": "h2", "config": heavy}}))
+            task = new["tasks"]["1"]
+            self.assertEqual(task["flow"]["config"], CONFIG)
+            self.assertNotIn("plan_hash", task)
+
+    def test_a_plan_that_cannot_give_a_config_refuses_the_request_and_blocks_a_pick(self):
+        error = "unknown review level bogus in the task plan"
+        plans = {"1": {"hash": "h1", "error": error}}
+        with self.subTest("the request is refused"):
+            state = self.plans_state(plans, {1: {}}, stage="todo")
+            with self.assertRaisesRegex(ValueError, "unknown review level bogus"):
+                step(state, request("req-1", "start-task", task=1), NOW)
+        with self.subTest("the automatic pick blocks the task"):
+            new, commands = poke(self.plans_state(plans, {1: {}}))
+            task = new["tasks"]["1"]
+            self.assertEqual(task["stage"], "blocked")
+            self.assertEqual([n["id"] for n in new["needs"]], ["stop-1-a0"])
+            self.assertIn("unknown review level bogus", task["note"])
+            self.assertEqual(kinds(commands, "launch"), [])
+
+    def test_a_retry_and_a_pr_round_take_the_fresh_plan_config_and_hash(self):
+        heavy = self.level(CONFIG, "heavy", ["a", "b", "c"])
+        blocked = {"feature": "f", "task": "1", "attempt": 1, "step": "blocked", "count": 1, "open": [],
+                   "before": {"feature": "f", "task": "1", "attempt": 1, "step": "branch", "count": 1, "open": []}}
+        done = {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [], "count": 9, "pr": 44}
+        cases = (("retry", blocked, "implementation", request("req-1", "retry", task=1)),
+                 ("pr round", done, "pr-review",
+                  request("req-2", "start-task", task=1, pr_round={"round": 1, "only": []})))
+        for name, flow, stage, event in cases:
+            for fresh in (True, False):
+                with self.subTest(name, plans=fresh):
+                    state = state_with(flow, 1, stage)
+                    state["tasks"]["1"]["plan_hash"] = "old"
+                    if fresh:
+                        state["coordinator"]["plans"] = {"1": {"hash": "h2", "config": heavy}}
+                    new, _ = step(state, event, NOW)
+                    task = new["tasks"]["1"]
+                    self.assertEqual((task["flow"]["config"], task.get("plan_hash")),
+                                     (heavy, "h2") if fresh else (CONFIG, "old"))
+
+    def test_a_retry_with_other_reviewers_reviews_again_with_all_of_them(self):
+        fast = self.level(CONFIG, "fast", ["a"])
+        heavy = self.level(CONFIG, "heavy", ["a", "b", "c"])
+        review = {"kind": "review", "name": "a", "id": "old.0", "status": "pending", "timeout": 30}
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "blocked", "count": 3, "open": [], "config": fast,
+                "before": {"feature": "f", "task": "1", "attempt": 1, "step": "review", "count": 3, "round": 1,
+                           "open": [review]}}
+        state = state_with(flow, 1, "blocked")
+        state["tasks"]["1"]["flow"]["config"] = fast
+        state["coordinator"]["plans"] = {"1": {"hash": "h2", "config": heavy}}
+        new, commands = step(state, request("req-1", "retry", task=1), NOW)
+        launched = [c["name"] for c in kinds(commands, "launch")]
+        self.assertEqual(sorted(launched), ["a", "b", "c"])
+        self.assertEqual(sorted(a["name"] for a in new["tasks"]["1"]["flow"]["open"]), ["a", "b", "c"])
+        self.assertEqual(new["tasks"]["1"]["flow"]["count"], 3)
+
+    def test_a_start_request_with_worktree_false_is_refused_with_a_reason(self):
+        state = state_with()
+        state["coordinator"]["config"] = CONFIG
+        with self.assertRaisesRegex(ValueError, "a coordinator task always uses a worktree"):
+            step(state, request("req-1", "start-task", task=1, worktree=False), NOW)
+        new, _ = step(state, request("req-2", "start-task", task=1, worktree=True), NOW)
+        self.assertIn(new["tasks"]["1"]["stage"], ("todo", "implementation"))  # a free task is scheduled at once
+        new, _ = step(new, change("sc-1", op="phase", phase="running"), NOW)
+        started_state, _ = started()
+        with self.subTest("a running flow"), self.assertRaisesRegex(ValueError, "always uses a worktree"):
+            step(started_state, request("req-3", "start-task", task=1, worktree=False), NOW)
+
+    def test_an_approved_scope_answer_renews_the_plan_hash(self):
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "implement", "count": 4,
+                "open": [{"id": "i.0", "kind": "implement", "status": "started", "timeout": 30}]}
+        state, _ = step(state_with(flow, 1, "implementation"),
+                        result("q1", "i.0", "question", kind="scope", path="docs/x.md", text="may I?"), NOW)
+        state, _ = step(state, result("d1", "q1.0", "decided", decision="ask", text="may I?"), NOW)
+        self.assertEqual(flow_of(state)["step"], "waiting")
+        state["tasks"]["1"]["plan_hash"] = "old"
+        for name, plans, want in (("marked", {"1": {"hash": "h2", "scope": "i.0"}}, "h2"),
+                                  ("no mark", {"1": {"hash": "h2"}}, "old"),
+                                  ("another action", {"1": {"hash": "h2", "scope": "i.9"}}, "old")):
+            with self.subTest(name):
+                given = deepcopy(state)
+                given["coordinator"]["plans"] = plans
+                new, _ = step(given, inp("answer", "a1", action="i.0", k=1, text="yes"), NOW)
+                self.assertEqual(flow_of(new)["step"], "implement")
+                self.assertEqual(new["tasks"]["1"].get("plan_hash"), want)
 
 
 if __name__ == "__main__":

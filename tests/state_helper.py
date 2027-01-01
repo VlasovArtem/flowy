@@ -59,3 +59,27 @@ def write_state(fdir, data, *, home=None):
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(part, indent=1) + "\n", encoding="utf-8")
         os.replace(tmp, path)
+
+
+def play_coordinator(fdir, now="2027-01-01T00:00:00"):
+    """A fake coordinator: apply `flowy_step.step` to each input of the inbox, write the state and the outcome file,
+    delete the input. Returns the inputs taken (events), oldest first."""
+    import flowy_inbox
+    import flowy_step
+    fdir = pathlib.Path(fdir)
+    taken = []
+    for path in flowy_inbox.list_inputs(fdir / "inbox"):
+        event = flowy_inbox.read(path, None)
+        try:
+            state, commands = flowy_step.step(read_state(fdir), event, now)
+        except ValueError as exc:
+            body = {"ok": False, "reason": str(exc)}
+        else:
+            write_state(fdir, state)
+            out = next((c for c in commands if c.get("type") == "outcome"), None)
+            body = {"ok": True} if out is None else {"ok": out["ok"], **({"reason": out["reason"]} if out.get("reason") else {})}
+        (fdir / "outcome").mkdir(exist_ok=True)
+        (fdir / "outcome" / f"{event['id']}.json").write_text(json.dumps(body) + "\n", encoding="utf-8")
+        flowy_inbox.delete(path)
+        taken.append(event)
+    return taken

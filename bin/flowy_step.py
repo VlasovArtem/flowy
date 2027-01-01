@@ -42,7 +42,7 @@ Recovery is `recovery` and `recover`: process facts in, decisions or commands an
 
 Input types: result, answer, request (start-task, retry, add-task, revise-plan), pr-state, state-change and timer.
 A start-task request is recorded as `r<seq>` and started by the scheduler (it may wait: `waiting` says why); a
-start with `pr_round`, a start of a task that is not fresh and a retry of a flow that has not stopped are applied at
+start with `pr_round` (a round starts only on such a request, never on a `pr-state`), a start of a task that is not fresh and a retry of a flow that has not stopped are applied at
 once (they take no new slot or are rejected). The flow ids of a start the input did not name are `<input id>-s<n>`.
 
 `flowy_flow.decide` stays the only decider of a task flow. The flow of a task is stored as
@@ -139,6 +139,7 @@ class _Run:
         self.commands = []
         self.reply = None  # (ok, reason) of the outcome command, emitted last
         self.value = None  # what the caller prints when the input is accepted (the id of a new request)
+        self.no_schedule = False  # a close release: the next input schedules, not this one
         self.events = []  # the flow events of the accepted results and answers, for events.jsonl
 
     def eid(self, n):
@@ -272,11 +273,40 @@ def _on_answer(run):
     event = _flow_event(run, n, "answered", data["action"], {"answer": data["text"]})
     if _decide(run, n, task, event):
         run.events.append(event)
+        fact = _plan_fact(run, n)
+        if fact is not None and fact.get("scope") == data["action"]:
+            _store_hash(task, fact)
     run.outcome(True)
 
 
-def _config_for(run, payload):
-    config = payload.get("config", (run.state.get("coordinator") or {}).get("config"))
+def _plan_fact(run, n):
+    """`coordinator.plans` (task -> `{hash, config}` or `{hash, error}`, optional `scope`) are facts the coordinator
+    reads from each `0_plan.md` before the step; the coordinator never saves them."""
+    fact = ((run.state.get("coordinator") or {}).get("plans") or {}).get(str(n))
+    return fact if isinstance(fact, dict) else None
+
+
+def _plan_config(run, n):
+    """The config of the task's plan, or None when there is no plan fact; an error in the plan rejects."""
+    fact = _plan_fact(run, n)
+    if fact is None:
+        return None
+    if fact.get("error"):
+        _reject(f"task {n}: {fact['error']}")
+    return fact["config"] if isinstance(fact.get("config"), dict) else None
+
+
+def _store_hash(task, fact):
+    if isinstance(fact, dict) and isinstance(fact.get("hash"), str) and fact["hash"]:
+        task["plan_hash"] = fact["hash"]
+
+
+def _config_for(run, payload, n=None):
+    config = payload.get("config")
+    if not isinstance(config, dict) and n is not None:
+        config = _plan_config(run, n)
+    if not isinstance(config, dict):
+        config = payload.get("config", (run.state.get("coordinator") or {}).get("config"))
     if not isinstance(config, dict):
         _reject("no flow config: give payload.config or coordinator.config")
     return config
@@ -296,13 +326,35 @@ def _start(run, n, task, payload):
             _reject(f"the flow of task {n} is not done with a pull request")
         if not (isinstance(rnd, dict) and type(rnd.get("round")) is int and isinstance(rnd.get("only", []), list)):
             _reject("pr_round needs round and only")
-        config = stored.get("config")
-        flow.update(pr=stored["pr"], reviewed=True, pr_round={"round": rnd["round"], "only": rnd.get("only", [])})
+        if task.get("stage") in ("merged", "released", "closed") or (
+                task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or ""))):
+            _reject(f"task {n} is {task.get('stage')}: no round")
+        if "attempt" in rnd and rnd["attempt"] != stored.get("attempt"):
+            _reject(f"task {n} moved on since the round was checked: attempt {stored.get('attempt')}")
+        if "pr" in rnd and str(rnd["pr"]) != str(stored["pr"]):
+            _reject(f"task {n} has another pull request than the one checked")
+        config = _plan_config(run, n) or stored.get("config")
+        extra = {}
+        if "ci" in rnd:
+            if type(rnd["ci"]) is not bool:
+                _reject("pr_round.ci must be true or false")
+            extra["ci"] = rnd["ci"]
+        if "id" in rnd:
+            if not (isinstance(rnd["id"], str) and ID_RE.fullmatch(rnd["id"])):
+                _reject("pr_round.id is not a usable name")
+            extra["id"] = rnd["id"]
+        if "checks" in rnd:
+            ch = rnd["checks"]
+            if not (isinstance(ch, list) and len(ch) <= 20 and all(_text(c) for c in ch)):
+                _reject("pr_round.checks must be a list of at most 20 names")
+            extra["checks"] = ch
+        flow.update(pr=stored["pr"], reviewed=True,
+                    pr_round={"round": rnd["round"], "only": rnd.get("only", []), **extra})
         event = _flow_event(run, n, "pr-round", "pr-round",
                             {"round": rnd["round"], "only": rnd.get("only", []),
                              "escalate": bool(rnd.get("escalate", False))})
     else:
-        config = _config_for(run, payload)
+        config = _config_for(run, payload, n)
         event = _flow_event(run, n, "claim-next", "claim-next", {})
     event["attempt"] = old + 1
     try:
@@ -313,25 +365,50 @@ def _start(run, n, task, payload):
     new["config"] = config
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     task["attempt"] = old + 1
+    _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, None, new, actions)
     run.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
+
+
+def _reviews_again(new, actions, config, old_config, event_id):
+    """A resumed flow copies its open review actions; with another reviewer list (the plan changed) the review round
+    starts again with the new reviewers, so that no reviewer is skipped before ship. Returns the actions to launch."""
+    reviews = [a for a in new.get("open", []) if a.get("kind") == "review"]
+    if not reviews:
+        return actions
+    names = [*config.get("reviewers", []), *(["design"] if (new.get("visual") or {}).get("screens") else [])]
+    if (old_config or {}).get("reviewers") == config.get("reviewers"):
+        return actions
+    if new.get("continuation"):
+        raise ValueError("the reviewers changed while a review question is open: answer it first")
+    template = {k: v for k, v in reviews[0].items() if k not in ("id", "name", "status")}
+    others = [a for a in new["open"] if a.get("kind") != "review"]
+    opened = [dict(template, name=name, id=f"{event_id}.{i}", status="pending") for i, name in enumerate(names)]
+    for i, a in enumerate(others):
+        opened.append(dict(a, id=f"{event_id}.{len(names) + i}"))
+    new["open"] = opened
+    new["count"] = len(opened)
+    new.pop("findings", None)
+    return [dict(a) for a in opened]
 
 
 def _retry(run, n, task):
     stored = _active(task)
     if stored is None:
         _reject(f"task {n} has no active flow")
-    flow, config = _flow_of(stored), stored.get("config")
+    flow, config = _flow_of(stored), _plan_config(run, n) or stored.get("config")
     attempt = task.get("attempt", 0) + 1
     try:
         flowy_flow.check(flow, config)
         new, actions = flowy_flow.resume(flow, stored.get("before"), attempt, run.eid(n), config)
+        actions = _reviews_again(new, actions, config, stored.get("config"), run.eid(n))
         flowy_flow.check(new, config)
     except ValueError as exc:
         _reject(f"task {n}: {exc}")
     new["config"] = config
     new["last"] = {"event": run.eid(n), "step": new["step"], "actions": [a["id"] for a in actions]}
     task["attempt"] = attempt
+    _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, stored, new, actions)
 
 
@@ -355,7 +432,7 @@ def _check_add_task(run, payload):
 
 def _check_start(run, n, payload):
     """The request is valid now, so that a scheduled start later has no reason to refuse it."""
-    config = _config_for(run, payload)
+    config = _config_for(run, payload, n)
     try:
         flowy_flow.check({"feature": run.state.get("feature"), "task": n, "attempt": 1, "step": "start",
                           "open": [], "count": 0}, config)
@@ -380,6 +457,10 @@ def _on_request(run):
     n = str(payload.get("task"))
     task = run.task(n)
     run.inp["task"] = n
+    if kind == "start-task" and payload.get("worktree") is False:
+        _reject("a coordinator task always uses a worktree")
+    if n in _closing(run.state):  # a close is under way: nothing starts, retries or gets a PR round
+        return run.outcome(False, f"task {n} is being closed")
     if kind == "retry":
         seen = payload.get("seen")
         if isinstance(seen, dict) and seen.get("stopped") is True and not (
@@ -698,7 +779,159 @@ def _op_init(run, data):
         _op_budget(run, data)
 
 
-OPS = {"init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _closing(state):
+    """`coordinator.closing` as {task: {"since", "stopped"}} ({} when missing or bad)."""
+    value = (state.get("coordinator") or {}).get("closing")
+    return {k: v for k, v in value.items() if isinstance(v, dict)} if isinstance(value, dict) else {}
+
+
+def _set_closing(run, closing):
+    coord = run.state.setdefault("coordinator", {})
+    if closing:
+        coord["closing"] = closing
+    else:
+        coord.pop("closing", None)
+
+
+def _close_tasks(run, data):
+    """The registered task keys of `data["tasks"]`, or None (the outcome is set) when the call is refused."""
+    tasks, feature = data.get("tasks"), data.get("feature", False)
+    if not (isinstance(tasks, list) and all(isinstance(k, str) for k in tasks) and type(feature) is bool):
+        _reject("close needs tasks (a list of task numbers) and feature (true or false)")
+    if not tasks and not feature:
+        run.outcome(False, "close names no task")
+        return None
+    known = run.state.get("tasks") or {}
+    for k in tasks:
+        if not isinstance(known.get(k), dict):
+            run.outcome(False, f"task {k} is not registered")
+            return None
+    return list(dict.fromkeys(tasks))
+
+
+def _close_reason(data):
+    reason = data.get("reason")
+    if not (isinstance(reason, str) and reason and len(reason) <= MAX_TEXT and "\n" not in reason and "\r" not in reason):
+        _reject(f"reason must be one line of text of at most {MAX_TEXT} characters")
+    return reason
+
+
+def _op_close_hold(run, data):
+    """Stop the open actions of the tasks and hold their scheduling; no stage changes (the caller closes next)."""
+    if run.state.get("stage") == "closed":
+        return run.outcome(False, "feature is closed")
+    tasks = _close_tasks(run, data)
+    if tasks is None:
+        return
+    prs = data.get("prs")
+    if prs is not None:  # the caller planned with these PRs: a task that got another one is a changed plan
+        if not (isinstance(prs, dict) and all(isinstance(k, str) for k in prs)):
+            _reject("close-hold prs must be an object of task -> PR number or null")
+        for n in tasks:
+            if run.task(n).get("pr") != prs.get(n):
+                return run.outcome(False, f"task {n} changed since the plan: its PR is not the planned one")
+    need = data.get("need")
+    if need is not None:  # the answer `close task <m>`: the same dependency need must still be open
+        if not (isinstance(need, str) and any(x.get("id") == need and "answer" not in x
+                                              for x in run.state.get("needs") or [])):
+            return run.outcome(False, f"need {need} is no longer open")
+    closing = _closing(run.state)
+    for n in tasks:
+        task, stopped = run.task(n), False
+        stored = _active(task)
+        if isinstance(stored, dict) and stored.get("step") not in ENDED:
+            for a in stored.get("open", []):
+                run.command("stop", n, action=a["id"])
+            flow = _flow_of(stored)
+            stored.update(step="blocked", reason="closing", open=[], before=flow,
+                          last={"event": run.inp["id"], "step": "blocked", "actions": []})
+            stopped = True
+        old = closing.get(n) or {}
+        closing[n] = {"since": old.get("since", run.now), "stopped": stopped or old.get("stopped") is True}
+        if old.get("observed") is True:
+            closing[n]["observed"] = True
+    _set_closing(run, closing)
+
+
+def _feature_stage(tasks, current):
+    """Feature stage implied by the task stages (same rule as `derive_feature_stage` of flowy-state)."""
+    if current in ("released", "closed"):
+        return current
+    stages = {t.get("stage") or "todo" for t in tasks.values() if isinstance(t, dict)} - {"closed"}
+    if not stages:
+        return "closed"  # every task is closed
+    if stages <= {"merged", "released"}:
+        return "release-ready"
+    if stages == {"todo"}:
+        return current
+    return "in-progress"
+
+
+def _op_close(run, data):
+    tasks = _close_tasks(run, data)
+    if tasks is None:
+        return
+    reason = _close_reason(data)
+    closing = _closing(run.state)
+    for n in tasks:
+        closing.pop(n, None)
+        task = run.task(n)
+        _task_set(run, n, task, {"stage": "closed"})
+        run.drop_needs(lambda i, n=n: not i.startswith(f"stop-{n}-"))
+    _set_closing(run, closing)
+    if data["feature"]:
+        run.state["stage"] = "closed"
+        run.state["close_reason"] = reason
+    else:
+        task = run.task(str(data.get("task"))) if str(data.get("task")) in tasks else None
+        if task is not None:
+            task["close_reason"] = reason
+        run.state["stage"] = _feature_stage(run.state.get("tasks") or {}, run.state.get("stage"))
+
+
+def _op_close_release(run, data):
+    tasks = _close_tasks(run, data)
+    if tasks is None:
+        return
+    reason = _close_reason(data)
+    closing = _closing(run.state)
+    for n in tasks:
+        hold = closing.pop(n, None)
+        task = run.task(n)
+        if hold is None:
+            continue
+        stored = _active(task)
+        if hold.get("stopped") and isinstance(stored, dict):
+            stored["reason"] = reason
+            task.update(stage="blocked", note=reason, updated=run.now)
+        pr = task.get("pr_state")
+        if (hold.get("observed") is True and isinstance(pr, dict) and pr.get("state") in ("merged", "closed")
+                and task.get("pr") is not None):  # only an observation that arrived during the hold
+            _apply_pr_state(run, n, task, task["pr"])
+    _set_closing(run, closing)
+
+
+def _op_cleanup(run, data):
+    feature, tasks, worktrees = data.get("feature"), data.get("tasks"), data.get("worktrees")
+    if not (isinstance(feature, dict) and isinstance(tasks, dict)
+            and all(isinstance(v, dict) for v in tasks.values())
+            and isinstance(worktrees, dict) and all(isinstance(v, str) for v in worktrees.values())):
+        _reject("cleanup needs feature (a status), tasks (statuses) and worktrees (paths)")
+    known = run.state.get("tasks") or {}
+    run.state["cleanup"] = feature
+    for n, task in known.items():
+        if not isinstance(task, dict):
+            continue
+        if task.get("stage") not in ("merged", "released"):
+            task.pop("cleanup", None)
+        elif n in tasks:
+            task["cleanup"] = tasks[n]
+        if n in worktrees and task.get("worktree") == worktrees[n]:
+            task["worktree"] = ""
+
+
+OPS = {"close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
+       "cleanup": _op_cleanup, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
@@ -767,20 +1000,29 @@ def _on_pr_state(run):
             or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
         return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
     was_closed = isinstance((task.get("pr_state") or {}), dict) and (task.get("pr_state") or {}).get("state") == "closed"
-    task.update(pr_state=obs, updated=run.now, pr_open=False)
+    task.update(pr_state=obs, updated=run.now)
+    task.pop("pr_open", None)
+    closing = _closing(run.state)
+    if n in closing:  # a close is under way: the observation is applied when the hold is released
+        closing[n]["observed"] = True
+        _set_closing(run, closing)
+        return
     if obs["state"] == "closed" and was_closed and task.get("stage") == "failed":
         return  # still closed (only CI or comments changed): the stop was raised on entry
+    _apply_pr_state(run, n, task, data["pr"])
+
+
+def _apply_pr_state(run, n, task, pr):
+    obs = task["pr_state"]
     if obs["state"] == "merged":
         _end_flow(run, n, task)
         task["stage"] = "merged"
         _feature_pr(run, n)
     elif obs["state"] == "closed":  # the note that `flowy-state sync` writes and the scheduler refuses
         _end_flow(run, n, task)
-        task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
+        task.update(stage="failed", note=f"PR #{pr} closed unmerged")
         run.need(n, {"id": f"stop-{n}-a{task.get('attempt', 0)}", "task": n, "since": run.now,
-                     "text": f"task {n} failed: PR #{data['pr']} closed unmerged"})
-    else:  # a round is wanted: it starts now, or when the flow is done
-        task["pr_open"] = obs["ci"] == "failed" or obs["unresolved"] > 0
+                     "text": f"task {n} failed: PR #{pr} closed unmerged"})
 
 
 def _on_timer(run):
@@ -891,9 +1133,11 @@ def _apply_needs(run):
             run.task(str(item["task"]))["depends"] = item["depends"]
             run.drop_needs(lambda i, nid=nid: i != nid)
         elif item["act"] == "close":
-            n = str(item["task"])
-            _task_set(run, n, run.task(n), {"stage": "closed"})
-            run.drop_needs(lambda i, nid=nid: i != nid)
+            n = str(item["task"])  # closing is flowy-state's: it closes the PR and the issue first
+            need = _find_need(run, nid)
+            if need is not None:
+                run.need(need.get("task"), {k: v for k, v in need.items() if k not in ("answer", "answered")})
+            run.task(n)["note"] = f"close task {item['task']}: answer through flowy-state, which closes the PR and issue"
         else:  # budget
             if item["budget"] == "none":
                 state.pop("budget_usd", None)
@@ -920,8 +1164,13 @@ def _schedule(run):
     for rid, why in plan["waiting"].items():
         _request(run, rid)["waiting"] = why
     unapproved = _approval_refusal(state)
+    closing = _closing(state)
     for pick in plan["picks"]:
         n, rid = str(pick["task"]), pick["request"]
+        if n in closing:  # a close is under way: the request waits
+            if rid:
+                _request(run, rid)["waiting"] = "closing"
+            continue
         if unapproved:  # no run starts before the plan approval is recorded (as `flowy-state`)
             if rid:
                 flowy_schedule.end_request(_request(run, rid), refused=unapproved)
@@ -962,28 +1211,6 @@ def _hold_timers(state):
 
 def _retry_pick(run, n, task, payload):
     _retry(run, n, task)
-
-
-def _pr_rounds(run):
-    """A stored PR observation that wants a round starts it as soon as the flow is done."""
-    for n in _numbers(run.state.get("tasks") or {}):
-        task = run.task(n)
-        if not task.get("pr_open"):
-            continue
-        stored = _active(task)
-        if (stored or {}).get("paused"):
-            continue
-        if task.get("stage") in TERMINAL + ("failed",) or task.get("stage") == "blocked":
-            task["pr_open"] = False
-        elif stored is not None and stored.get("step") == "done" and stored.get("pr"):
-            if flowy_schedule.budget_stop(_budget(run.state), _cost(run.state)) is not None:
-                continue  # an automatic start: the round stays pending (and the budget need open) until the budget allows it
-            rnd = (stored.get("pr_round") or {}).get("round", 0) + 1
-
-            def start(n=n, task=task, rnd=rnd):
-                task["pr_open"] = False
-                _start(run, n, task, {"pr_round": {"round": rnd, "only": []}})
-            _guarded(run, n, start)
 
 
 def _sync_timers(run):
@@ -1202,8 +1429,8 @@ def _after(run):
     """Everything the feature level adds after an input, in this order."""
     _block_bad_deps(run)
     _apply_needs(run)
-    _schedule(run)
-    _pr_rounds(run)
+    if not run.no_schedule:
+        _schedule(run)
     _sync_timers(run)
     if run.reply is not None:
         ok, reason = run.reply
@@ -1215,6 +1442,8 @@ def _close_sessions(old, run):
     """A task that reaches merged, released, closed or failed (by any input) has its agterm sessions closed once."""
     for n, task in (run.state.get("tasks") or {}).items():
         before = ((old.get("tasks") or {}).get(n) or {}).get("stage")
+        if before == "todo" and not ((old.get("tasks") or {}).get(n) or {}).get("attempt"):
+            continue  # never started: it has no session
         if isinstance(task, dict) and task.get("stage") in TERMINAL + ("failed",) and before not in TERMINAL + ("failed",):
             run.commands.append({"id": _short("cleanup-", f"{n}-{run.inp['id']}"), "type": "cleanup", "task": str(n),
                                  "what": "session"})

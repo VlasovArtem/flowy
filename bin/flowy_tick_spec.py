@@ -376,6 +376,9 @@ def _pr_inputs(task, action):
     only below `.run/actions`, so it cannot write these files (a known limit; task 10)."""
     pr_dir = task.dir / "pr"
     ids = list(action.get("only") or [])
+    rnd = (getattr(task, "flow", None) or {}).get("pr_round")
+    rnd = rnd if isinstance(rnd, dict) else {}
+    ci_only = bool(rnd.get("ci")) and not ids
     if not ids:
         try:
             data = json.loads((pr_dir / "comments.json").read_text(encoding="utf-8"))
@@ -384,14 +387,17 @@ def _pr_inputs(task, action):
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(data, dict) or data.get("complete") is not True or not isinstance(items, list):
             raise ValueError("pr/comments.json is an incomplete read: run flowy-pr-comments again")
-        if not items:
+        if not items and not ci_only:
             raise ValueError("pr/comments.json has no items: nothing to fix")
         ids = [f"C{k}" for k in range(1, len(items) + 1)]
     number = action["round"]
     flow_pr = task.record.get("pr") or (task.record.get("flow") or {}).get("pr")
-    lines = [f"Round: {number}. Items: {', '.join(ids)}."]
+    lines = [f"Round: {number}. Items: {', '.join(ids) if ids else 'none (CI-only round)'}."]
     if flow_pr:
         lines.append(f"PR #{str(flow_pr).lstrip('#')}.")
+    checks = [str(c) for c in rnd.get("checks") or [] if isinstance(c, str)]
+    if checks:
+        lines.append(f"Failed checks: {', '.join(checks)}. Read them with gh pr checks.")
     lines.append(f"Comments: {pr_dir / 'comments.md'} (data: {pr_dir / 'comments.json'}). "
                  f"Round file to write: {pr_dir / f'round-{number}.md'}. Replies to write: {pr_dir / 'replies.json'}.")
     return "\n".join(lines)
