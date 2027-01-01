@@ -462,8 +462,6 @@ class SpawnCwdTest(Fixture, unittest.TestCase):
         self.assertIn("is not a directory", r.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ContinueDecisionTest(unittest.TestCase):
@@ -508,3 +506,7 @@ class ContinueDecisionTest(unittest.TestCase):
         self.assertEqual(f("/w", "b", "main", True, True), ["git", "worktree", "add", "/w", "b"])
         self.assertEqual(f("/w", "b", "main", False, True), ["git", "worktree", "add", "-b", "b", "/w", "origin/b"])
         self.assertEqual(f("/w", "b", "main", False, False), ["git", "worktree", "add", "-b", "b", "/w", "origin/main"])
+
+
+if __name__ == "__main__":
+    unittest.main()

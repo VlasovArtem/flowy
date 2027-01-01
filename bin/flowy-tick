@@ -264,6 +264,10 @@ def launch(fdir, n):
             return record_failure(fdir, n, task.get("attempt", 0), action,
                                   f"the runner ended {launches} times without claiming the action; see tick.log")
         try:
+            if action.get("kind") != "branch" and flowy_statefile.adopted(fdir):
+                path = task.get("worktree")
+                if not (path and os.path.isdir(os.path.expanduser(path))):
+                    flowy_tick_spec.ensure_worktree(fdir, n)  # before the spec: its cwd is the worktree
             prepare_spec(fdir, n, action, flow)
         except Exception as exc:  # whatever the builder raises, the flow must not stay open
             return record_failure(fdir, n, task.get("attempt", 0), action, exc)
@@ -1019,7 +1023,8 @@ def check_pick(fdir, current, n, pick):
         raise TickError("a tick task always uses a worktree")
     task = current["tasks"][n]
     worktree = task.get("worktree")
-    if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)):
+    if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)) \
+            and not flowy_statefile.adopted(fdir):  # an adopted feature makes it again in continue_worktree
         raise TickError(f"the recorded worktree is missing: {worktree}")
     for delay in (*BUSY_DELAYS, None):  # as state(): the lock is busy for a moment only
         try:

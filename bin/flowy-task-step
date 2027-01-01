@@ -750,10 +750,11 @@ def sync_decision(fetched, behind, ahead, dirty):
 
 def sync_worktree(ctx, path, branch, origin_ref):
     """Fast-forward a clean worktree that is behind origin/<branch>; stop when it is dirty or diverged. No reset."""
-    code, out, _ = run(["git", "-C", str(path), "rev-list", "--left-right", "--count", f"HEAD...{origin_ref}"], path)
+    code, out, err = run(["git", "-C", str(path), "rev-list", "--left-right", "--count", f"HEAD...{origin_ref}"], path)
     parts = out.split()
     if code or len(parts) != 2:
-        return
+        blocked(ctx, "WORKTREE", "cannot compare with origin",
+                f"cannot compare the worktree {path} with origin/{branch}", err or out)
     ahead, behind = int(parts[0]), int(parts[1])
     code, status, _ = run(["git", "-C", str(path), "status", "--porcelain", "-uall"], path)
     action, line = sync_decision(True, behind, ahead, bool(code or status.strip()))
@@ -763,6 +764,19 @@ def sync_worktree(ctx, path, branch, origin_ref):
         code, _, err = run(["git", "-C", str(path), "merge", "--ff-only", "--no-overwrite-ignore", origin_ref], path)
         if code:
             blocked(ctx, "WORKTREE", "cannot fast-forward", f"the worktree {path} cannot fast-forward to origin/{branch}", err)
+
+
+def remote_branch(repo, branch):
+    """("present" | "absent" | "error", stderr): is the branch on origin now; a present one is fetched into its ref."""
+    code, _, err = run(["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}"], repo,
+                       FETCH_TIMEOUT)
+    if code == 2:
+        return "absent", ""
+    if code:
+        return "error", err
+    code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], repo,
+                       FETCH_TIMEOUT)
+    return ("error", err) if code else ("present", "")
 
 
 def cmd_worktree(ctx, base, cont=False):
@@ -790,7 +804,12 @@ def cmd_worktree(ctx, base, cont=False):
         fetch_err = err if code else None
         if code and not cont:
             blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
-        if not explicit and not code:
+        remote = "absent"
+        if cont and not code:
+            remote, err = remote_branch(repo, branch)  # the task's own ref, not what an old fetch left behind
+            if remote == "error":
+                fetch_err = err or "git ls-remote failed"
+        if not explicit and not code and not cont:
             base = ensure_feature_branch(ctx, "WORKTREE", base)
         listed, err = worktrees(repo)
         if listed is None:
@@ -813,7 +832,7 @@ def cmd_worktree(ctx, base, cont=False):
                 if listed.get(older) == ref:
                     path = older
         origin_ref = f"refs/remotes/origin/{branch}"
-        origin_branch = cont and run(["git", "show-ref", "--verify", "--quiet", origin_ref], repo)[0] == 0
+        origin_branch = cont and remote == "present"
         if path in listed:
             if listed[path] != ref:
                 on = (listed[path] or "a detached HEAD").removeprefix("refs/heads/")
@@ -841,12 +860,20 @@ def cmd_worktree(ctx, base, cont=False):
                             f"branch {branch} is checked out in {other}", "")
             exists = run(["git", "show-ref", "--verify", "--quiet", ref], repo)[0] == 0
             path.parent.mkdir(parents=True, exist_ok=True)
-            origin_exists = run(["git", "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}"], repo)[0] == 0
-            cmd = start_point(path, branch, base, exists, origin_exists)
+            if cont and not explicit and not exists and not origin_branch:
+                base = ensure_feature_branch(ctx, "WORKTREE", base)
+            # only a continue starts from origin/<branch>: a first creation never takes an unrelated branch of that name
+            cmd = start_point(path, branch, base, exists, origin_branch)
             code, _, err = run(cmd, repo)
             if code:
                 blocked(ctx, "WORKTREE", "git worktree add failed", "git worktree add failed", err)
             created = True
+            if cont and exists and origin_branch:  # a local branch that was left behind
+                try:
+                    sync_worktree(ctx, path, branch, origin_ref)
+                except SystemExit:
+                    run(["git", "worktree", "remove", str(path)], repo)
+                    raise
     if created:
         generate_worktree(ctx, ws_dir, path)
     set_state(ctx, f"worktree={path}")
