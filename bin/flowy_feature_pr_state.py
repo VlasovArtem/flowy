@@ -28,3 +28,11 @@ def needs_run(state: dict) -> bool:
         nid = f"feature-pr-merged-{state['pr']}"
         return not any(n.get("id") == nid for n in state.get("needs") or [] if isinstance(n, dict))
     return False
+
+
+def signature(state: dict) -> str:
+    """A stable string of the task state that decides a feature-pr request (not pr/pr_issues/needs: the helper writes those)."""
+    import json
+    tasks = state.get("tasks") or {}
+    rows = [[str(n), t.get("stage"), t.get("issue")] for n, t in sorted(tasks.items(), key=lambda kv: str(kv[0]))]
+    return json.dumps([state.get("issue"), state.get("stage"), rows])

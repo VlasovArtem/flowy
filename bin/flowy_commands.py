@@ -217,6 +217,8 @@ class Context:
         self.build = build or (lambda fdir, n, action, flow: build_launch(fdir, n, action, flow, log=self.log))
         self.now = now or now_iso
         self._log = log
+        self.pr_signature = None
+        self.pr_pending = None
 
     def log(self, text):
         line = f"{self.now()} flowy-coordinator: {flowy_events.one_line(text)}"
@@ -608,14 +610,34 @@ def in_flight(ctx, name):
     return count(name) if callable(count) else 0
 
 
-def feature_pr_command(cmd, ctx, state):
-    if in_flight(ctx, "feature-pr"):  # one at a time; a later sync or restart asks again
-        ctx.log(f"feature-pr {cmd.get('id')}: a previous helper still runs, skipped")
-        return
+def start_feature_pr(ctx, signature, label):
+    ctx.pr_signature = signature
     try:
         start_helper(ctx, ctx.fdir / "feature-pr.log", "feature-pr", str(ctx.fdir))
     except OSError as exc:
-        ctx.log(f"feature-pr {cmd.get('id')}: cannot start the helper: {exc}")
+        ctx.log(f"feature-pr {label}: cannot start the helper: {exc}")
+
+
+def feature_pr_command(cmd, ctx, state):
+    import flowy_feature_pr_state
+    sig = flowy_feature_pr_state.signature(state)
+    if in_flight(ctx, "feature-pr"):  # one at a time; a changed task state runs one more helper after it
+        if sig != ctx.pr_signature:
+            ctx.pr_pending = sig  # a duplicate never cancels a request that is already owed
+        return
+    ctx.pr_pending = None
+    start_feature_pr(ctx, sig, cmd.get("id"))
+
+
+def start_pending_feature_pr(ctx, state=None):
+    """Start the feature-pr request that waited for the running helper; the signature is the state at launch."""
+    if ctx.pr_pending is None or in_flight(ctx, "feature-pr"):
+        return
+    sig, ctx.pr_pending = ctx.pr_pending, None
+    if state is not None:
+        import flowy_feature_pr_state
+        sig = flowy_feature_pr_state.signature(state)
+    start_feature_pr(ctx, sig, "pending")
 
 
 def cleanup(cmd, ctx, state):

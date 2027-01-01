@@ -660,6 +660,60 @@ MERGED = {"state": "MERGED", "mergedAt": "2026-12-27T13:00:00Z", "headRefOid": "
           "statusCheckRollup": []}
 
 
+class FeatureWorld(World):
+    """A world that tracks feature-pr helpers: one counts as in flight until `delay` reaps have passed. The first
+    `phantom` questions about feature-pr helpers are answered "running" although none is (it exits meanwhile)."""
+
+    def __init__(self, fdir, delay=2, phantom=0, silent=()):
+        super().__init__(fdir, silent)
+        self.delay, self.phantom, self.helpers, self.feature_prs = delay, phantom, [], 0
+
+    def start(self, argv, cwd=None, log=None):
+        if flowy_commands.helper_of(argv) != "feature-pr":
+            return super().start(argv, cwd, log)
+        self.started.append([str(a) for a in argv])
+        self.feature_prs += 1
+        self.helpers.append([self.delay])
+
+    def in_flight(self, name=None):
+        if self.phantom and name in (None, "feature-pr"):
+            self.phantom -= 1
+            return 1
+        return len(self.helpers)
+
+    def reap(self):
+        for helper in list(self.helpers):
+            helper[0] -= 1
+            if helper[0] <= 0:
+                self.helpers.remove(helper)
+
+
+class FeaturePrLoopTest(LoopCase):
+    def test_a_helper_that_exits_during_the_exit_check_still_gets_the_pending_start(self):
+        rig = self.rig()
+        rig.world = FeatureWorld(rig.fdir, phantom=1)
+        loop = rig.loop()
+        loop.ctx.pr_pending = "sig"
+        loop.work()
+        self.assertEqual(rig.world.feature_prs, 1)
+        self.assertIsNone(loop.ctx.pr_pending)
+
+    def test_a_restart_with_a_sync_input_starts_one_feature_pr_helper(self):
+        rig = self.rig()
+        state = feature({1: {"stage": "merged", "attempt": 1, "issue": 11, "pr": 101},
+                         2: {"stage": "in-progress", "attempt": 1, "issue": 12}},
+                        branch="feature/f", github_repo="o/r", pr=100, issue=10)
+        state["coordinator"]["config"] = dict(SMALL)
+        state["engine"] = "coordinator"
+        flowy_store.save(rig.fdir, state)
+        rig.world = FeatureWorld(rig.fdir, delay=3, silent=("x",))
+        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-sync", "type": "state-change", "feature": "f",
+                                               "ts": "2026-12-27T14:00:00", "data": {"op": "sync"}})
+        rig.loop().run()
+        self.assertEqual(rig.world.feature_prs, 1)
+        self.assertEqual([l for l in rig.lines if "previous helper" in l], [])
+
+
 class LoopPollTest(LoopCase):
     def rig(self):
         rig = Rig(self.tmp, "poll")
