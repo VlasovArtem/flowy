@@ -900,7 +900,7 @@ def _schedule(run):
 
 def _approval_refusal(state):
     """Why a new feature may not start work yet, or None (as `approval_refusal` of flowy-state)."""
-    if state.get("origin") == "automation" or not state.get("approval_required") or state.get("plan_approval"):
+    if not state.get("approval_required") or state.get("plan_approval"):
         return None
     return "plan approval not recorded: answer the approve-plan need first"
 

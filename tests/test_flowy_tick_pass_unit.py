@@ -384,13 +384,15 @@ class RequestTest(PassCase):
         self.assertTrue(self.w.untouched(3), self.w.task_state(3))
         self.assertEqual(self.status(rid), "open")
         with self.subTest("--wait still runs"):
-            r = self.w.call("--wait")
+            with mock.patch.dict(self.w.env, {"FLOWY_WAIT": "0"}), mock.patch("time.sleep"):
+                r = self.w.call("--wait")
             self.assertNotIn(line, r.stderr)
 
     def test_adopted_todo_task_starts(self):
         self.foreign_world()
-        flowy_statefile.adopt(self.w.feature)
-        self.assertFalse(flowy_statefile.is_foreign(self.w.feature))
+        with mock.patch.dict(os.environ, {"HOME": str(self.w.t)}):
+            flowy_statefile.adopt(self.w.feature)
+            self.assertFalse(flowy_statefile.is_foreign(self.w.feature))
         self.w.behave(branch=["wait"])
         self.w.tick()
         task = self.w.task_state(3)
@@ -485,7 +487,7 @@ class RequestTest(PassCase):
         (action,) = state["tasks"]["3"]["flow"]["open"]
         state["tasks"]["3"]["flow"]["retries"] = {action["kind"]: 1}  # the one relaunch of the step is used
         state["tasks"]["3"]["runner"] = "tick"  # flow-start records no runner; a tick task has one
-        write_state(self.w.feature, state)
+        write_state(self.w.feature, state, home=self.w.t)
         folder = self.w.feature / "tasks" / "3" / ".run" / "actions" / action["id"]
         folder.mkdir(parents=True)
         (folder / "claim.json").write_text(json.dumps({"task": "3", "attempt": 1, "action": action["id"]}))
@@ -554,7 +556,7 @@ class RequestTest(PassCase):
         path = self.w.feature / "state.json"
         data = read_state(self.w.feature)
         data["tasks"]["8"]["run"] = {"attempt": 1, "request": None}  # a claim that survived a crashed tick
-        write_state(self.w.feature, data)
+        write_state(self.w.feature, data, home=self.w.t)
         rid = self.request("start-task", task=8, text=TEXT)
         r = self.w.refused("--task", "8")
         self.assertIn(f"task 8: request {rid} was closed: another start of the task is under way", r.stderr)

@@ -482,13 +482,31 @@ def adopt_line(fdir):
 
 
 def adopted(feature_dir):
-    """The `adopted` time of a valid local file, else None (stub: task 5)."""
-    return None
+    """The `adopted` time of a valid local file, else None."""
+    kind, local = _read_local(feature_dir)
+    if kind != "ok":
+        return None
+    value = local.get("adopted")
+    return value if isinstance(value, str) and value else None
 
 
 def adopt(feature_dir):
-    """Take a foreign feature over: write its local file (stub: task 5)."""
-    return None
+    """Take a foreign feature over: write its local file (`dir`, `device`, `adopted`; no machine key). The caller
+    holds the locks and has written state.json already."""
+    import datetime
+    fdir = pathlib.Path(feature_dir)
+    kind, _ = _read_local(fdir)
+    if kind == "corrupt":
+        raise StateFileError(f"{local_path(fdir)} cannot be read: fix or delete it; nothing was written")
+    if kind == "ok" and status(fdir) == "local":
+        raise StateFileError(f"{fdir.name}: already taken over on this device")
+    device = device_id(create=True)
+    if not device:
+        raise StateFileError(f"{_device_path()} has no usable id: delete it; nothing was written")
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    _write(local_path(fdir), _bytes({"dir": os.path.realpath(fdir), "device": device, "adopted": now}, False),
+           False, None)
+    _LOADED.pop(os.path.realpath(fdir), None)
 
 
 def _git(args, cwd):
@@ -548,8 +566,8 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
         # saving it would lose machine values (a stripped dict saved as local, or old keys stripped as foreign)
         _LOADED.pop(key, None)
         raise StateFileError(f"{fdir.name}: the feature changed while it was read; nothing was written, try again")
-    both = new or adopting or s in ("local", "legacy")
-    if not both and data.get("engine") == "coordinator":
+    both = new or s in ("local", "legacy")
+    if not both and not adopting and data.get("engine") == "coordinator":
         raise StateFileError(adopt_line(fdir))
     if both:
         adopted = local.get("adopted") if (kind == "ok" and s == "local") else None

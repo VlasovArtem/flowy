@@ -52,7 +52,7 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         return r.stdout.strip() or None
 
     def feature_state(self):
-        return read_state(self.feature)
+        return read_state(self.feature, home=self.root)
 
     def feature_cmd(self, *args):
         r = subprocess.run([str(BIN / "flowy-state"), str(self.feature), "feature", *args], cwd=self.repo,
@@ -130,9 +130,9 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
                 self.register("3", *others)
                 if started:
                     path = self.feature / "state.json"
-                    st = read_state(self.feature)
+                    st = read_state(self.feature, home=self.root)
                     st["tasks"][started]["stage"] = "implementation"
-                    write_state(self.feature, st)
+                    write_state(self.feature, st, home=self.root)
                 self.assert_branch_ok(self.run_branch(), EPIC)
                 self.assertIsNotNone(self.origin_ref(EPIC))
                 self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
@@ -162,10 +162,10 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
                 self.register("3", *tasks)
                 if closed:  # `task` refuses stage=closed, only `close` sets it
                     path = self.feature / "state.json"
-                    st = read_state(self.feature)
+                    st = read_state(self.feature, home=self.root)
                     for n in closed:
                         st["tasks"][n]["stage"] = "closed"
-                    write_state(self.feature, st)
+                    write_state(self.feature, st, home=self.root)
                 self.assert_branch_ok(self.run_branch(), "main")
                 self.assertEqual(self.task_state()["base"], "main")
                 self.assertIsNone(self.origin_ref(EPIC))

@@ -51,9 +51,9 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
         self.git("switch", "-q", "-c", ts.BRANCH, "--track", "origin/main")
         self.git("remote", "set-head", "origin", "main")
         path = self.feature / "state.json"
-        state = read_state(self.feature)
+        state = read_state(self.feature, home=self.root)
         state["tasks"]["3"].update(stage="implementation", branch=ts.BRANCH, base="main", note="")
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.root)
 
     def run_commit(self, repo=None):
         return self.step("commit", "--task-dir", str(self.task), "--repo", str(repo or self.repo), *ARGS)

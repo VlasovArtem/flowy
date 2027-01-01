@@ -48,6 +48,7 @@ import flowy_inbox  # noqa: E402
 import flowy_step  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import flowy_store  # noqa: E402
+import flowy_statefile  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
 POINTS = ("stepped", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
@@ -127,6 +128,9 @@ class Loop:
 
     # -- the loop
     def run(self):
+        if flowy_statefile.is_foreign(self.fdir):
+            print(f"flowy-coordinator: {flowy_statefile.adopt_line(self.fdir)}", file=sys.stderr)
+            return 1
         if not self.lock():
             return 0  # another coordinator runs this feature
         try:

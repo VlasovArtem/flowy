@@ -1609,6 +1609,12 @@ def main():
     if not a.task_dir:
         die("--task-dir (or FLOWY_TASK_DIR) is required")
     ctx = resolve_context(a.task_dir, a.feature_dir, getattr(a, "repo", None))
+    if a.cmd in ("start-gate", "branch", "worktree", "commit", "ship") and flowy_statefile.is_foreign(ctx["feature_dir"]):
+        line = flowy_statefile.adopt_line(ctx["feature_dir"])
+        if a.cmd == "start-gate":
+            print(f"START-GATE-REFUSED {line}")
+        print(line, file=sys.stderr)
+        sys.exit(1)
     if a.cmd == "state":
         cmd_state(ctx, a.stage, " ".join(a.note))
     elif a.cmd == "report":

@@ -885,7 +885,7 @@ def check_start(fdir, n, inputs):
         for need in current.get("needs", []):
             if need["id"] in ("approve-plan", "plan-ok"):
                 raise TickError(f"the plan waits for approval ({need['id']})")
-        if (current.get("origin") != "automation" and current.get("approval_required")
+        if (current.get("approval_required")
                 and not current.get("plan_approval")):
             raise TickError("plan approval not recorded: answer the approve-plan need first")
         msg = flowy_approval.away_refusal(fdir, current)
@@ -1373,6 +1373,12 @@ def main(argv):
         return 2
     try:
         fdir = find_feature(argv[0])
+        foreign = argv[1:2] != ["--wait"] and (fdir / "state.json").exists() and flowy_statefile.is_foreign(fdir)
+        if foreign and len(argv) == 1:
+            print(f"flowy-tick: {flowy_statefile.adopt_line(fdir)}", file=sys.stderr)
+            return 0
+        if foreign:
+            raise TickError(flowy_statefile.adopt_line(fdir))
         if pr_round:
             return start_round(fdir, *pr_round)
         if len(argv) == 2:

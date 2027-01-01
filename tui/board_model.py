@@ -135,6 +135,7 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
             if POLLED_ID_RE.fullmatch(str(need.get("id"))):  # polled however it was raised (AC-7)
                 need.update(reply="board", poll=True)
         st["_dir"] = d
+        st["_foreign"] = bool(sj.exists() and flowy_statefile.is_foreign(d))
         ws = d.parent.parent
         if ws not in names:
             try:
@@ -162,6 +163,11 @@ def open_needs(st: dict) -> list[dict]:
     """The feature's needs, without those of closed tasks (the board hides them)."""
     tasks = st.get("tasks") or {}
     return [n for n in st.get("needs") or [] if (tasks.get(str(n.get("task"))) or {}).get("stage") != "closed"]
+
+
+def foreign_label(st: dict) -> str:
+    """"not taken over" for a feature committed on another device, else "" (flowy-state <F> adopt takes it over)."""
+    return "not taken over" if st.get("_foreign") else ""
 
 
 def feature_group(st: dict) -> str:

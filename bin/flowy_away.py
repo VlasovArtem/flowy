@@ -445,6 +445,16 @@ def operator_refusal():
     return None
 
 
+def operator_refusal():
+    """Why this process is not the developer at a terminal (no terminal, or inside an agent session), else None."""
+    if not sys.stdin.isatty():
+        return "needs the developer at a terminal (stdin is not one)"
+    for var in sorted(os.environ):
+        if var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "FLOWY_TASK_DIR") or var.startswith("CODEX_"):
+            return f"refused inside an agent session ({var} is set)"
+    return None
+
+
 def cmd_on(a):
     delta = _duration(a.duration)
     if delta is None:
@@ -455,11 +465,9 @@ def cmd_on(a):
     scopes = [s for s, on in (("approve-plans", a.approve_plans), ("merge", a.merge)) if on]
     if not scopes:
         return _err("name at least one scope: --approve-plans or --merge")
-    if not sys.stdin.isatty():
-        return _err("needs the developer at a terminal (stdin is not one)")
-    for var in sorted(os.environ):
-        if var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "FLOWY_TASK_DIR") or var.startswith("CODEX_"):
-            return _err(f"refused inside an agent session ({var} is set)")
+    refusal = operator_refusal()
+    if refusal:
+        return _err(refusal)
     try:
         sweep()
     except Exception as e:

@@ -138,9 +138,9 @@ class GateTest(Fixture, unittest.TestCase):
 
     def test_closed_task_refused_without_state_change(self):
         path = self.feature / "state.json"  # flowy-state only closes through `close`
-        state = read_state(self.feature)
+        state = read_state(self.feature, home=self.t)
         state["tasks"]["3"]["stage"] = "closed"
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.t)
         before = self.task_state()
         r = self.step("start-gate")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
