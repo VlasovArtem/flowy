@@ -60,12 +60,14 @@ def read_task(fdir, n):
 
 
 def claim(fdir, n, action_id, name=None):
-    """Claim an open action. Returns "NOT-OPEN", "ALREADY-CLAIMED" or the claim: a dict with the locked
+    """Claim an open action. Returns "NOT-OPEN", "ALREADY-CLAIMED", the adopt line of a foreign feature or the claim: a dict with the locked
     descriptor `fd` (hold it for the life of the process; it is not inherited), `folder`, `action`, `attempt`
     and `spawn`. The id is compared with the open actions before a path is built from it."""
     if not (fdir / "state.json").is_file():
         raise ActionError(f"no state.json in {fdir}")
     with state_lock(fdir):
+        if flowy_statefile.is_foreign(fdir):  # checked under the lock, before any claim file exists
+            return flowy_statefile.adopt_line(fdir)
         task = read_task(fdir, n)
         if not isinstance(task, dict):
             raise ActionError(f"task {n} is not registered")
