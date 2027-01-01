@@ -10,13 +10,15 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import signal
+import sys
 import subprocess
 import time
 import unittest
 
 from tests import tick_case
-from tests.helpers import BIN
+from tests.helpers import BIN, ROOT
 from tests.state_helper import read_state
 
 TEXT = "do X first"
@@ -105,6 +107,54 @@ class RequestTest(tick_case.TickCase):
             self.tick("--task", "4")
             self.assertEqual(self.request_status(rid), "done")
             self.assertEqual(self.tstate(4).get("attempt"), 1, self.tstate(4))
+
+    # --- the committed files
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                              cwd=cwd, env=self.env, capture_output=True, text=True, check=True)
+
+    def test_no_home_path_in_shared_files_after_run(self):
+        self.git(self.ws_dir, "init", "-q")
+        shutil.copy2(ROOT / "examples" / "workspace.gitignore", self.ws_dir / ".gitignore")
+        self.behave(tests=[["blocked", {"text": f"cannot write {self.repo}/a.txt", "cause": "scope"}], None])
+        self.add_task(2)
+        self.request("start-task", task=2)
+        self.tick()
+        self.until(lambda: self.step(2) == "blocked", "task 2 to block")
+        self.request("retry", task=2)
+        self.tick()
+        self.ended(2)
+        self.assertIn("ship", self.agents(2))
+        self.git(self.ws_dir, "add", "-A")
+        self.git(self.ws_dir, "commit", "-q", "-m", "run")
+        files = self.git(self.ws_dir, "ls-files", "-z").stdout.split("\0")
+        files = [f for f in files if f]
+        mine = [f for f in files if f.startswith("features/demo/")]
+        self.assertTrue(mine, files)
+        found = []
+        for f in mine:
+            data = (self.ws_dir / f).read_bytes()
+            self.assertNotIn(str(self.t).encode(), data, f)
+            if b"$REPO/a.txt" in data:
+                found.append(f)
+        self.assertTrue(found, "the blocked text was not stored with $REPO")
+        for f in files:
+            parts = f.split("/")
+            self.assertFalse(parts[-1] == "state.local.json" or ".run" in parts or "inbox" in parts
+                             or "outcome" in parts or f.endswith((".lock", ".tmp"))
+                             or ("cost" in parts and f.endswith(".json")), f)
+        check = subprocess.run([sys.executable, str(self.fh / "bin" / "flowy-portable"), "check", str(self.feature)],
+                               cwd=self.ws_dir, env=self.env, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        clone = self.t / "device-b" / "ws"
+        subprocess.run(["git", "clone", "-q", str(self.ws_dir), str(clone)], check=True, capture_output=True)
+        env_b = dict(self.env, HOME=str(self.t / "device-b"))
+        show = subprocess.run([sys.executable, str(self.fh / "bin" / "flowy-state"), str(clone / "features" / "demo"),
+                               "show"], cwd=clone, env=env_b, capture_output=True, text=True)
+        self.assertEqual(show.returncode, 0, show.stdout + show.stderr)
+        self.assertNotIn("Traceback", show.stderr)
+        self.assertFalse((clone / "features" / "demo" / "state.local.json").exists())
 
     # --- a tick that dies
 

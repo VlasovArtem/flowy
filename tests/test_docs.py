@@ -515,6 +515,33 @@ class DocsTest(unittest.TestCase):
                 self.assertEqual(len(lines), 1, lines)
                 self.assertIn('"path"', lines[0])
 
+    def test_docs_list_shared_and_local_files(self):
+        import re
+        from tests.test_flowy_setup import FlowySetupTest
+        text = CONFIG_DOC.read_text()
+        self.assertIn("## Shared and local files", text)
+        section = text.split("## Shared and local files", 1)[1].split("\n## ", 1)[0]
+        rows = [l for l in section.splitlines() if l.startswith("|")]
+        self.assertTrue(rows and re.sub(r"\s+", " ", rows[0]).strip() == "| Shared | Local (ignored) |", rows[:1])
+        local = set()
+        for row in rows[2:]:
+            cells = row.strip().strip("|").split("|")
+            self.assertEqual(len(cells), 2, row)
+            local.update(re.findall(r"`([^`]+)`", cells[1]))
+        setup = FlowySetupTest()._load()
+        expected = {p.removeprefix("**/") for p in setup.LOCAL_IGNORES}
+        self.assertEqual(local, expected)
+        block = section.split("```", 2)
+        self.assertGreaterEqual(len(block), 3, "no fenced block")
+        sample = set(block[1].splitlines())
+        shipped = set((ROOT / "examples" / "workspace.gitignore").read_text().splitlines())
+        for entry in setup.LOCAL_IGNORES:
+            self.assertIn(entry, sample)
+            self.assertIn(entry, shipped)
+        for word in ("$WORKTREE", "$REPO", "$FEATURES", "$FLOWY", "git rm --cached", "flowy workspace update",
+                     "flowy-portable fix", "flowy-state <feature> adopt"):
+            self.assertIn(word, section)
+
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
 
