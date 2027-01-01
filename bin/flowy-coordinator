@@ -106,8 +106,9 @@ class Loop:
     def spawn(self, n, action):
         """The `spawn` of the claim of an action, or None (an answer's action is a need id and has no claim)."""
         try:
-            value = json.loads((flowy_actions.action_dir(self.fdir, n, action) / "claim.json").read_text())["spawn"]
-        except (OSError, ValueError, KeyError, TypeError):
+            raw = flowy_actions.read_small(flowy_actions.action_dir(self.fdir, n, action) / "claim.json")
+            value = json.loads(raw.decode())["spawn"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return None
         return value if isinstance(value, str) and value else None
 
@@ -118,16 +119,17 @@ class Loop:
         if not events:
             return False
         try:
-            known = {e.get("id") for e in flowy_events.read_events(self.fdir)}
-            for event in events:
-                if event["id"] in known:
-                    continue
-                spawn = self.spawn(event["task"], event.get("action"))
-                if spawn:
-                    event = dict(event, producer={"role": "coordinator", "session": spawn})
-                flowy_events.append(self.fdir, event)
-                known.add(event["id"])
-        except (OSError, flowy_events.EventError, ValueError) as exc:
+            with flowy_actions.state_lock(self.fdir):  # the read, the duplicate check and the append are one step
+                known = {e["id"] for e in flowy_events.read_events(self.fdir) if isinstance(e.get("id"), str)}
+                for event in events:
+                    if event["id"] in known:
+                        continue
+                    spawn = self.spawn(event["task"], event.get("action"))
+                    if spawn:
+                        event = dict(event, producer={"role": "coordinator", "session": spawn})
+                    flowy_events.append(self.fdir, event)
+                    known.add(event["id"])
+        except (OSError, flowy_events.EventError, flowy_actions.ActionError, ValueError) as exc:
             self.ctx.log(f"events.jsonl not written: {exc}")
         return True
 
@@ -314,6 +316,14 @@ class Loop:
             path = folder / "result.json"
             if os.path.lexists(path):
                 value, problem = flowy_actions.parse_result(flowy_actions.read_small(path))
+                if value is not None:
+                    try:  # the same content checks as `flowy-exec` (the reason never repeats the value)
+                        flowy_events.check_strings(value)
+                        flowy_events.check_depth(value, "result")
+                    except flowy_events.EventError as exc:
+                        value, problem = None, f"{exc.field}: {exc.problem}"
+                    except RecursionError:
+                        value, problem = None, "too deeply nested"
                 if value is not None and value["type"] in flowy_flow.RESULTS.get(action.get("kind"), ()):
                     fact["result"] = {"type": value["type"], "data": value["data"]}
                 else:

@@ -209,6 +209,7 @@ def _decide(run, n, task, event):
     """Apply one flow event to the stored flow of the task, as `flowy-state decide` does."""
     stored = task["flow"]
     flow, config = _flow_of(stored), stored.get("config")
+    valid = True  # False: the event data was invalid, so the event is not a normal flow event and is not logged
     try:
         flowy_flow.check(flow, config)
     except ValueError as exc:
@@ -217,11 +218,13 @@ def _decide(run, n, task, event):
         new, actions = flowy_flow.decide(flow, event, config)
     except (ValueError, RecursionError):
         new, actions = dict(flow, step="blocked", reason="invalid event data", open=[]), []
+        valid = False
     new["config"] = config
     if new["step"] in ("blocked", "failed"):
         new["before"] = flow
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     run.commit(n, task, stored, new, actions, skip=event["action"])
+    return valid
 
 
 def _flow_event(run, n, typ, action, data):
@@ -250,8 +253,8 @@ def _on_result(run):
     if not any(a.get("id") == data["action"] for a in task["flow"].get("open", [])):
         return _ignore(run, n, task, "the action is not open")
     event = _flow_event(run, n, data["type"], data["action"], data.get("data", {}))
-    _decide(run, n, task, event)
-    run.events.append(event)
+    if _decide(run, n, task, event):
+        run.events.append(event)
 
 
 def _on_answer(run):
@@ -265,8 +268,8 @@ def _on_answer(run):
     if _waiting(task["flow"]) != data["action"]:
         return _ignore(run, n, task, "no answer is expected", reply=True)
     event = _flow_event(run, n, "answered", data["action"], {"answer": data["text"]})
-    _decide(run, n, task, event)
-    run.events.append(event)
+    if _decide(run, n, task, event):
+        run.events.append(event)
     run.outcome(True)
 
 
