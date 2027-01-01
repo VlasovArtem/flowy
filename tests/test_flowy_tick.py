@@ -407,6 +407,7 @@ class TickTest(Fixture, unittest.TestCase):
         self.until(lambda: self.agents() == ["branch"], "the relaunched agent")
 
     def test_runner_that_fails_before_claim_is_relaunched(self):
+        self.behave(tests=[["blocked", {"text": "stop here", "cause": "scope"}]])  # a short flow
         self.env["FLOWY_STATE_LOCK_TIMEOUT"] = "0.2"
         self.hold("run")
         self.tick(process=True)
@@ -416,7 +417,7 @@ class TickTest(Fixture, unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX)
             (self.hook / "run.go").write_text("")
             self.until(lambda: "flowy-action: lock busy" in log.read_text(), "the launcher to give up")
-        self.ended("done")
+        self.ended("blocked")
         self.assertEqual(self.agents().count("branch"), 1)
 
     def test_again_interleaving(self):
@@ -505,6 +506,7 @@ class TickTest(Fixture, unittest.TestCase):
         self.assertEqual(seen, {"b"})
 
     def test_runner_killed_before_claim(self):
+        self.behave(tests=[["blocked", {"text": "stop here", "cause": "scope"}]])  # a short flow
         self.hold("run")
         self.tick(process=True)
         pid = self.reached("run")
@@ -512,7 +514,7 @@ class TickTest(Fixture, unittest.TestCase):
         self.until(lambda: pid not in self.running(), "the runner to die")
         self.assertEqual(self.claims(), [])
         self.tick()
-        self.ended("done")
+        self.ended("blocked")
         self.assertEqual(self.agents().count("branch"), 1)
 
 if __name__ == "__main__":

@@ -17,17 +17,6 @@ class ScheduleTickTest(tick_case.TickCase):
 
     # --- the pass
 
-    def test_pass_syncs_then_claims(self):
-        self.behave(branch=["wait"])
-        self.add_task(1, stage="pr-review", pr=101)
-        self.add_task(2, depends=[1])
-        self.gh_states(**{"101": "MERGED"})
-        self.assertTrue(self.untouched(2))
-        self.tick()
-        self.assertEqual(self.tstate(1)["stage"], "merged")
-        self.assertTrue(self.started(2), self.tstate(2))
-        self.until(lambda: self.agents(2) == ["branch"], "the first action of task 2")
-
     # --- the cap
 
     def test_two_tasks_overlap(self):

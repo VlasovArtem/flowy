@@ -1,6 +1,6 @@
 """The briefs and specs of bin/flowy_tick_spec.py, with `flowy ws`, yq and Git scripted.
 
-The workspace flowy.yaml is written as JSON (which is YAML). The real processes stay in test_flowy_tick_spec."""
+The workspace flowy.yaml is written as JSON (which is YAML). The boundary cases with the real processes stay in test_flowy_tick_spec."""
 import io
 import json
 import os
@@ -65,6 +65,13 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
             "permissions": {"implementer": ["Bash(make implement-tool*)"], "fixer": ["Bash(make fix-tool*)"],
                             "reviewer": ["Bash(make review-tool*)"]}}))
 
+    def commands(self, **entries):
+        """Set entries of the workspace's `commands`, on top of what `roles` wrote."""
+        path = self.ws / "flowy.yaml"
+        config = json.loads(path.read_text())
+        config["commands"].update(entries)
+        path.write_text(json.dumps(config))
+
     def fake_run(self, argv, *args, **kwargs):
         def done(code, out="", err=""):
             return subprocess.CompletedProcess(argv, code, out, err)
@@ -87,6 +94,69 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
                 return done(0, json.dumps(cfg["agents"][role]))
             return done(1, "", f"flowy: {key} not set")
         raise AssertionError(f"unexpected subprocess call: {argv}")
+
+    def test_every_agent_kind_has_a_brief(self):
+        for kind in AGENT_KINDS:
+            with self.subTest(kind):
+                spec, loaded = self.build(self.agent_action(kind))
+                self.assertTrue(loaded["brief_text"].strip())
+                self.assertNotIn("argv", spec)
+                self.assertEqual(spec["cwd"], str(self.worktree))
+                self.assertTrue(spec["name"])
+        for kind in SCRIPT_KINDS:
+            with self.subTest(kind):
+                if kind == "branch":
+                    self.state({})  # no worktree yet
+                else:
+                    self.state({"worktree": str(self.worktree)})
+                params = {"name": "unit"} if kind == "check" else {}
+                spec, _ = self.build(self.action(kind, **params))
+                self.assertEqual(set(spec) - {"name", "role", "grace"}, {"argv", "cwd", "kind", "attempt"})
+                self.assertEqual(spec["argv"][:4], [str(self.fh / "bin" / "flowy-tick-step"), kind,
+                                                    "--task-dir", str(self.task)])
+                self.assertEqual(spec["argv"][4:], ["--name", "unit"] if kind == "check" else [])
+                if kind == "check":
+                    spec, _ = self.build(self.action(kind, name="unit", targeted=True))
+                    self.assertEqual(spec["argv"][4:], ["--name", "unit", "--targeted"])
+                self.assertEqual(spec["cwd"], str(self.repo if kind == "branch" else self.worktree))
+        unknown = self.action("nonsense")
+        with self.assertRaises(ValueError):
+            self.spec_module.build_spec(self.fdir, "1", unknown, {"step": "nonsense"})
+        self.assertFalse((self.task / ".run" / "specs" / f"{unknown['id']}.json").exists())
+        self.assertFalse((self.task / ".run" / "actions").exists())
+
+    def test_map_commands_and_build(self):
+        self.commands(test_one={"pkgs": "mytest-runner {pkgs}.{name}"}, build={"run": "mybuild-all"})
+        spec, loaded = self.build(self.agent_action("implement"))
+        self.assertIn("Run one test with: `mytest-runner {pkgs}.{name}`", loaded["brief_text"])
+        self.assertIn("Build with: `mybuild-all`", loaded["brief_text"])
+        self.assertIn("Bash(mytest-runner *)", spec["allow"])
+        self.assertIn("Bash(mybuild-all)", spec["allow"])
+        for kind in ("fix", "review"):
+            spec, loaded = self.build(self.agent_action(kind))
+            self.assertNotIn("Bash(mybuild-all)", spec["allow"])
+            self.assertNotIn("Build with", loaded["brief_text"])
+
+    def test_quoted_build_grant(self):
+        self.commands(test_one={"pkgs": "mytest-runner {pkgs}.{name}"},
+                      build={"run": 'python3 -c "print(1)" && echo $(ls)'})
+        spec, _ = self.build(self.agent_action("implement"))
+        self.assertIn("Bash(python3 *)", spec["allow"])
+        for entry in spec["allow"]:
+            self.assertNotIn('"', entry)
+            self.assertNotIn("$(", entry)
+
+    def test_tick_briefs_name_test_commands(self):
+        self.commands(unit={"run": "mytest-all", "pkgs": "mytest-runner {pkgs}"}, integration="mytest-int")
+        for kind in ("tests", "implement", "fix", "pr-fix"):
+            with self.subTest(kind):
+                text = self.brief(self.agent_action(kind))
+                for command in ("mytest-runner {pkgs}.{name}", "mytest-all", "mytest-int"):
+                    self.assertIn(f"`{command}`", text)
+                self.assertIn("unittest discover", text)
+        text = self.brief(self.agent_action("review"))
+        for command in ("mytest-all", "mytest-int", "unittest discover"):
+            self.assertNotIn(command, text)
 
     def test_fix_spec_has_source(self):
         cases = {

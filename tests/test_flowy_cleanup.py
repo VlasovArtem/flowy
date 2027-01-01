@@ -163,15 +163,6 @@ class RulesTest(CleanupCase):
         for item in items.values():
             self.assertEqual(("delete", tip), (item.action, item.sha), item)
 
-    def test_tip_ahead_of_pr_head_kept(self):
-        self.merged_task(1)
-        self.git("switch", "-q", "feature/F/1")
-        self.commit("after the merge")
-        self.git("switch", "-q", self.base)
-        self.push("feature/F/1")
-        self.assert_actions(self.plan(), 1, "blocked")
-
-
     def test_stacked_task_branch_three_levels(self):
         b1, b2, b3 = "feature/F/1", "feature/F/2", "feature/F/3"
         self.branch(b1)

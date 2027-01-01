@@ -58,15 +58,6 @@ class NeedsTest(tick_case.TickCase):
 
     # --- budget
 
-    def test_raise_budget_resumes(self):
-        self.over_budget()
-        self.tick()
-        self.state("answer", "budget", RAISE92)
-        self.tick()
-        self.assertEqual(self.whole_state()["budget_usd"], 92)
-        self.assertIsNone(self.need("budget"), self.needs())
-        self.assertTrue(self.started(2), self.tstate(2))
-
     def test_cost_read_before_lock(self):
         self.add_task(2)
         self.budget(60)

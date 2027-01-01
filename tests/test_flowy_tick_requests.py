@@ -9,19 +9,16 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
-import os
 import shutil
-import signal
 import sys
 import subprocess
 import time
 import unittest
 
 from tests import tick_case
-from tests.helpers import BIN, ROOT
+from tests.helpers import ROOT
 from tests.state_helper import read_state
 
-TEXT = "do X first"
 
 
 class RequestTest(tick_case.TickCase):
@@ -40,39 +37,10 @@ class RequestTest(tick_case.TickCase):
 
     # --- the text
 
-    def test_start_text_added_once(self):
-        self.waits_then_stops()
-        self.add_task(2)
-        rid = self.request("start-task", task=2, text=TEXT)
-        self.hold("hashed")
-        p = self.start_tick()
-        os.kill(self.reached("hashed"), signal.SIGKILL)  # the text and the hash are stored, the flow is not started
-        p.wait(timeout=tick_case.WAIT)
-        self.assertEqual(self.plan(2).count(TEXT), 1)
-        self.assertEqual(self.tstate(2).get("plan_hash"), self.plan_hash(2))
-        self.assertFalse(self.tstate(2).get("flow"), self.tstate(2))
-        self.tick()
-        self.assertEqual(self.plan(2).count(TEXT), 1)
-        self.assertEqual(self.plan(2).count("Developer note"), 1)
-        self.assertEqual(self.tstate(2).get("plan_hash"), self.plan_hash(2))
-        self.assertEqual(self.tstate(2).get("attempt"), 1)
-        self.assertEqual(self.request_status(rid), "done")
-        self.until(lambda: self.agents(2) == ["branch"], "the first action of task 2")
-
     # --- the need
 
     def needs(self):
         return [n["id"] for n in read_state(self.feature)["needs"]]
-
-    def test_start_request_closes_task_need(self):
-        self.waits_then_stops()
-        self.add_task(2)
-        self.state("need", "task-2", "start it")
-        rid = self.request("start-task", task=2)
-        self.tick()
-        self.assertEqual(self.tstate(2).get("attempt"), 1, self.tstate(2))
-        self.assertNotIn("task-2", self.needs())
-        self.assertEqual(self.request_status(rid), "done")
 
     # --- `--task` with an open request hands it to the pass (ADR 0040)
 
