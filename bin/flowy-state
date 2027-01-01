@@ -3042,6 +3042,14 @@ def run_as_input(fdir, cmd, args):
     return send_input(fdir, cmd, event, out, st, args)
 
 
+def _retryable_outcome(outcome_file):
+    """True when the outcome file says the input failed in preparation and may be answered again (`retry: true`)."""
+    try:
+        return json.loads(outcome_file.read_text()).get("retry") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def send_input(fdir, cmd, event, out, st, args):
     """Check what the coordinator would decide for `event`, queue it, wait for its outcome and print `out`."""
     import flowy_inbox, flowy_step
@@ -3056,7 +3064,7 @@ def send_input(fdir, cmd, event, out, st, args):
         sys.exit(1)
     inbox, name = fdir / "inbox", event["id"]
     if event["type"] == "answer":  # the id is fixed by the question: the first answer wins
-        late = (fdir / "outcome" / f"{name}.json").is_file()
+        late = (fdir / "outcome" / f"{name}.json").is_file() and not _retryable_outcome(fdir / "outcome" / f"{name}.json")
         queued = any(flowy_inbox.id_of(p.name) == name for p in flowy_inbox.list_inputs(inbox))
         if late or queued:
             reason = ""
@@ -3069,6 +3077,11 @@ def send_input(fdir, cmd, event, out, st, args):
             print(f"need {args[0]} is already answered" + (f" (the first answer was refused: {reason})" if reason else ""),
                   file=sys.stderr)
             sys.exit(1)
+    if event["type"] == "answer":  # a failed preparation is answered again: drop its outcome so the wait sees the new one
+        try:
+            (fdir / "outcome" / f"{name}.json").unlink()
+        except OSError:
+            pass
     try:
         flowy_inbox.write(inbox, event)
     except flowy_inbox.InboxError as e:

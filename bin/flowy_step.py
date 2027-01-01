@@ -272,11 +272,40 @@ def _on_answer(run):
     event = _flow_event(run, n, "answered", data["action"], {"answer": data["text"]})
     if _decide(run, n, task, event):
         run.events.append(event)
+        fact = _plan_fact(run, n)
+        if fact is not None and fact.get("scope") == data["action"]:
+            _store_hash(task, fact)
     run.outcome(True)
 
 
-def _config_for(run, payload):
-    config = payload.get("config", (run.state.get("coordinator") or {}).get("config"))
+def _plan_fact(run, n):
+    """`coordinator.plans` (task -> `{hash, config}` or `{hash, error}`, optional `scope`) are facts the coordinator
+    reads from each `0_plan.md` before the step; the coordinator never saves them."""
+    fact = ((run.state.get("coordinator") or {}).get("plans") or {}).get(str(n))
+    return fact if isinstance(fact, dict) else None
+
+
+def _plan_config(run, n):
+    """The config of the task's plan, or None when there is no plan fact; an error in the plan rejects."""
+    fact = _plan_fact(run, n)
+    if fact is None:
+        return None
+    if fact.get("error"):
+        _reject(f"task {n}: {fact['error']}")
+    return fact["config"] if isinstance(fact.get("config"), dict) else None
+
+
+def _store_hash(task, fact):
+    if isinstance(fact, dict) and isinstance(fact.get("hash"), str) and fact["hash"]:
+        task["plan_hash"] = fact["hash"]
+
+
+def _config_for(run, payload, n=None):
+    config = payload.get("config")
+    if not isinstance(config, dict) and n is not None:
+        config = _plan_config(run, n)
+    if not isinstance(config, dict):
+        config = payload.get("config", (run.state.get("coordinator") or {}).get("config"))
     if not isinstance(config, dict):
         _reject("no flow config: give payload.config or coordinator.config")
     return config
@@ -303,7 +332,7 @@ def _start(run, n, task, payload):
             _reject(f"task {n} moved on since the round was checked: attempt {stored.get('attempt')}")
         if "pr" in rnd and str(rnd["pr"]) != str(stored["pr"]):
             _reject(f"task {n} has another pull request than the one checked")
-        config = stored.get("config")
+        config = _plan_config(run, n) or stored.get("config")
         extra = {}
         if "ci" in rnd:
             if type(rnd["ci"]) is not bool:
@@ -324,7 +353,7 @@ def _start(run, n, task, payload):
                             {"round": rnd["round"], "only": rnd.get("only", []),
                              "escalate": bool(rnd.get("escalate", False))})
     else:
-        config = _config_for(run, payload)
+        config = _config_for(run, payload, n)
         event = _flow_event(run, n, "claim-next", "claim-next", {})
     event["attempt"] = old + 1
     try:
@@ -335,25 +364,50 @@ def _start(run, n, task, payload):
     new["config"] = config
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     task["attempt"] = old + 1
+    _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, None, new, actions)
     run.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
+
+
+def _reviews_again(new, actions, config, old_config, event_id):
+    """A resumed flow copies its open review actions; with another reviewer list (the plan changed) the review round
+    starts again with the new reviewers, so that no reviewer is skipped before ship. Returns the actions to launch."""
+    reviews = [a for a in new.get("open", []) if a.get("kind") == "review"]
+    if not reviews:
+        return actions
+    names = [*config.get("reviewers", []), *(["design"] if (new.get("visual") or {}).get("screens") else [])]
+    if (old_config or {}).get("reviewers") == config.get("reviewers"):
+        return actions
+    if new.get("continuation"):
+        raise ValueError("the reviewers changed while a review question is open: answer it first")
+    template = {k: v for k, v in reviews[0].items() if k not in ("id", "name", "status")}
+    others = [a for a in new["open"] if a.get("kind") != "review"]
+    opened = [dict(template, name=name, id=f"{event_id}.{i}", status="pending") for i, name in enumerate(names)]
+    for i, a in enumerate(others):
+        opened.append(dict(a, id=f"{event_id}.{len(names) + i}"))
+    new["open"] = opened
+    new["count"] = len(opened)
+    new.pop("findings", None)
+    return [dict(a) for a in opened]
 
 
 def _retry(run, n, task):
     stored = _active(task)
     if stored is None:
         _reject(f"task {n} has no active flow")
-    flow, config = _flow_of(stored), stored.get("config")
+    flow, config = _flow_of(stored), _plan_config(run, n) or stored.get("config")
     attempt = task.get("attempt", 0) + 1
     try:
         flowy_flow.check(flow, config)
         new, actions = flowy_flow.resume(flow, stored.get("before"), attempt, run.eid(n), config)
+        actions = _reviews_again(new, actions, config, stored.get("config"), run.eid(n))
         flowy_flow.check(new, config)
     except ValueError as exc:
         _reject(f"task {n}: {exc}")
     new["config"] = config
     new["last"] = {"event": run.eid(n), "step": new["step"], "actions": [a["id"] for a in actions]}
     task["attempt"] = attempt
+    _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, stored, new, actions)
 
 
@@ -377,7 +431,7 @@ def _check_add_task(run, payload):
 
 def _check_start(run, n, payload):
     """The request is valid now, so that a scheduled start later has no reason to refuse it."""
-    config = _config_for(run, payload)
+    config = _config_for(run, payload, n)
     try:
         flowy_flow.check({"feature": run.state.get("feature"), "task": n, "attempt": 1, "step": "start",
                           "open": [], "count": 0}, config)
@@ -402,6 +456,8 @@ def _on_request(run):
     n = str(payload.get("task"))
     task = run.task(n)
     run.inp["task"] = n
+    if kind == "start-task" and payload.get("worktree") is False:
+        _reject("a coordinator task always uses a worktree")
     if kind == "retry":
         seen = payload.get("seen")
         if isinstance(seen, dict) and seen.get("stopped") is True and not (
