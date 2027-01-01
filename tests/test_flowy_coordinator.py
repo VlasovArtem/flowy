@@ -198,7 +198,7 @@ class DecisionLogTest(LoopCase):
         with mock.patch.object(flowy_wake, "start", side_effect=lambda d: rig.loop().run()) as start:
             r = run_state(rig.fdir, "done", "approve-plan", env={**os.environ, "FLOWY_STATE_WAIT": "0"})
         self.assertEqual(r.returncode, 0, r.stderr)  # the queued input is handled by an in-process turn
-        start.assert_called_once()
+        start.assert_called_once_with(rig.fdir.resolve())
         self.assertFalse((rig.fdir / "coordinator.log").exists())  # no real coordinator was spawned
         self.assertEqual(rig.loop().run(), 0)
         self.assertIn("plan_approval", rig.state())
