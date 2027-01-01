@@ -3,6 +3,7 @@
 **Unreleased**
 
 - `python3 tests/run-parallel --json FILE` writes the result and seconds of every test process as JSON, and `--from-log LOG --json FILE` does the same from a saved CI job log (#926).
+- `python3 bin/flowy-flaky [--since YYYY-MM-DD]` lists CI tests that failed in attempt 1 of a run and passed on a rerun; what it cannot read is printed as `unknown` (#926).
 
 ## 0.19.0 - 2027-01-01
 

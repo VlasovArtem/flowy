@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""flowy-flaky: list CI tests that failed in attempt 1 of a run and passed on a later attempt.
+
+Reads only (GitHub API through flowy_github.run_gh), calls no model. Anything it cannot read is printed as
+`unknown`. Exit: 0 nothing found and all read, 1 flaky tests found, 2 usage error, 3 nothing found but unknown.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import date, timedelta
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import flowy_github  # noqa: E402
+
+ROOT = os.path.dirname(HERE)
+API = "repos/{owner}/{repo}/actions"
+MAX_PAGES = 10
+FAILED_CONCLUSIONS = ("failure", "timed_out", "cancelled")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b")
+TS_RE = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+ID_RE = re.compile(r"^tests\.test_[A-Za-z0-9_]+(\.[A-Za-z0-9_]+){0,2}$")
+RESULT_RE = re.compile(r"^(tests\.\S+?)(?:\[\d+/\d+\])? (OK|FAIL|ERROR|SKIP|TIMEOUT)\b")
+FAILED_LINE_RE = re.compile(r"^failed: (tests\.[^\s\[]+)(?:\[\d+/\d+\])? \((.*?)\)(?: log:.*)?$")
+ID_LINE_RE = re.compile(r"^(?:FAIL|ERROR): \S+ \(([^()]*)\)(?: \(.*\))?$")
+COUNT_RE = re.compile(r"^FAILED \((.*)\)$")
+
+
+class Unknown(Exception):
+    pass
+
+
+def clean(text, limit=200):
+    return CTRL_RE.sub(" ", str(text)).strip()[:limit]
+
+
+def since_arg(s):
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date YYYY-MM-DD: {clean(s, 40)}")
+
+
+def default_gh(args):
+    return flowy_github.run_gh(args, cwd=ROOT, allow_standalone=True, timeout=120)
+
+
+def call_json(gh, args):
+    r = gh(args)
+    if r.returncode != 0:
+        raise Unknown(f"gh exited {r.returncode}: {clean(r.stderr or r.stdout)}")
+    try:
+        return json.loads(r.stdout)
+    except ValueError as e:
+        raise Unknown(f"invalid JSON: {clean(e)}")
+
+
+def list_runs(gh, since):
+    """-> (runs, cut_off)"""
+    runs, total, covered = [], None, set()
+    for page in range(1, MAX_PAGES + 1):
+        data = call_json(gh, ["api", f"{API}/workflows/ci.yml/runs?created=>={since}&page={page}&per_page=100"])
+        got = data.get("workflow_runs")
+        if not isinstance(got, list):
+            raise Unknown("no workflow_runs in reply")
+        total = data.get("total_count", 0)
+        for r in got:
+            if isinstance(r, dict) and r.get("id") is not None:
+                if r["id"] in covered:
+                    continue
+                covered.add(r["id"])
+            else:
+                covered.add(object())
+            runs.append(r)
+        if not got or len(covered) >= total:
+            break
+    return runs, len(covered) < (total or 0)
+
+
+def attempt_jobs(gh, run_id, n):
+    data = call_json(gh, ["api", f"{API}/runs/{run_id}/attempts/{n}/jobs?per_page=100"])
+    jobs = data.get("jobs")
+    if not isinstance(jobs, list):
+        raise Unknown("no jobs in reply")
+    if data.get("total_count", len(jobs)) > len(jobs):
+        raise Unknown("job list cut off")
+    return jobs
+
+
+def fetch_log(gh, job_id):
+    args = ["api", f"{API}/jobs/{job_id}/logs"]
+    r = gh(args + ["--allow-escape-sequences"])
+    if r.returncode != 0 and "unknown flag" in (r.stderr or "").lower():
+        r = gh(args)
+    if r.returncode != 0:
+        raise Unknown(f"log: gh exited {r.returncode}: {clean(r.stderr or r.stdout)}")
+    return [TS_RE.sub("", ANSI_RE.sub("", ln)).rstrip("\r") for ln in (r.stdout or "").split("\n")]
+
+
+def sections(lines, module):
+    """Lines of the log tails of the processes of `module` (from its result line to the next result/summary)."""
+    out, cur = [], None
+    for ln in lines:
+        m = RESULT_RE.match(ln)
+        if m:
+            cur = [] if m.group(1) == module and m.group(2) != "OK" else None
+            if cur is not None:
+                out.append(cur)
+            continue
+        if ln.startswith(("summary:", "##[error]", "::error::", "failed:")):
+            cur = None
+        elif cur is not None:
+            cur.append(ln)
+    return out
+
+
+def analyse(lines):
+    """-> (ids, bad) of one attempt-1 log; raises Unknown when the test run has no summary."""
+    if not any(ln.startswith("##[group]Run ") and "run-parallel" in ln for ln in lines):
+        return [], False
+    last = max((i for i, ln in enumerate(lines) if ln.startswith("summary:")), default=None)
+    if last is None:
+        raise Unknown("test run has no summary line")
+    failed, bad = {}, False
+    for ln in lines[last + 1:]:
+        m = FAILED_LINE_RE.match(ln)
+        if m:
+            mod = m.group(1)
+            if not ID_RE.match(mod):
+                bad = True
+            elif failed.get(mod, "over budget") == "over budget":
+                failed[mod] = m.group(2)
+    ids = []
+    for mod, kind in failed.items():
+        found = []
+        for ln in lines:
+            m = ID_LINE_RE.match(ln)
+            if m and (m.group(1) == mod or m.group(1).startswith(mod + ".")):
+                found.append(m.group(1))
+        valid = [i for i in dict.fromkeys(found) if ID_RE.match(i)]
+        bad = bad or len(valid) != len(set(found))
+        short = False
+        for sec in sections(lines, mod):
+            seen = expected = 0
+            for ln in sec:
+                m = ID_LINE_RE.match(ln)
+                if m and (m.group(1) == mod or m.group(1).startswith(mod + ".")):
+                    seen += 1
+                m = COUNT_RE.match(ln)
+                if m:
+                    expected += sum(int(v) for k, v in re.findall(r"(failures|errors)=(\d+)", m.group(1)))
+            short = short or seen < expected
+        ids += valid
+        if not found and kind == "over budget":
+            ids.append(f"{mod} (over budget)")
+        elif not found or short:
+            ids.append(mod)
+    return ids, bad
+
+
+def main(argv, gh=None):
+    ap = argparse.ArgumentParser(prog="flowy-flaky", description=__doc__.split("\n")[0])
+    ap.add_argument("--since", type=since_arg, default=date.today() - timedelta(days=30),
+                    help="first day of runs to read, YYYY-MM-DD (default: 30 days ago)")
+    a = ap.parse_args(argv)
+    if gh is None:
+        for k in ("GH_REPO", "FLOWY_WS"):
+            os.environ.pop(k, None)
+        gh = default_gh
+    found, unknown = {}, []
+
+    def add_unknown(src, why):
+        line = f"unknown: {src}: {clean(why)}"
+        if line not in unknown:
+            unknown.append(line)
+
+    nruns = 0
+    try:
+        runs, cut = list_runs(gh, a.since)
+        if cut:
+            add_unknown("run list", "cut off")
+    except Exception as e:
+        runs = []
+        add_unknown("run list", e)
+    for run in runs:
+        if not isinstance(run, dict):
+            add_unknown("run list", "malformed run entry")
+            continue
+        nruns += 1
+        link = clean(run.get("html_url") or run.get("id"))
+        try:
+            attempts = int(run.get("run_attempt") or 1)
+            if attempts < 2:
+                continue
+            jobs = {}
+            for n in range(1, attempts + 1):
+                try:
+                    jobs[n] = attempt_jobs(gh, run["id"], n)
+                except Exception as e:
+                    add_unknown(link, f"attempt {n}: {e}")
+            later = {j.get("name") for n in range(2, attempts + 1) for j in jobs.get(n, [])
+                     if isinstance(j, dict) and j.get("conclusion") == "success"}
+            for job in jobs.get(1, []):
+                if not isinstance(job, dict):
+                    continue
+                if job.get("conclusion") not in FAILED_CONCLUSIONS or job.get("name") not in later:
+                    continue
+                try:
+                    ids, bad = analyse(fetch_log(gh, job["id"]))
+                except Exception as e:
+                    add_unknown(link, e)
+                    continue
+                if bad:
+                    add_unknown(link, "id not printable")
+                for i in ids:
+                    if link not in found.setdefault(i, []):
+                        found[i].append(link)
+        except Exception as e:
+            add_unknown(link, e)
+    for i in sorted(found):
+        print(f"{i}  runs={len(found[i])}  {' '.join(found[i])}")
+    for line in unknown:
+        print(line)
+    if not found and not unknown:
+        print(f"ok ({nruns} runs read)")
+    return 1 if found else 3 if unknown else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
