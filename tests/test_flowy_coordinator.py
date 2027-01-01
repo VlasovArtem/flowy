@@ -195,10 +195,11 @@ class DecisionLogTest(LoopCase):
                         "answer": "reviewed r.json", "since": "2026-12-27T14:00:00"}]
         flowy_store.save(rig.fdir, st)
         log = rig.fdir / "answers.jsonl"
-        r = run_state(rig.fdir, "done", "approve-plan", env={**os.environ, "FLOWY_STATE_WAIT": "0"})
-        self.assertEqual(r.returncode, 0, r.stderr)  # flowy-state only queues the event; the coordinator it starts may log the line
-        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-done", "type": "state-change", "feature": "f",
-                                               "ts": "2026-12-27T14:00:00", "data": {"op": "done", "id": "approve-plan"}})
+        with mock.patch.object(flowy_wake, "start", side_effect=lambda d: rig.loop().run()) as start:
+            r = run_state(rig.fdir, "done", "approve-plan", env={**os.environ, "FLOWY_STATE_WAIT": "0"})
+        self.assertEqual(r.returncode, 0, r.stderr)  # the queued input is handled by an in-process turn
+        start.assert_called_once_with(rig.fdir.resolve())
+        self.assertFalse((rig.fdir / "coordinator.log").exists())  # no real coordinator was spawned
         self.assertEqual(rig.loop().run(), 0)
         self.assertIn("plan_approval", rig.state())
         lines = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
