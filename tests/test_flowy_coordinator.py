@@ -447,7 +447,7 @@ class LoopStartTest(LoopCase):
         lines = [e for e in flowy_events.read_events(rig.fdir) if e["id"] == want]
         self.assertEqual([(e["type"], e["task"]) for e in lines], [("agent-exited", "1")])
         self.assertIn("rejected", lines[0]["data"])
-        self.assertNotIn("branch-ready", [e["type"] for e in flowy_events.read_events(rig.fdir)])
+        self.assertNotIn(("branch-ready", want), [(e["type"], e["id"]) for e in flowy_events.read_events(rig.fdir)])
 
     def test_start_recovers_and_launches_nothing_before_the_plan_approval(self):
         rig = self.crashed_after_save()

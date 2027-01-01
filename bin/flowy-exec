@@ -23,7 +23,8 @@ What it does, in order:
   3. It waits for the agent. At the time limit it sends TERM to that group, and KILL after the grace. It signals
      no other group and no single pid.
   4. It reports once: the input of the type `result`, id `flowy_events.action_event_id(task, attempt, action,
-     "result")`. A valid result.json (a type of flowy_flow.RESULTS[kind], inside the input limits) is passed on as
+     "result")`. A valid result.json (a type of flowy_flow.RESULTS[kind], its data keeping the rule of that type in
+     docs/event-1.1.schema.json, inside the input limits) is passed on as
      it is; anything else (missing, invalid, over the limits, a timeout, a stop) is `agent-exited` with `code`
      (-1 and `signal` when a signal ended it), `timeout` and `stopped` when they apply, and `rejected` (a fixed
      reason, never the agent's text) when a file was there but not usable. It never decides what a result means.
@@ -122,6 +123,10 @@ def agent_report(kind, raw, status, ident=None):
         return "agent-exited", dict(exited, rejected=problem)
     if value["type"] not in flowy_flow.RESULTS[kind]:  # an agent cannot report agent-exited either
         return "agent-exited", dict(exited, rejected=f"type: not allowed for {kind}")
+    try:
+        flowy_events.check_data(value["type"], value["data"])
+    except flowy_events.EventError as exc:  # field and problem only: never the value
+        return "agent-exited", dict(exited, rejected=f"{exc.field}: {exc.problem}")
     real = envelope(ident["feature"], ident["task"], ident["attempt"], ident["action"], value["type"],
                     value["data"], ident["now"])
     try:

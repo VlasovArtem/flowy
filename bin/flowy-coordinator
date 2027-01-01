@@ -575,6 +575,11 @@ class Loop:
                     except RecursionError:
                         value, problem = None, "too deeply nested"
                 if value is not None and value["type"] in flowy_flow.RESULTS.get(action.get("kind"), ()):
+                    try:
+                        flowy_events.check_data(value["type"], value["data"])
+                    except flowy_events.EventError as exc:
+                        value, problem = None, f"{exc.field}: {exc.problem}"
+                if value is not None and value["type"] in flowy_flow.RESULTS.get(action.get("kind"), ()):
                     fact["result"] = {"type": value["type"], "data": value["data"]}
                 else:
                     fact["refused"] = problem or f"type: not allowed for {action.get('kind')}"

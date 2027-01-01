@@ -186,14 +186,14 @@ class AgentReportTest(unittest.TestCase):
         self.assertEqual((type_, data), ("agent-exited", {"code": -1, "signal": "SIGSEGV"}))
 
     def test_a_timeout_is_reported_even_with_a_result_file(self):
-        type_, data = X.agent_report("check", result("checks-passed", {}), status(code=-1, sig="SIGTERM", timeout=True))
+        type_, data = X.agent_report("check", result("checks-passed", {"result": "OK"}), status(code=-1, sig="SIGTERM", timeout=True))
         self.assertEqual(type_, "agent-exited")
         self.assertIs(data["timeout"], True)
         self.assertEqual(data["signal"], "SIGTERM")
         self.assertNotIn("stopped", data)
 
     def test_a_stop_is_reported_even_with_a_result_file(self):
-        type_, data = X.agent_report("check", result("checks-passed", {}), status(code=-1, sig="SIGTERM", stopped=True))
+        type_, data = X.agent_report("check", result("checks-passed", {"result": "OK"}), status(code=-1, sig="SIGTERM", stopped=True))
         self.assertEqual(type_, "agent-exited")
         self.assertIs(data["stopped"], True)
         self.assertNotIn("timeout", data)
@@ -327,7 +327,7 @@ class RunTest(ExecCase):
         self.assertEqual(self.inputs(), [])
 
     def test_writing_the_same_input_twice_is_a_no_op(self):
-        event = X.envelope("feat", "1", 1, ACTION, "checks-passed", {}, NOW)
+        event = X.envelope("feat", "1", 1, ACTION, "checks-passed", {"result": "OK"}, NOW)
         first = X.deliver(self.fdir, event)
         second = X.deliver(self.fdir, event)
         self.assertEqual(first, second)
@@ -339,8 +339,8 @@ class RunTest(ExecCase):
         self.assertRegex(self.inputs()[0]["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
     def test_a_rerun_with_another_ts_is_delivered_once(self):
-        first = X.envelope("feat", "1", 1, ACTION, "checks-passed", {}, "2026-12-27T14:00:00Z")
-        again = X.envelope("feat", "1", 1, ACTION, "checks-passed", {}, "2026-12-27T14:00:09Z")
+        first = X.envelope("feat", "1", 1, ACTION, "checks-passed", {"result": "OK"}, "2026-12-27T14:00:00Z")
+        again = X.envelope("feat", "1", 1, ACTION, "checks-passed", {"result": "OK"}, "2026-12-27T14:00:09Z")
         path = X.deliver(self.fdir, first)
         self.assertEqual(X.deliver(self.fdir, again), path)
         self.assertEqual(len(self.inputs()), 1)
@@ -356,7 +356,7 @@ class RunTest(ExecCase):
     def test_a_delivered_result_wakes_the_coordinator_without_a_limit(self):
         import contextlib, io
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "result.json").write_text(json.dumps({"type": "checks-passed", "data": {}}))
+        (self.folder / "result.json").write_text(json.dumps({"type": "checks-passed", "data": {"result": "OK"}}))
         cmd = launch(["true"])
         held = {"folder": self.folder, "action": {"kind": "check", "id": ACTION}, "attempt": 1, "fd": None}
 
@@ -394,7 +394,7 @@ class RunTest(ExecCase):
 
     def test_a_result_that_cannot_be_delivered_falls_back_to_agent_exited(self):
         agent = self.agent("import os, json; open(os.environ['FLOWY_RESULT'], 'w').write("
-                           "json.dumps({'type': 'checks-passed', 'data': {}}))")
+                           "json.dumps({'type': 'checks-passed', 'data': {'result': 'OK'}}))")
         real = flowy_inbox.write
 
         def refuse_results(inbox, event, *a, **k):
@@ -518,7 +518,7 @@ class RunTest(ExecCase):
         release = self.root / "release"
         agent = self.agent("import os, json, time\n"
                            f"while not os.path.exists({str(release)!r}): time.sleep(0.02)\n"
-                           "open(os.environ['FLOWY_RESULT'], 'w').write(json.dumps({'type': 'checks-passed', 'data': {}}))")
+                           "open(os.environ['FLOWY_RESULT'], 'w').write(json.dumps({'type': 'checks-passed', 'data': {'result': 'OK'}}))")
         command = self.root / "launch-orphan.json"
         command.write_text(json.dumps(launch(agent)))
         parent = subprocess.Popen(
@@ -576,7 +576,7 @@ class StopTest(ExecCase):
 
     def test_stop_after_the_natural_exit_leaves_the_result_alone(self):
         agent = self.agent("import os, json; open(os.environ['FLOWY_RESULT'], 'w').write("
-                           "json.dumps({'type': 'checks-passed', 'data': {}}))")
+                           "json.dumps({'type': 'checks-passed', 'data': {'result': 'OK'}}))")
         self.assertEqual(self.run_exec(launch(agent))[0], 0)
         self.assertEqual(X.stop(self.folder, 0.1), "gone")
         self.assertFalse((self.folder / "stop").exists())

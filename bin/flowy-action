@@ -135,7 +135,7 @@ def needs(data):
     text = f"data needs {fields(data, True)}" if data.get("required") else "data may be {}"
     for rule in data.get("allOf", []):
         [(key, cond)] = rule["if"]["properties"].items()
-        text += f"; when {key} is {cond['const']}, {cond['const']} needs {', '.join(rule['then']['required'])}"
+        text += f"; when {key} is {cond['const']}, data also needs the key {', '.join(rule['then']['required'])}"
     return text
 
 

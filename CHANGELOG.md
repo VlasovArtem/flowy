@@ -3,6 +3,7 @@
 **Unreleased**
 
 - Coordinator: PR fix rounds start only on request (`request start-task` with `pr_round`, checked like `flowy tick --pr-round`); the automatic rounds of #720 are removed (#771).
+- Agent result data is checked against `docs/event-1.1.schema.json` when it is reported; data that breaks its rule becomes `agent-exited` with `rejected`, so the action is relaunched once instead of blocking the task; the decider footer says that a plan needs the key `answer` (#1023).
 
 ## 0.19.0 - 2027-01-01
 
