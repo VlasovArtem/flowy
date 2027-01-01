@@ -84,6 +84,32 @@ Both kills meet the recovery rule, each only with a manual restart; the engine d
 - The epic branch is not created by the engine.
 - The pilot report is itself a task of the pilot, so its numbers race the pilot; run the kill tests before the report task starts.
 
+## After the pilot (720_coordinator-pilot-gaps)
+
+Closed:
+
+| Gap | Closed by |
+|---|---|
+| No restart after a coordinator kill | `wake` from `flowy-exec`, `wait --any`, the board sync pass and writing commands (ADR 0079) |
+| The orchestrator was not woken, and nobody notified, on a stopped task | `wait --any` returns the `stop` item once per raise and `notify` sends a desktop notification (ADR 0079) |
+| `init --budget` refused; cost never checked | `init --budget` sets `budget_usd`; the coordinator keeps `coordinator.cost` and stops automatic starts above 1.5 x the budget |
+| `result.md` without Validation and Review | both sections are filled from the recorded checks and the review |
+| Analyze missed a test name without its package | `flowy-analyze` fails it and names the full id |
+
+Left:
+
+| Gap | Owner |
+|---|---|
+| Epic branch creation, PR merges, worktree cleanup, final sync, cost report, feature folder commit, template offer | #569 |
+| Coordinator as the default engine, removal of tick | #771 |
+| Test leaks and flaky tests | #990, #976 |
+| A supervisor that restarts a coordinator when no starter runs | #935 |
+| The budget total leaves out headless coordinator agents until `flowy-cost` syncs their snapshots | #720 |
+
+Not gaps: `flowy ws engine` prints the workspace value (the feature keeps its own engine), and `add-task` and `revise-plan` are recorded on purpose and handled by the orchestrator.
+
+The verdict stays `fix` until a later real run on the engine.
+
 ## Verdict
 
 `fix`
