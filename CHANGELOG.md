@@ -1,5 +1,9 @@
 # Changelog
 
+**Unreleased**
+
+- `python3 tests/run-parallel --json FILE` writes the result and seconds of every test process as JSON, and `--from-log LOG --json FILE` does the same from a saved CI job log (#926).
+
 ## 0.19.0 - 2027-01-01
 
 - Feature folders can be shared through git and continued on another device: machine values live in the ignored `state.local.json`, shared records store `$REPO`-style tokens, and `flowy.local.yaml` can override `repo` for one device. A pulled feature starts nothing until `flowy-state <feature> adopt` (docs/config.md, Shared and local files; ADR 0076, ADR 0077; #869).

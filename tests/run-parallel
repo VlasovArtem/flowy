@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run each test file as its own unittest process, N at a time (ADR 0025).
 
+`--json FILE` also writes the results and seconds per process as JSON (once, after the run);
+`--from-log LOG --json FILE` writes the same from a saved CI job log and runs no test.
 With names (`tests/run-parallel tests.test_a tests.test_b`) only those files run.
 `--suite unit` and `--suite integration` select the explicit inventories below;
 mixed modules use test-method selections to keep their isolated cases in unit.
@@ -15,7 +17,9 @@ grandchildren that start their own session: only the child's process group is ki
 """
 import argparse
 import atexit
+import datetime
 import fnmatch
+import json
 import math
 import os
 import re
@@ -606,6 +610,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
         "RunParallelTest.test_budget_for",
         "RunParallelTest.test_classify_zero_tests_is_error",
         "RunParallelTest.test_default_jobs",
+        "ReportTest.*",
         "RunParallelTest.test_runner_is_executable",
         "RunParallelTest.test_scheduling_orders_every_supplied_fixture",
         "RunParallelTest.test_suite_inventories_are_disjoint_and_cover_discovery",
@@ -812,6 +817,101 @@ def default_jobs():
     if os.environ.get("GITHUB_ACTIONS"):
         return min(2 * cpus, 16)
     return min(max(cpus - 1, 2), 16)
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+LOG_PREFIX_RE = re.compile(r"^(?:(?:[^\t]*\t[^\t]*\t)?\d{4}-\d\d-\d\dT[\d:.]+Z ?)?")
+SUMMARY_LINE_RE = re.compile(r"^summary: \w+=\d+(?:, \w+=\d+)*$")
+RESULT_LINE_RE = re.compile(r"^(tests\.test_\w+(?:\[\d+/\d+\])?) (OK|FAIL|ERROR|SKIP|TIMEOUT) (\d+(?:\.\d+)?)s$")
+BUDGET_LINE_RE = re.compile(r"^(?:##\[error\]|::error::)(tests\.test_\w+(?:\[\d+/\d+\])?) took \d+(?:\.\d+)?s, over the ")
+
+
+def parse_log(text):
+    """(results, seconds, over_budget) of a saved CI job log; ValueError(reason) when it cannot be trusted."""
+    lines = [LOG_PREFIX_RE.sub("", ANSI_RE.sub("", raw).lstrip("\ufeff"), count=1) for raw in text.splitlines()]
+    last = max((i for i, line in enumerate(lines) if line.startswith("summary:")), default=None)
+    if last is None:
+        raise ValueError("no summary line")
+    if not SUMMARY_LINE_RE.match(lines[last].rstrip()):
+        raise ValueError("summary line is not complete")
+    expected = {}
+    over_count = 0
+    for key, value in re.findall(r"(\w+)=(\d+)", lines[last]):
+        if key == "over_budget":
+            over_count = int(value)
+        else:
+            expected[key] = int(value)
+    results, seconds, over_budget = {}, {}, []
+    pending = []  # items since the last `  log:` line: real ones or nested runner output
+    in_tail = False
+
+    def flush():
+        for kind, name, result, secs in pending:
+            if kind == "budget":
+                over_budget.append(name)
+                continue
+            if name in results:
+                raise ValueError("%s appears twice" % name)
+            results[name] = result
+            seconds[name] = float(secs)
+        pending.clear()
+
+    for line in lines[:last]:
+        if line.startswith("  log:"):
+            flush()  # the tail of the previous module is over: what it left is real
+            in_tail = True
+            continue
+        budget = BUDGET_LINE_RE.match(line)
+        if budget:
+            pending.append(("budget", budget.group(1), None, None))
+            continue
+        if line.startswith("summary:"):
+            if in_tail:
+                pending.clear()  # the summary of a nested run inside a log tail
+                in_tail = False
+            continue
+        found = RESULT_LINE_RE.match(line)
+        if found:
+            pending.append(("result",) + found.groups())
+    flush()
+    if not results:
+        raise ValueError("no result lines")
+    counts = {}
+    for result in results.values():
+        counts[result] = counts.get(result, 0) + 1
+    if counts != expected:
+        raise ValueError("result counts %s differ from summary %s" % (sorted(counts.items()), sorted(expected.items())))
+    if len(over_budget) != over_count:
+        raise ValueError("%d budget lines differ from over_budget=%d" % (len(over_budget), over_count))
+    return results, seconds, over_budget
+
+
+def write_report(path, source, results, seconds, over_budget):
+    """Write the JSON report of a run or log by temp file and rename; False (message on stderr) when it cannot be written."""
+    report = {
+        "source": source,
+        "date": datetime.date.today().isoformat(),
+        "seconds": {name: round(float(value), 1) for name, value in seconds.items()},
+        "results": dict(results),
+        "over_budget": list(over_budget),
+    }
+    tmp_name = None
+    try:
+        directory = os.path.dirname(os.path.abspath(path))
+        fd, tmp_name = tempfile.mkstemp(prefix=".run-parallel-", suffix=".tmp", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(report, handle, indent=1)
+            handle.write("\n")
+        os.replace(tmp_name, path)
+        return True
+    except OSError as exc:
+        print("cannot write %s: %s" % (path, exc), file=sys.stderr)
+        if tmp_name:
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+        return False
 
 
 def classify(log_text, returncode):
@@ -1036,7 +1136,24 @@ def main():
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")
     parser.add_argument("--budget", type=finite_float(0, False), default=DEFAULT_BUDGET,
                         help="fail a file or shard over this many seconds (times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES win)")
+    parser.add_argument("--json", metavar="FILE", help="write per-process results and seconds as JSON")
+    parser.add_argument("--from-log", metavar="LOG", help="read a saved CI job log instead of running tests (needs --json)")
     args = parser.parse_args()
+    if args.from_log is not None:
+        if args.json is None:
+            parser.error("--from-log needs --json")
+        if args.names or args.suite or args.all or args.partition:
+            parser.error("--from-log takes no test names, --suite, --all or --partition")
+        try:
+            text = Path(args.from_log).read_text(encoding="utf-8", errors="replace")
+            results, seconds, over_names = parse_log(text)
+        except OSError as exc:
+            print("unknown: cannot read %s: %s" % (args.from_log, exc))
+            return 1
+        except ValueError as exc:
+            print("unknown: %s" % exc)
+            return 1
+        return 0 if write_report(args.json, "log", results, seconds, over_names) else 1
     if args.shard:
         return run_shard(args.names[0], args.shard, args.only)
 
@@ -1071,6 +1188,7 @@ def main():
     counts = {}
     failures = []
     over = []
+    report_results, report_seconds, report_over = {}, {}, []
     selected = {}
     if args.suite:
         try:
@@ -1096,6 +1214,8 @@ def main():
         for future in as_completed(futures):
             module, result, seconds, log_path = future.result()
             counts[result] = counts.get(result, 0) + 1
+            report_results[module] = result
+            report_seconds[module] = seconds
             print("%s %s %.1fs" % (module, result, seconds), flush=True)
             if result != OK:
                 failures.append((module, result, log_path))
@@ -1107,6 +1227,7 @@ def main():
                 print("\n".join(lines[-200:]), flush=True)
             limit = budget_for(module, args.budget, in_ci)
             if seconds > limit:
+                report_over.append(module)
                 if in_ci:
                     over.append((module, seconds, limit, log_path))
                     print("::error::%s took %.1fs, over the %gs budget" % (module, seconds, limit), flush=True)
@@ -1129,7 +1250,10 @@ def main():
         print("failed: %s (%s) log: %s" % (module, result, log_path))
     for module, seconds, limit, log_path in over:
         print("failed: %s (over budget) log: %s" % (module, log_path))
-    return 0 if counts.get(OK, 0) == len(futures) and not over else 1
+    written = True
+    if args.json is not None:
+        written = write_report(args.json, "run", report_results, report_seconds, report_over)
+    return 0 if counts.get(OK, 0) == len(futures) and not over and written else 1
 
 
 if __name__ == "__main__":

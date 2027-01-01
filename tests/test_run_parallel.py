@@ -1,8 +1,12 @@
 """Tests for tests/run-parallel (ADR 0025): runner behaviour against stub test packages."""
 import ast
 import contextlib
+import importlib.machinery
+import importlib.util
 import io
+import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -374,6 +378,53 @@ class RunParallelTest(unittest.TestCase):
             self.assertNotRegex(r.stdout, r"failed: .*pkg\.test_a")
             self.assertRegex(r.stdout, r"WARN pkg\.test_a over budget")
 
+    def test_json_holds_results_and_seconds(self):
+        pkg = self.tmp / "tests"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        (pkg / "test_a.py").write_text(PASSING)
+        (pkg / "test_b.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.fail('boom')\n")
+        base = [str(RUNNER), "--tests-dir", str(pkg), "--log-dir", str(self.tmp / "l1")]
+        plain = subprocess.run(base, capture_output=True, text=True, timeout=60, env=self.env())
+        out = self.tmp / "out.json"
+        r = subprocess.run(base + ["--json", str(out)], capture_output=True, text=True, timeout=60, env=self.env())
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(plain.returncode, 1)
+        strip = lambda t: [ln for ln in t.splitlines()
+                           if not re.match(r"(logs:|failed:| )|.* (OK|FAIL) |Ran \d+ tests? in ", ln)]
+        self.assertEqual(strip(r.stdout), strip(plain.stdout))
+        self.assertTrue(out.exists(), "no JSON written")
+        data = json.loads(out.read_text())
+        self.assertEqual(data["source"], "run")
+        self.assertRegex(data["date"], r"^\d{4}-\d\d-\d\d$")
+        self.assertEqual(data["results"], {"tests.test_a": "OK", "tests.test_b": "FAIL"})
+        self.assertEqual(sorted(data["seconds"]), ["tests.test_a", "tests.test_b"])
+        self.assertTrue(all(isinstance(v, float) for v in data["seconds"].values()))
+        self.assertEqual(data["over_budget"], [])
+        log = self.tmp / "job.log"
+        log.write_text(r.stdout)
+        out2 = self.tmp / "out2.json"
+        r2 = subprocess.run([str(RUNNER), "--from-log", str(log), "--json", str(out2)],
+                            capture_output=True, text=True, timeout=60, env=self.env())
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        data2 = json.loads(out2.read_text())
+        self.assertEqual(data2["source"], "log")
+        self.assertEqual(data2["results"], data["results"])
+        # an unwritable FILE fails an otherwise passing run; a tiny budget fills over_budget
+        (pkg / "test_b.py").write_text(PASSING)
+        r3 = subprocess.run(base + ["--json", str(self.tmp / "missing" / "x.json")],
+                            capture_output=True, text=True, timeout=60, env=self.env())
+        self.assertEqual(r3.returncode, 1, r3.stdout + r3.stderr)
+        self.assertTrue(r3.stderr.strip())
+        out4 = self.tmp / "out4.json"
+        r4 = subprocess.run(base + ["--budget", "0", "--json", str(out4)],
+                            capture_output=True, text=True, timeout=60, env=self.env())
+        self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+        d4 = json.loads(out4.read_text())
+        self.assertEqual(sorted(d4["over_budget"]), ["tests.test_a", "tests.test_b"])
+        self.assertEqual(set(d4["results"].values()), {"OK"})
+
     def test_budget_for(self):
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("run_parallel_budget", str(RUNNER))
@@ -490,6 +541,153 @@ class RunParallelTest(unittest.TestCase):
             "| [0025](0025-test-writing-rules.md) | Write tests that run fast, alone and in parallel | Accepted | quality |",
             readme,
         )
+
+
+def load_runner():
+    loader = importlib.machinery.SourceFileLoader("run_parallel_report", str(RUNNER))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+GOOD_LOG = (
+    "2027-01-01T06:00:00.1000000Z logs: /tmp/flowy-tests-x\n"
+    "2027-01-01T06:00:01.0000000Z \x1b[32mtests.test_a OK 1.5s\x1b[0m\n"
+    "2027-01-01T06:00:02.0000000Z tests.test_board[1/2] OK 20.0s\n"
+    "2027-01-01T06:00:03.0000000Z tests.test_b FAIL 131.5s\n"
+    "2027-01-01T06:00:03.1000000Z FAIL: test_x (tests.test_b.T.test_x)\n"
+    "2027-01-01T06:00:03.2000000Z   log: /tmp/flowy-tests-x/test_b.log\n"
+    "2027-01-01T06:00:03.3000000Z tests.test_nested OK 0.1s\n"
+    "2027-01-01T06:00:03.4000000Z summary: OK=3\n"
+    "2027-01-01T06:00:03.5000000Z Ran 1 test\n"
+    "2027-01-01T06:00:04.0000000Z ##[error]tests.test_a took 95.0s, over the 90s budget\n"
+    "2027-01-01T06:00:04.1000000Z ##[error]tests.test_board[1/2] took 99.0s, over the 90s budget\n"
+    "2027-01-01T06:00:05.0000000Z summary: FAIL=1, OK=2, over_budget=2\n"
+    "2027-01-01T06:00:05.1000000Z failed: tests.test_b (FAIL) log: /tmp/x\n"
+)
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.mod = load_runner()
+
+    def main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with mock.patch.object(sys, "argv", [str(RUNNER), *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.mod.main() or 0
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def from_log(self, text, name="job.log"):
+        log = self.tmp / name
+        log.write_text(text, encoding="utf-8")
+        dest = self.tmp / "out.json"
+        code, out, err = self.main("--from-log", str(log), "--json", str(dest))
+        return code, out, err, dest
+
+    def test_json_written_on_failure_and_unwritable_file_exits_1(self):
+        results = {"tests.test_a": "FAIL"}
+        dest = self.tmp / "r.json"
+        dest.write_text("old")
+        self.assertTrue(self.mod.write_report(str(dest), "run", results, {"tests.test_a": 1.25}, ["tests.test_a"]))
+        self.assertNotEqual(dest.read_text(), "old")
+        data = json.loads(dest.read_text())
+        self.assertEqual(data["results"], results)
+        self.assertEqual(data["over_budget"], ["tests.test_a"])
+        self.assertEqual(data["source"], "run")
+        self.assertIsInstance(data["seconds"]["tests.test_a"], float)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["r.json"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertFalse(self.mod.write_report(str(self.tmp / "no" / "r.json"), "run", results, {}, []))
+            self.assertFalse(self.mod.write_report(str(self.tmp), "run", results, {}, []))
+        self.assertTrue(err.getvalue().strip())
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["r.json"])
+        log = self.tmp / "job.log"
+        log.write_text(GOOD_LOG)
+        code, _, err = self.main("--from-log", str(log), "--json", str(self.tmp / "no" / "r.json"))
+        self.assertEqual(code, 1)
+        self.assertTrue(err.strip())
+        # a usage error writes no FILE
+        usage = self.tmp / "usage.json"
+        code, _, _ = self.main("--json", str(usage), "--partition", "0/2")
+        self.assertEqual(code, 2)
+        self.assertFalse(usage.exists())
+
+    def test_from_log_reads_a_ci_log(self):
+        forms = {
+            "api": GOOD_LOG,
+            "view": re.sub(r"(?m)^(\S+Z) ", lambda m: "job\tTest step\t%s " % m.group(1), GOOD_LOG),
+        }
+        for form, text in forms.items():
+            with self.subTest(form=form):
+                code, out, err, dest = self.from_log(text, form + ".log")
+                self.assertEqual(code, 0, out + err)
+                self.assertTrue(dest.exists(), "no JSON written")
+                data = json.loads(dest.read_text())
+                self.assertEqual(data["source"], "log")
+                self.assertEqual(data["results"], {"tests.test_a": "OK", "tests.test_board[1/2]": "OK",
+                                                   "tests.test_b": "FAIL"})
+                self.assertEqual(data["seconds"], {"tests.test_a": 1.5, "tests.test_board[1/2]": 20.0,
+                                                   "tests.test_b": 131.5})
+                self.assertEqual(sorted(data["over_budget"]), ["tests.test_a", "tests.test_board[1/2]"])
+                self.assertNotIn("tests.test_nested", data["results"])
+        results, seconds, over = self.mod.parse_log(GOOD_LOG)
+        self.assertEqual(len(results), 3)
+        self.assertEqual(len(over), 2)
+
+    def test_from_log_refuses_cut_or_inconsistent_log(self):
+        ok = "tests.test_a OK 1.0s\nsummary: OK=1\n"
+        cases = {
+            "no summary": "tests.test_a OK 1.0s\n",
+            "no result line": "summary: OK=1\n",
+            "duplicate name": "tests.test_a OK 1.0s\ntests.test_a OK 1.0s\nsummary: OK=2\n",
+            "counts differ": "tests.test_a OK 1.0s\nsummary: OK=2\n",
+            "result differs": "tests.test_a FAIL 1.0s\nsummary: OK=1\n",
+            "budget lines differ": ok.replace("summary: OK=1", "summary: OK=1, over_budget=1"),
+            "unexpected budget line": "tests.test_a OK 1.0s\n::error::tests.test_a took 95.0s, over the 90s budget\nsummary: OK=1\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                code, out, err, dest = self.from_log(text)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("unknown: ", out + err)
+                self.assertFalse(dest.exists())
+        with self.subTest("missing file"):
+            dest = self.tmp / "m.json"
+            code, out, err = self.main("--from-log", str(self.tmp / "nope.log"), "--json", str(dest))
+            self.assertEqual(code, 1)
+            self.assertIn("unknown: ", out + err)
+            self.assertFalse(dest.exists())
+        with self.subTest("control"):
+            code, out, err, dest = self.from_log(ok)
+            self.assertEqual(code, 0, out + err)
+            self.assertTrue(dest.exists())
+
+    def test_from_log_option_combinations_are_usage_errors(self):
+        log = self.tmp / "job.log"
+        log.write_text(GOOD_LOG)
+        dest = str(self.tmp / "o.json")
+        combos = {
+            "no json": ["--from-log", str(log)],
+            "name": ["--from-log", str(log), "--json", dest, "tests.test_a"],
+            "suite": ["--from-log", str(log), "--json", dest, "--suite", "unit"],
+            "all": ["--from-log", str(log), "--json", dest, "--all"],
+            "partition": ["--from-log", str(log), "--json", dest, "--partition", "1/2"],
+        }
+        for name, argv in combos.items():
+            with self.subTest(name):
+                code, _, _ = self.main(*argv)
+                self.assertEqual(code, 2)
+                self.assertFalse(Path(dest).exists())
 
 
 class BoardTestIdsTest(unittest.TestCase):
