@@ -383,10 +383,30 @@ class RequestTest(PassCase):
         self.assertEqual(self.w.events("flow-start"), [])
         self.assertTrue(self.w.untouched(3), self.w.task_state(3))
         self.assertEqual(self.status(rid), "open")
-        with self.subTest("--wait still runs"):
+        with self.subTest("--wait stays observational"):
             with mock.patch.dict(self.w.env, {"FLOWY_WAIT": "0"}), mock.patch("time.sleep"):
                 r = self.w.call("--wait")
-            self.assertNotIn(line, r.stderr)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(line, r.stderr)
+
+    def test_foreign_positive_wait_is_observational(self):
+        self.foreign_world()
+        line = flowy_statefile.adopt_line(self.w.feature)
+        before = self.w.snapshot()
+        for args in (("--wait",), ("--wait", "3")):
+            with self.subTest(args=args), mock.patch.dict(self.w.env, {"FLOWY_WAIT": "5"}), mock.patch("time.sleep"):
+                r = self.w.call(*args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(line, r.stderr)
+        self.assertEqual(self.w.snapshot(), before)
+        self.assertEqual(self.w.claims(), [])
+
+    def test_foreign_claim_refused(self):
+        self.foreign_world()
+        import flowy_actions
+        held = flowy_actions.claim(self.w.feature, "3", "a1")
+        self.assertEqual(held, flowy_statefile.adopt_line(self.w.feature))
+        self.assertEqual(self.w.claims(), [])
 
     def test_adopted_todo_task_starts(self):
         self.foreign_world()

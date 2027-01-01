@@ -206,6 +206,9 @@ class ExecCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.root / "home")})  # one device for the fixture and the wrapper
+        home.start()
+        self.addCleanup(home.stop)
         self.fdir = self.root / "feat"
         self.inbox = self.fdir / "inbox"
         self.folder = flowy_actions.action_dir(self.fdir, "1", ACTION)

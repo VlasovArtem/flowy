@@ -595,6 +595,32 @@ class PreflightRouteTest(unittest.TestCase):
             self.assertEqual(self.rounds(), [])
 
 
+class PreflightTest(unittest.TestCase):
+    """`flowy away review` refuses a foreign feature (AC-8 a)."""
+
+    setUp = AwayReviewTest.setUp
+    make_feature = AwayReviewTest.make_feature
+    st = AwayReviewTest.st
+    state_call = AwayReviewTest.state_call
+    state = AwayReviewTest.state
+    rounds = AwayReviewTest.rounds
+    review = AwayReviewTest.review
+    last_line = AwayReviewTest.last_line
+
+    def test_preflight_refuses_foreign_feature(self):
+        import flowy_statefile
+        with mock.patch.object(flowy_statefile, "is_foreign", autospec=True, return_value=True):
+            st, why = flowy_away_review._preflight(self.F)
+            self.assertIsNone(st)
+            self.assertEqual(why, flowy_statefile.adopt_line(self.F))
+            rc, out, err = self.review()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("flowy-state", out)
+        self.assertIn("adopt", out)
+        self.spawn.assert_not_called()
+        self.assertEqual(self.rounds(), [])
+
+
 class DecisionLogTest(unittest.TestCase):
     """A rejected round is logged to answers.jsonl with the round's cost (task 2 of #878; ADR 0074)."""
 

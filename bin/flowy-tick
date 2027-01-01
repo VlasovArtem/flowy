@@ -1420,7 +1420,11 @@ def main(argv):
         return 2
     try:
         fdir = find_feature(argv[0])
-        foreign = argv[1:2] != ["--wait"] and (fdir / "state.json").exists() and flowy_statefile.is_foreign(fdir)
+        foreign = (fdir / "state.json").exists() and flowy_statefile.is_foreign(fdir)
+        if foreign and argv[1:2] == ["--wait"]:
+            # a wait pass would advance flows: a foreign wait stays observational
+            print(f"flowy-tick: {flowy_statefile.adopt_line(fdir)}", file=sys.stderr)
+            return 0
         if foreign and len(argv) == 1:
             print(f"flowy-tick: {flowy_statefile.adopt_line(fdir)}", file=sys.stderr)
             return 0

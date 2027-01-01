@@ -376,7 +376,7 @@ class Companion:
 def run(fdir, cmd, grace):
     n, action_id = cmd["task"], cmd["action"]
     held = claim(fdir, n, action_id)
-    if held in ("NOT-OPEN", "ALREADY-CLAIMED"):
+    if isinstance(held, str):
         say(held)
         return 0
     companion = Companion(fdir, n, held, cmd)
