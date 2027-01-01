@@ -84,6 +84,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0078](0078-release-only-a-green-origin-main.md) | Release only a green origin/main commit and publish the GitHub Release | Accepted | structure |
 | [0079](0079-wake-the-coordinator-and-the-orchestrator.md) | Start a stopped coordinator from its producers and waiters, and report stopped tasks through wait --any | Accepted | structure |
 | [0080](0080-merge-the-base-into-a-conflicting-task-branch.md) | Merge the base into a task branch whose PR conflicts | Accepted | structure |
+| [0081](0081-partial-plans-keep-the-parent-open.md) | Partial plans keep the parent issue open | Accepted | structure |
 
 ## Cost levers, by expected effect
 

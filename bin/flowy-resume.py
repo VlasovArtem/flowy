@@ -56,8 +56,7 @@ def is_finished(text, data):
         # nothing left for an agent to do, unless the feature PR of a feature branch is still to be opened or readied
         if not data.get("branch"):
             return True
-        issues = data.get("pr_issues")
-        return bool(data.get("pr") and issues and issues == flowy_feature_pr_state.expected_issues(data))
+        return bool(data.get("pr") and data.get("pr_issues") and flowy_feature_pr_state.issues_recorded(data))
     return (stage in TERMINAL_STAGES
             or bool(phase and phase[1].lower() in TERMINAL_STAGES))
 

@@ -232,6 +232,52 @@ class FlowyIssuesTest(unittest.TestCase):
         self.assertIn("task 1: skip #55 (already linked)", r.stdout)
         self.assertIn('task 2: create "[demo-feat#2] Second task"', r.stdout)
 
+    def test_create_skips_unregistered_rows(self):
+        self._init_feature()
+        self._write_plan(
+            [("1", "First task"), ("2", "Second task"), ("3", "Third task")],
+            {
+                1: "---\ntask: 1\ntitle: First task\n---\n\n## Goal\nDo first.\n",
+                2: "---\ntask: 2\ntitle: Second task\n---\n\n## Goal\nDo second.\n",
+            },
+        )
+        r1 = self._run("create", str(self.fdir), "--ok")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("task 3: skip (not registered)", r1.stdout)
+        creates = [c["argv"] for c in self._gh_calls() if c["argv"][:2] == ["issue", "create"]]
+        self.assertEqual(len(creates), 3)
+        st = self._state()
+        self.assertNotIn("3", st["tasks"])
+        self.assertEqual(st["tasks"]["1"]["issue"], 102)
+        self.assertEqual(st["tasks"]["2"]["issue"], 103)
+
+        tasks = st["tasks"]
+        tasks["3"] = {"phase": "planned", "branch": "feature/demo-feat/3-third"}
+        self._init_feature(tasks=tasks, issue=101)
+        self.gh_log.unlink()
+        r2 = self._run("create", str(self.fdir), "--ok")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertNotIn("skip (not registered)", r2.stdout)
+        creates2 = [c["argv"] for c in self._gh_calls() if c["argv"][:2] == ["issue", "create"]]
+        self.assertEqual(len(creates2), 1)
+        self.assertIn("[demo-feat#3]", creates2[0][creates2[0].index("--title") + 1])
+
+    def test_plan_skips_unregistered_rows(self):
+        self._init_feature()
+        self._write_plan(
+            [("1", "First task"), ("2", "Second task"), ("3", "Third task")],
+            {
+                1: "---\ntask: 1\ntitle: First task\n---\n\n## Goal\nDo first.\n",
+                2: "---\ntask: 2\ntitle: Second task\n---\n\n## Goal\nDo second.\n",
+            },
+        )
+        r = self._run("plan", str(self.fdir), with_gh=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("task 3: skip (not registered)", r.stdout)
+        self.assertNotIn("task 3: create", r.stdout)
+        self.assertIn('task 1: create "[demo-feat#1] First task"', r.stdout)
+        self.assertIn('task 2: create "[demo-feat#2] Second task"', r.stdout)
+
     def test_create_requires_ok(self):
         self._init_feature()
         self._write_plan([("1", "First task"), ("2", "Second task")])

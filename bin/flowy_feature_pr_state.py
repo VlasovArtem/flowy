@@ -7,11 +7,17 @@ def live_tasks(state: dict) -> list[dict]:
     return [t for t in (state.get("tasks") or {}).values() if t.get("stage") != "closed"]
 
 
-def expected_issues(state: dict) -> str:
-    """Comma list: the parent `issue`, then the sorted issues of the non-closed tasks."""
-    issues = [int(state["issue"])] if state.get("issue") else []
+def expected_issues(state: dict, parent: bool = True) -> str:
+    """Comma list: the parent `issue` (unless parent is False), then the sorted issues of the non-closed tasks."""
+    issues = [int(state["issue"])] if parent and state.get("issue") else []
     issues += sorted(int(t["issue"]) for t in live_tasks(state) if t.get("issue"))
     return ",".join(map(str, issues))
+
+
+def issues_recorded(state: dict) -> bool:
+    """pr_issues is set and is the full list or the task-only list of a partial plan."""
+    recorded = state.get("pr_issues")
+    return recorded is not None and recorded in (expected_issues(state), expected_issues(state, parent=False))
 
 
 def needs_run(state: dict) -> bool:
@@ -22,7 +28,7 @@ def needs_run(state: dict) -> bool:
     if not state.get("pr") and shipped:
         return True
     if live and len(shipped) == len(live):
-        return state.get("pr_issues") != expected_issues(state)
+        return not issues_recorded(state)
     if state.get("pr") and len(shipped) < len(live):
         # keeps the checklist and status current, and catches an early merge until its need exists
         nid = f"feature-pr-merged-{state['pr']}"

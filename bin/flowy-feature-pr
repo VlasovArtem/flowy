@@ -18,6 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_approval import marked_body  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 from flowy_feature_pr_state import SHIPPED, expected_issues, live_tasks  # noqa: E402
+from flowy_plan_table import unregistered_rows  # noqa: E402
 from flowy_github import GitHubError, _clean_git_env, run_flowy_ws, run_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 import flowy_statefile  # noqa: E402
@@ -107,12 +108,22 @@ def open_pr(fdir):
         if r.returncode != 0:
             raise Failed(f"#{number}: recording {field} failed: {first_line(r)}")
 
-    issues = expected_issues(state)
+
+    def plan_issues():
+        """(partial, issues): the plan is read only when a final body or a fallback needs it."""
+        try:
+            partial = bool(unregistered_rows(fdir, state))
+        except (OSError, ValueError) as err:
+            raise Failed(f"reading 1_plan.md failed: {err}")
+        return partial, expected_issues(state, parent=not partial)
+
     pr_issues = state.get("pr_issues")
 
     def body_text(final):
         if final:
-            return marked_body("".join(f"Closes #{n}\n" for n in issues.split(",") if n), state)
+            partial, issues = plan_issues()
+            head = f"Part of #{state['issue']}\n" if partial and state.get("issue") else ""
+            return marked_body(head + "".join(f"Closes #{n}\n" for n in issues.split(",") if n), state)
         lines = [f"Part of #{state['issue']}"] if state.get("issue") else []
         tasks = sorted((int(t["issue"]), (t.get("stage") or "todo") in SHIPPED) for t in live if t.get("issue"))
         lines += [f"- [{'x' if done else ' '}] #{n}" for n, done in tasks]
@@ -147,7 +158,7 @@ def open_pr(fdir):
         nid = f"feature-pr-merged-{number}"
         if any(n.get("id") == nid for n in state.get("needs") or [] if isinstance(n, dict)):
             return
-        nums = [int(n) for n in issues.split(",") if n]
+        nums = [int(n) for n in (pr_issues or plan_issues()[1]).split(",") if n]
         text = f"feature PR #{number} merged early; reopen {', '.join('#' + str(n) for n in nums)}"
         r = subprocess.run([*script_argv(FLOWY_STATE), str(fdir), "need", nid, text], capture_output=True, text=True)
         if r.returncode != 0:
@@ -160,7 +171,7 @@ def open_pr(fdir):
                 gh_ok("pr", "edit", str(number), "-R", repo, "--body-file", write_body(tmp, True))
             if is_draft:
                 gh_ok("pr", "ready", str(number), "-R", repo)
-            record(number, f"pr_issues={issues}")
+            record(number, f"pr_issues={plan_issues()[1]}")
             return f"FEATURE-PR-OK #{number} {label}"
         # pr_issues is cleared last: until the body is safe a failed run keeps the retry marker
         if pr_issues and not is_draft:
@@ -172,6 +183,14 @@ def open_pr(fdir):
         if pr_issues:
             record(number, "pr_issues=")
         return f"FEATURE-PR-OK #{number} draft"
+
+    def partial_shipped(recorded_issues):
+        """A merged PR of a partial plan: no parent among its issues, each one a shipped task's."""
+        nums = [int(n) for n in (recorded_issues or "").split(",") if n]
+        if not nums or (state.get("issue") and int(state["issue"]) in nums):
+            return False
+        shipped = {int(t["issue"]) for t in live if t.get("issue") and (t.get("stage") or "todo") in SHIPPED}
+        return all(n in shipped for n in nums)
 
     def work():
         nonlocal pr_issues
@@ -185,7 +204,10 @@ def open_pr(fdir):
             if view.get("state") == "OPEN":
                 return sync_open(recorded, view.get("isDraft"), "reused")
             if view.get("state") in ("MERGED", "CLOSED") and not all_merged and pr_issues:
-                if view["state"] == "MERGED" and origin_sha(checkout, branch) in (None, view.get("headRefOid")):
+                on_origin = view["state"] == "MERGED" and origin_sha(checkout, branch) in (None, view.get("headRefOid"))
+                if on_origin and partial_shipped(pr_issues):
+                    return f"FEATURE-PR-SKIP #{recorded} is merged and later tasks are unmerged"
+                if on_origin:
                     raise_need(recorded)
                 record(recorded, "pr_issues=")
                 return f"FEATURE-PR-SKIP #{recorded} is {view['state'].lower()} and tasks are unmerged"
@@ -197,7 +219,7 @@ def open_pr(fdir):
             if not all_merged:
                 raise_need(recorded)
                 return f"FEATURE-PR-SKIP #{recorded} is merged and tasks are unmerged"
-            record(recorded, f"pr_issues={issues}")
+            record(recorded, f"pr_issues={plan_issues()[1]}")
             return f"FEATURE-PR-OK #{recorded} reused"
         if sha is None:
             raise Failed(f"feature branch {branch} is not on origin")
