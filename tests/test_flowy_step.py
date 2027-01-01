@@ -971,6 +971,27 @@ class PrStateTest(unittest.TestCase):
         _, commands = poke(state, "sc-later")
         self.assertEqual(kinds(commands, "launch"), [])  # one round per observation
 
+    def test_a_round_waits_for_the_budget_and_starts_when_it_allows(self):
+        state = done_state()
+        state["budget_usd"] = 10.0
+        state["stage"] = "in-progress"
+        state["tasks"]["2"] = {"stage": "todo", "attempt": 0}  # a ready task: the budget need has work to stop
+        state["coordinator"] = {"cost": {"total": 20.0}}
+        state, commands = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
+        self.assertEqual((kinds(commands, "launch"), state["tasks"]["1"]["attempt"], state["tasks"]["1"]["pr_open"]),
+                         ([], 1, True))
+        self.assertIn("budget", [n["id"] for n in state["needs"]])
+        state, commands = step(state, change("sc-b", op="budget", budget=100), NOW)
+        self.assertIn("pr-fix", [c["kind"] for c in kinds(commands, "launch")])
+        self.assertFalse(state["tasks"]["1"]["pr_open"])
+
+    def test_init_applies_the_config_and_the_budget_in_one_transition(self):
+        state = state_with()
+        state["budget_usd"] = 1.0
+        state["coordinator"] = {"cost": {"total": 5.0}}
+        state, _ = step(state, change("sc-i", op="init", budget=None, config=CONFIG), NOW)
+        self.assertIsNone(state["budget_usd"])
+
     def test_a_paused_task_keeps_its_open_round(self):
         flow = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
                 "open": [{"id": "f.0", "kind": "final", "status": "started", "timeout": 30}]}

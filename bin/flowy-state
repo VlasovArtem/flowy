@@ -2665,6 +2665,8 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
         return change({"op": "config", "config": args[0]})
     if cmd == "budget":
         return change({"op": "budget", "budget": args[0]})
+    if cmd == "init":  # args[0]: {"budget": n|None and/or "config": {...}}: one transition for both
+        return change(dict(args[0], op="init"))
     if cmd == "task":
         values = {}
         for kv in args[1:]:
@@ -2869,20 +2871,24 @@ def init_coordinator_feature(fdir, st, args):
             or opts.get("--origin", st.get("origin")) != st.get("origin")):
         die("init: the state of a coordinator feature changes only through its coordinator")
     import uuid
-    events = []
+    parts = {}
     if "--budget" in opts and budget != st.get("budget_usd"):
-        events.append(state_input(fdir.name, "budget", [budget], st, now(), uuid.uuid4().hex))
+        parts["budget"] = budget
     tasks = st.get("tasks") or {}
     if (fdir.parent.parent / "flowy.yaml").is_file() and not any(
             isinstance(t, dict) and isinstance(t.get("flow"), dict) for t in tasks.values()):
         fresh = coordinator_block(fdir).get("config")
         if isinstance(fresh, dict) and fresh != (st.get("coordinator") or {}).get("config"):
-            events.append(state_input(fdir.name, "config", [fresh], st, now(), uuid.uuid4().hex))
-    if not events:
+            parts["config"] = fresh
+    if not parts:
         print("ok")
         return
-    for i, event in enumerate(events):
-        send_input(fdir, "init", event, "ok" if i == len(events) - 1 else None, st, args)
+    if len(parts) == 1:  # one change: its own op; both: one input, so the coordinator decides once with both applied
+        op = next(iter(parts))
+        event = state_input(fdir.name, op, [parts[op]], st, now(), uuid.uuid4().hex)
+    else:
+        event = state_input(fdir.name, "init", [parts], st, now(), uuid.uuid4().hex)
+    send_input(fdir, "init", event, "ok", st, args)
 
 
 def run_as_input(fdir, cmd, args):

@@ -745,6 +745,19 @@ class InitEngineTest(Rig):
             self.assertIn("task 1", outcome.get("reason", ""))
             self.assertEqual(new["coordinator"]["config"], kept["coordinator"]["config"])
 
+    def test_init_with_a_new_budget_and_a_new_config_sends_one_input(self):
+        import flowy_step
+        self.init("--title", "T")
+        self.yaml("engine: coordinator\ndesign:\n  reference: {html: d.html}\n")
+
+        def apply(event):
+            new, _ = flowy_step.step(json.loads(self.bytes()), event, TS)
+            self.save(new)
+
+        state = self.init("--title", "T", "--budget", "7", play=self.answer(self.fdir, mutate=apply))
+        self.assertEqual([e["data"]["op"] for e in self.seen], ["init"])
+        self.assertEqual((state["budget_usd"], state["coordinator"]["config"].get("visual")), (7.0, True))
+
     def test_a_start_request_of_a_new_coordinator_feature_finds_its_flow_config(self):
         import flowy_step
         state = self.init("--title", "T")

@@ -540,6 +540,31 @@ class LoopCostTest(LoopCase):
         rig.loop().start()
         self.assertEqual(rig.state()["coordinator"].get("cost"), {"total": 20})
 
+    def test_start_with_an_empty_inbox_raises_the_budget_need_of_the_fresh_cost(self):
+        rig = self.rig(tasks=(1,))
+        with_budget(rig, 10, cost={"total": 0})
+        snapshot(rig.fdir, 20)
+        loop = rig.loop()
+        loop.start()
+        state = rig.state()
+        self.assertIn("budget", [n["id"] for n in state["needs"]])
+        self.assertEqual(rig.world.started, [])
+        loop.start()  # a second start: the need is not raised again
+        self.assertEqual([n["id"] for n in rig.state()["needs"]].count("budget"), 1)
+
+    def test_a_snapshot_that_cost_skips_makes_the_cost_an_error(self):
+        rig = self.rig(tasks=(1,))
+        with_budget(rig, 10)
+        (rig.fdir / "cost").mkdir()
+        (rig.fdir / "cost" / "s.json").write_text(json.dumps(
+            {"step": "plan", "session_id": "s", "models": {"m": {"usd": 20, "input": "bad"}}}))
+        kick(rig.fdir)
+        rig.loop().run()
+        state = rig.state()
+        self.assertIn("error", state["coordinator"]["cost"])
+        self.assertEqual(rig.world.started, [])
+        self.assertIn("budget", [n["id"] for n in state["needs"]])
+
 
 class LoopLockTest(LoopCase):
     def hold(self, rig):
