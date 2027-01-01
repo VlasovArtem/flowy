@@ -318,6 +318,9 @@ def final_rows(state, events):
     """One row per flow that has ended or start that was refused, for the orchestrator (handled ones included)."""
     rows = []
     for n, task in state.get("tasks", {}).items():
+        # a coordinator feature closes the rows of a merged or released task by itself (nothing is written)
+        closed = state.get("engine") == "coordinator" and task.get("stage") in ("merged", "released")
+        new = "handled" if closed else "new"
         run = task.get("run")
         refused = task.get("stage") == "todo" and task.get("runner") != "model" and isinstance(run, dict) \
             and run.get("refused") and type(run.get("attempt")) is int \
@@ -325,14 +328,14 @@ def final_rows(state, events):
         if refused:
             stamp = re.sub(r"[^0-9]", "", str(run.get("started") or ""))  # each claim has its own stamp
             rows.append({"id": f"start-{n}-{run.get('attempt')}-{stamp}", "task": n, "attempt": run.get("attempt"),
-                         "type": "refused", "data": {"pr": task.get("pr"), "text": run["refused"]}, "status": "new"})
+                         "type": "refused", "data": {"pr": task.get("pr"), "text": run["refused"]}, "status": new})
             continue
         flow = active_flow(task)
         if flow is None or flow.get("step") not in ENDED_STEPS or flow.get("paused"):
             continue
         data = {"pr": flow.get("pr") or task.get("pr"), "text": stop_note(events, n, flow) or flow["step"]}
         rows.append({"id": f"flow-{n}-{flow.get('attempt')}", "task": n, "attempt": flow.get("attempt"),
-                     "type": flow["step"], "data": data, "status": "new"})
+                     "type": flow["step"], "data": data, "status": new})
     return rows
 
 

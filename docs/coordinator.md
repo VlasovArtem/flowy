@@ -97,6 +97,7 @@ Replay rules:
 | `task` | `task`, `set`: object of `stage`, `title`, `issue`, `pr`, `branch`, `base`, `session`, `note`, `worktree`, `depends`, `run_in`, `runner`, `plan_hash` | `flowy-state <F> task <n> k=v` |
 | `stage` | `stage` | `flowy-state <F> stage <stage>` |
 | `phase` | `phase` | `flowy-state <F> phase <name>` |
+| `event-done` | `task`, `event`: the row id | `flowy-state <F> event-done <id>`; adds the id once to `tasks.<n>.handled` |
 | `feature` | `set`: object of `branch`, `pr`, `pr_issues` | `flowy-state <F> feature k=v` |
 | `link` | `issue`, `repo`, `force` | `flowy-state <F> link` |
 | `orchestrator` | `session`, `pane` | `flowy-state <F> orchestrator` |

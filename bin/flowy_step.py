@@ -570,8 +570,15 @@ def _op_phase(run, data):
     run.state["phase"] = data["phase"]
 
 
-def _op_event_done(run, data):  # stub: not implemented yet
-    pass
+def _op_event_done(run, data):
+    n, event = str(data.get("task")), data.get("event")
+    if n not in run.state.get("tasks", {}):
+        _reject(f"task {n} is not registered")
+    if not (isinstance(event, str) and event):
+        _reject("event-done needs an event id")
+    handled = run.task(n).setdefault("handled", [])
+    if event not in handled:
+        handled.append(event)
 
 
 def _op_need(run, data):
