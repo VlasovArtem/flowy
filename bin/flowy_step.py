@@ -29,7 +29,9 @@ and the input counts as handled. A scheduled start that fails also closes its re
 
 Cost and budget: the loop must keep `coordinator.cost` (`{"total": usd}` or `{"error": why}`) up to date. When
 `budget_usd` is set and there is no readable cost, automatic starts stop and a `budget` need is raised (the rule of
-`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at.
+`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at. `budget_usd`
+changes through the state-change op `budget`; the loop refreshes `coordinator.cost` with `flowy_route.feature_cost`
+before `recover` and before each step while a budget is set or the input sets one.
 
 Clocks and ids: `now` must be a naive ISO time (no offset); a time with an offset raises ValueError in `step`,
 `due_inputs` and `recover`, and a stored `due` that is not naive or not readable counts as due. Ids built from
@@ -671,7 +673,15 @@ def _op_config(run, data):
     run.state.setdefault("coordinator", {})["config"] = config
 
 
-OPS = {"config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_budget(run, data):
+    """Set `budget_usd` (a finite number) or clear it (null)."""
+    value = data.get("budget")
+    if "budget" not in data or not (value is None or (type(value) in (int, float) and abs(value) < float("inf"))):
+        _reject("budget needs a number or null")
+    run.state["budget_usd"] = None if value is None else float(value)
+
+
+OPS = {"budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 

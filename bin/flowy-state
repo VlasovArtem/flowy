@@ -2663,6 +2663,8 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
         return change({"op": cmd, cmd: args[0]})
     if cmd == "config":
         return change({"op": "config", "config": args[0]})
+    if cmd == "budget":
+        return change({"op": "budget", "budget": args[0]})
     if cmd == "task":
         values = {}
         for kv in args[1:]:
@@ -2859,23 +2861,28 @@ def init_coordinator_feature(fdir, st, args):
     opts = dict(zip(args[::2], args[1::2]))
     try:
         budget = (None if opts["--budget"] == "none" else float(opts["--budget"])) if "--budget" in opts else st.get("budget_usd")
+        if budget is not None and not math.isfinite(budget):
+            raise ValueError
     except ValueError:
         die(f"init --budget: not a number: {opts['--budget']!r}")
-    if (opts.get("--title", st.get("title")) != st.get("title") or budget != st.get("budget_usd")
+    if (opts.get("--title", st.get("title")) != st.get("title")
             or opts.get("--origin", st.get("origin")) != st.get("origin")):
         die("init: the state of a coordinator feature changes only through its coordinator")
-    tasks = st.get("tasks") or {}
-    if (not (fdir.parent.parent / "flowy.yaml").is_file()
-            or any(isinstance(t, dict) and isinstance(t.get("flow"), dict) for t in tasks.values())):
-        print("ok")
-        return
-    fresh = coordinator_block(fdir).get("config")
-    if not isinstance(fresh, dict) or fresh == (st.get("coordinator") or {}).get("config"):
-        print("ok")
-        return
     import uuid
-    event = state_input(fdir.name, "config", [fresh], st, now(), uuid.uuid4().hex)
-    send_input(fdir, "init", event, "ok", st, args)
+    events = []
+    if "--budget" in opts and budget != st.get("budget_usd"):
+        events.append(state_input(fdir.name, "budget", [budget], st, now(), uuid.uuid4().hex))
+    tasks = st.get("tasks") or {}
+    if (fdir.parent.parent / "flowy.yaml").is_file() and not any(
+            isinstance(t, dict) and isinstance(t.get("flow"), dict) for t in tasks.values()):
+        fresh = coordinator_block(fdir).get("config")
+        if isinstance(fresh, dict) and fresh != (st.get("coordinator") or {}).get("config"):
+            events.append(state_input(fdir.name, "config", [fresh], st, now(), uuid.uuid4().hex))
+    if not events:
+        print("ok")
+        return
+    for i, event in enumerate(events):
+        send_input(fdir, "init", event, "ok" if i == len(events) - 1 else None, st, args)
 
 
 def run_as_input(fdir, cmd, args):
@@ -2987,7 +2994,8 @@ def send_input(fdir, cmd, event, out, st, args):
         out = body["value"]  # the id the coordinator gave
     elif cmd == "request":
         out = "ok"
-    print(out)
+    if out is not None:
+        print(out)
     return True
 
 
