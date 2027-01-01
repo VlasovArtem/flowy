@@ -495,7 +495,7 @@ class StageTest(Case):
             "implementation": ("branch", "tests", "red", "commit-tests", "implement", "commit"),
             "validate": ("generate", "check", "gate", "visual", "ci", "fix"),
             "review": ("review", "verify", "decider"),
-            "pr-review": ("ship", "signoff", "final"),
+            "pr-review": ("ship", "merge-base", "signoff", "final"),
             "pr-fixes": ("pr-fix",),
         }
         expected = {kind: stage for stage, kinds in table.items() for kind in kinds}
@@ -684,6 +684,24 @@ class StageTest(Case):
                 self.assertEqual(self.view.stage_facts(view, "merged"),
                                  [(stage, "2026-12-20 15:42"), ("PR", "#7"), ("branch", "feature/x")])
                 self.assertIn("== merged ==", self.view.once_text(self.fdir, 1, 20))
+
+    def test_journal_names_conflict_base_and_outcome(self):
+        ids = [real_id(1, d * 16) for d in "abc"]
+        outcomes = (("base-merged", {"text": "conflict: main merged cleanly"}),
+                    ("merge-conflicted", {"files": ["a.txt"], "text": "conflict: main: agent to resolve a.txt"}),
+                    ("base-merged", {"text": "conflict: main merged after resolution"}))
+        for i, (aid, (rtype, data)) in enumerate(zip(ids, outcomes)):
+            self.action(aid, "merge-base", started=self.T0 + 100 * i, log="m\n")
+            self.finish(aid, {"type": rtype, "data": data}, took=5)
+        rows = self.rows("pr-review")
+        self.assertEqual([r["step"] for r in rows], ["merge-base"] * 3)
+        self.assertEqual([r["outcome"] for r in rows], [data["text"] for _, data in outcomes])
+        for row in rows:
+            self.assertIn("conflict", row["outcome"])  # the cause
+            self.assertIn("main", row["outcome"])  # the base
+        self.assertIn("merged cleanly", rows[0]["outcome"])
+        self.assertIn("agent to resolve", rows[1]["outcome"])
+        self.assertIn("after resolution", rows[2]["outcome"])
 
 
 class LogTest(Case):

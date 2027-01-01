@@ -114,7 +114,7 @@ if args[:2] == ["pr", "create"]:
     (T / "pr-body").write_text(pathlib.Path(body).read_text() if body else value("--body") or "")
     print(URL)
 elif args[:2] in (["pr", "view"], ["pr", "list"]):
-    found = {{"number": 7, "url": URL}}
+    found = {{"number": 7, "url": URL, "mergeable": "MERGEABLE", "headRefOid": "", "baseRefName": "main"}}
     if args[1] == "list":
         print(json.dumps([found] if pr.exists() else []))
     elif pr.exists():
@@ -313,10 +313,11 @@ class StepHelpers:
         return f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
 
     def ci_case(self, module, *polls, head=HEAD, events=(), record=None, attempt=1, rerun=None, log="NEWLOG boom\n",
-                ci="true"):
+                ci="true", view=None):
         """ci() of a Step with a task folder, a feature folder with `events`, an optional rerun `record`, a fake
         git giving `head` and a fake gh giving each poll's checks in turn, the last one for ever. `rerun` fakes
-        flowy_github.run_gh."""
+        flowy_github.run_gh. `view` is what `gh pr view --json mergeable,headRefOid,baseRefName` gives: None is a
+        MERGEABLE PR at `head`, a dict overrides those fields, "fail" is a failing call."""
         base = pathlib.Path(tempfile.mkdtemp(prefix="flowy-ci-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         feature_dir = base / "feature"
@@ -331,10 +332,20 @@ class StepHelpers:
         step.flow, step.task, step.n, seen = {"pr": 7}, {"attempt": attempt, "worktree": str(base / "wt")}, "3", []
         step.task_dir, step.feature_dir = task_dir, feature_dir
         step.git = lambda *args: head + "\n"
+        step.conclude = False
+        views = []
 
         def gh(*args):
+            if args[:2] == ("pr", "view"):
+                views.append(args)
+                if view == "fail":
+                    return types.SimpleNamespace(stdout="", stderr="gh: boom", returncode=1)
+                fields = {"mergeable": "MERGEABLE", "headRefOid": head, "baseRefName": "main", **(view or {})}
+                return types.SimpleNamespace(stdout=json.dumps(fields), stderr="", returncode=0)
             if args[:2] == ("run", "view"):
                 return types.SimpleNamespace(stdout=log, stderr="", returncode=0)
+            if len(seen) >= 200:  # a wait that never ends fails here instead of hanging
+                raise AssertionError("ci() polled 200 times without a result")
             checks = polls[min(len(seen), len(polls) - 1)]
             seen.append(args)
             return types.SimpleNamespace(stdout=json.dumps(checks), stderr="", returncode=0)
@@ -352,7 +363,7 @@ class StepHelpers:
             result = step.ci()
         record_path = task_dir / ".run" / "ci.json"
         stored = json.loads(record_path.read_text()) if record_path.exists() else None
-        return types.SimpleNamespace(result=result, polls=len(seen), reruns=calls, record=stored)
+        return types.SimpleNamespace(result=result, polls=len(seen), reruns=calls, record=stored, views=len(views))
 
     def ci_run(self, *polls, clock=False, **kw):
         """ci_case with no sleeping: a zero interval, or a fake clock with a 60 s interval."""

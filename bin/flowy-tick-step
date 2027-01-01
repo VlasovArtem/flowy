@@ -17,7 +17,7 @@ from flowy_launch import script_argv
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import flowy_statefile  # noqa: E402
 
-KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
+KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "merge-base", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
 _ACTIONS_LINK = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/actions/runs/(\d+)/job/(\d+)(?:[/?#]|$)", re.I)
 _GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", re.I)
@@ -212,8 +212,9 @@ def parse_signoff(text):
 
 
 class Step:
-    def __init__(self, task_dir, name, targeted=False):
+    def __init__(self, task_dir, name, targeted=False, conclude=False):
         self.targeted = targeted
+        self.conclude = conclude
         self.task_dir = pathlib.Path(task_dir).expanduser().resolve()
         self.feature_dir = self.task_dir.parent.parent
         self.plan_bytes = (self.task_dir / "0_plan.md").read_bytes()
@@ -690,6 +691,9 @@ class Step:
         flowy_tick_report.write_reports(self.task_dir, self.flow, pr=m[2] or f"#{m[1]}")  # now the PR is known
         return "shipped", {"pr": int(m[1])}
 
+    def merge_base(self):
+        raise Failure("merge-base is not implemented")
+
     def gh(self, *args):
         return run([*script_argv(HERE / "flowy"), "gh", "--task-dir", self.task_dir, *args], self.worktree)
 
@@ -1101,6 +1105,7 @@ def main(argv):
     ap.add_argument("--task-dir", required=True)
     ap.add_argument("--name", help="the check of the check kind")
     ap.add_argument("--targeted", action="store_true", help="recheck only touched and previously failed modules")
+    ap.add_argument("--conclude", action="store_true", help="merge-base: the agent resolved the conflicts; commit the merge")
     a = ap.parse_args(argv)
     result = os.environ.pop("FLOWY_RESULT", None)
     for name in ("FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID", "FLOWY_STATE_HOOK"):
@@ -1108,7 +1113,7 @@ def main(argv):
     try:
         if not result:
             raise Failure("FLOWY_RESULT is not set")
-        step = Step(a.task_dir, a.name, a.targeted)
+        step = Step(a.task_dir, a.name, a.targeted, a.conclude)
         os.environ["FLOWY_TASK_DIR"] = str(step.task_dir)
         if step.ws_dir:
             ws_name = feature_workspace(step.feature_dir)[0]

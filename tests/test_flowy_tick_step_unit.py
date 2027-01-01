@@ -48,6 +48,64 @@ import flowy_schedule_inputs  # noqa: E402
 import flowy_tick_report  # noqa: E402
 
 
+class MergeGit:
+    """A scripted git for `merge-base`: what fetch, status, merge, the unmerged listing and MERGE_HEAD answer.
+
+    merge: clean | uptodate | conflict | refused. unmerged: path -> the index stages it has once a merge conflicted.
+    Every call is kept in `calls` (the arguments after `git`)."""
+
+    def __init__(self, gitdir, fetch_ok=True, dirty="", merge="clean", unmerged=None, merging=False, ancestor=False):
+        self.gitdir, self.fetch_ok, self.dirty, self.mode = pathlib.Path(gitdir), fetch_ok, dirty, merge
+        self.unmerged, self.merging, self.ancestor, self.calls = unmerged or {}, merging, ancestor, []
+
+    def named(self, cmd):
+        return [c for c in self.calls if c[0] == cmd]
+
+    def aborted(self):
+        return ["merge", "--abort"] in self.calls
+
+    def __call__(self, args, done):
+        self.calls.append(list(args))
+        cmd = args[0]
+        code_of = {(1, 2, 3): "UU", (2, 3): "AA", (1, 2): "UD", (1, 3): "DU"}
+        if cmd == "fetch":
+            return done(0) if self.fetch_ok else done(128, "", "fatal: unable to access the remote")
+        if cmd == "status":
+            if self.merging:
+                return done(0, "".join(f"{code_of[tuple(st)]} {f}\n" for f, st in self.unmerged.items()))
+            return done(0, self.dirty)
+        if cmd == "rev-parse" and "MERGE_HEAD" in args:
+            if "--git-path" in args:
+                path = self.gitdir / "MERGE_HEAD"
+                path.unlink(missing_ok=True)
+                if self.merging:
+                    path.write_text("abc\n")
+                return done(0, str(path) + "\n")
+            return done(0, "abc\n") if self.merging else done(1)
+        if cmd == "rev-parse":
+            return done(0, "a" * 40 + "\n")
+        if cmd == "merge" and "--abort" in args:
+            self.merging = False
+            return done(0)
+        if cmd == "merge":
+            if self.mode == "conflict":
+                self.merging = True
+                return done(1, "CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts\n")
+            if self.mode == "refused":
+                return done(1, "", "error: The following untracked working tree files would be overwritten by merge:"
+                                   "\n\tnew.txt\nAborting")
+            return done(0, "Already up to date.\n" if self.mode == "uptodate" else "Merge made by the 'ort' strategy.\n")
+        if cmd == "merge-base":
+            return done(0 if self.ancestor else 1)
+        if cmd == "ls-files" and ("-u" in args or "--unmerged" in args):
+            return done(0, "".join(f"100644 {'b' * 40} {n}\t{f}\n" for f, st in self.unmerged.items() for n in st))
+        if cmd == "diff" and any("diff-filter=U" in a for a in args):
+            return done(0, "".join(f"{f}\n" for f in self.unmerged) if self.merging else "")
+        if cmd == "commit":
+            self.merging = False
+        return done(0)
+
+
 class StepDecisionTest(StepHelpers, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="flowy-tickstep-unit-")
@@ -1239,6 +1297,128 @@ missing: visual/r1/list/diff.png"""
             (kind, data), polls = self.ci_step(module, [])
         self.assertEqual((kind, data["cause"]), ("blocked", "metadata"))
         self.assertEqual(polls, module.NO_CHECKS_LIMIT // 60 + 1)
+
+    def test_ci_conflicting_pr_returns_conflict_at_once(self):
+        conflicting = {"mergeable": "CONFLICTING"}
+        for name, checks in (("no checks", []), ("pending", [check_entry("unit-job", "pending")]),
+                             ("passed", [check_entry("unit-job", "pass")]), ("failed", [check_entry("unit-job", "fail")])):
+            with self.subTest(name):
+                case = self.ci_run(checks, clock=True, view=conflicting)
+                kind, data = case.result
+                self.assertEqual(kind, "ci-conflict", case.result)
+                self.assertEqual((str(data["pr"]), data["base"]), ("7", "main"))
+                self.assertIn("main", data["text"])
+                self.assertLessEqual(case.polls, 1)  # no wait to the 600 s limit
+                self.assertEqual((case.reruns, case.record), ([], None))
+
+    def test_ci_unknown_mergeable_keeps_the_limit(self):
+        for name, view in (("UNKNOWN is polled again", {"mergeable": "UNKNOWN"}), ("a failed view", "fail"),
+                           ("conflict of another head", {"mergeable": "CONFLICTING", "headRefOid": OTHER_HEAD})):
+            with self.subTest(name):
+                case = self.ci_run([], clock=True, view=view)
+                kind, data = case.result
+                self.assertEqual((kind, data["cause"]), ("blocked", "metadata"), case.result)
+                self.assertIn("no CI checks reported", data["text"])
+                self.assertEqual(case.polls, 11)  # 600 s at a 60 s interval, as before
+                self.assertEqual(case.views, case.polls)  # the PR is asked at every poll
+        with self.subTest("green checks still pass"):
+            case = self.ci_run([check_entry("unit-job", "pass")], view={"mergeable": "UNKNOWN"})
+            self.assertEqual(case.result[0], "ci-passed", case.result)
+            self.assertEqual(case.views, case.polls)
+
+    # -- merge-base
+
+    def merge_step(self, *args, **git):
+        """(type, data, MergeGit) of `flowy-tick-step merge-base` with git scripted by `git`."""
+        self.make_worktree()
+        fake = MergeGit(self.t, **git)
+
+        def route(cmd, *a, **kw):
+            if pathlib.Path(str(cmd[0])).name == "git":
+                argv = [str(c) for c in cmd]
+                return fake(argv[1:], lambda code, out="", err="": subprocess.CompletedProcess(argv, code, out, err))
+            return self.fake_run(cmd, *a, **kw)
+
+        with mock.patch.object(subprocess, "run", route):
+            kind, data = self.result("merge-base", *args)
+        return kind, data, fake
+
+    def assert_no_push(self, fake):
+        self.assertFalse([c for c in fake.calls if c[0] in ("push", "rebase", "stash", "reset", "checkout")], fake.calls)
+        self.assertFalse([c for c in fake.calls if any(a.startswith("--force") or a == "-f" for a in c)], fake.calls)
+
+    def assert_conflict_block(self, kind, data, reason=""):
+        self.assertEqual((kind, data.get("cause")), ("blocked", "conflict"), (kind, data))
+        self.assertIn("main", data["text"])
+        self.assertIn(reason, data["text"])
+
+    def test_merge_base_clean(self):
+        ci = self.task / ".run" / "ci.json"
+        for mode in ("clean", "uptodate"):
+            with self.subTest(mode):
+                ci.parent.mkdir(exist_ok=True)
+                ci.write_text("{}")
+                kind, data, fake = self.merge_step(merge=mode)
+                self.assertEqual(kind, "base-merged", data)
+                self.assertEqual(data["text"], "conflict: main merged cleanly")
+                self.assertFalse(ci.exists())  # the rerun record belongs to the tree that was merged
+                merges = fake.named("merge")
+                self.assertEqual(len(merges), 1, fake.calls)
+                self.assertIn("origin/main", merges[0])
+                self.assert_no_push(fake)
+
+    def test_merge_base_blocks_and_changes_nothing(self):
+        with self.subTest("fetch fails"):
+            kind, data, fake = self.merge_step(fetch_ok=False)
+            self.assert_conflict_block(kind, data)
+            self.assertFalse(fake.named("merge"), fake.calls)
+            self.assert_no_push(fake)
+        with self.subTest("tracked changes in the worktree"):
+            kind, data, fake = self.merge_step(dirty=" M src/app.py\n")
+            self.assert_conflict_block(kind, data)
+            self.assertFalse(fake.named("merge"), fake.calls)
+            self.assert_no_push(fake)
+        with self.subTest("git refuses the merge"):
+            kind, data, fake = self.merge_step(merge="refused")
+            self.assert_conflict_block(kind, data)
+            self.assertFalse(fake.named("add") + fake.named("commit"), fake.calls)
+            self.assert_no_push(fake)
+        for name, stages, body in (("modify/delete", (1, 2), "x\n"), ("deleted by us", (1, 3), "x\n"),
+                                   ("binary", (1, 2, 3), "\x00\x01 <<<<<<< HEAD\n=======\n>>>>>>> o\n")):
+            with self.subTest(name):
+                self.make_worktree()
+                (self.wt / "a.txt").write_text(body)
+                kind, data, fake = self.merge_step(merge="conflict", unmerged={"a.txt": stages})
+                self.assert_conflict_block(kind, data)
+                self.assertTrue(fake.aborted(), fake.calls)
+                self.assertFalse(fake.named("commit"), fake.calls)
+                self.assert_no_push(fake)
+        with self.subTest("markers left after the agent"):
+            self.make_worktree()
+            (self.wt / "a.txt").write_text("a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n")
+            kind, data, fake = self.merge_step("--conclude", merging=True, unmerged={"a.txt": (1, 2, 3)})
+            self.assert_conflict_block(kind, data)
+            self.assertTrue(fake.aborted(), fake.calls)
+            self.assertFalse(fake.named("commit"), fake.calls)
+            self.assert_no_push(fake)
+
+    def test_merge_base_retry_after_abort_merges_again(self):
+        with self.subTest("no merge in progress and the base not merged: a fresh merge"):
+            kind, data, fake = self.merge_step("--conclude", merge="clean")
+            self.assertEqual(kind, "base-merged", data)
+            self.assertEqual(len(fake.named("merge")), 1, fake.calls)
+            self.assertIn("origin/main", fake.named("merge")[0])
+        with self.subTest("the base is already an ancestor"):
+            kind, data, fake = self.merge_step("--conclude", ancestor=True)
+            self.assertEqual(kind, "base-merged", data)
+            self.assertFalse(fake.named("merge"), fake.calls)
+        with self.subTest("a merge in progress without conclude is handed to the agent again"):
+            self.make_worktree()
+            (self.wt / "a.txt").write_text("a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n")
+            kind, data, fake = self.merge_step(merging=True, unmerged={"a.txt": (1, 2, 3)})
+            self.assertEqual(kind, "merge-conflicted", data)
+            self.assertEqual(data["files"], ["a.txt"])
+            self.assertFalse(fake.named("merge"), fake.calls)  # neither a new merge nor an abort
 
     def test_ci_old_failure_is_rerun_not_reported(self):
         lint = lambda bucket, link: [check_entry("lint-job", bucket, link)]

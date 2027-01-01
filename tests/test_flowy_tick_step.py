@@ -184,6 +184,45 @@ class StepTest(StepHelpers, Fixture, unittest.TestCase):
         self.assertEqual(len(self.lines("created")), 1)
         self.assertEqual(git(self.origin, "rev-parse", BRANCH).stdout, git(self.wt, "rev-parse", "HEAD").stdout)
 
+    def test_merge_base_conflicted_then_concluded(self):
+        self.make_worktree()
+        git(self.wt, "config", "user.name", "T")
+        git(self.wt, "config", "user.email", "t@example.com")
+        (self.wt / "a.txt").write_text("task\n")
+        git(self.wt, "commit", "-qam", "task change")
+        # the base changes the same line and adds another file
+        (self.repo / "a.txt").write_text("base\n")
+        (self.repo / "b.txt").write_text("from base\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "base change")
+        git(self.repo, "push", "-q", "origin", "main")
+        (self.wt / "scratch.txt").write_text("not part of the merge\n")
+        before = git(self.origin, "rev-parse", "--verify", "--quiet", BRANCH, check=False).stdout
+        head = git(self.wt, "rev-parse", "HEAD").stdout
+
+        kind, data = self.result("merge-base")
+        self.assertEqual(kind, "merge-conflicted", data)
+        self.assertEqual(data["files"], ["a.txt"])
+        self.assertIn("a.txt", data["text"])
+        merging = git(self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
+        self.assertEqual(merging.returncode, 0, "the merge stays open for the agent")
+        self.assertIn("<<<<<<<", (self.wt / "a.txt").read_text())
+        self.assertEqual(git(self.wt, "rev-parse", "HEAD").stdout, head)
+
+        (self.wt / "a.txt").write_text("base and task\n")
+        kind, data = self.result("merge-base", "--conclude")
+        self.assertEqual(kind, "base-merged", data)
+        self.assertEqual(data["text"], "conflict: main merged after resolution")
+        parents = git(self.wt, "rev-list", "--parents", "-n", "1", "HEAD").stdout.split()
+        self.assertEqual(len(parents), 3, "HEAD is a merge commit")
+        self.assertEqual((self.wt / "b.txt").read_text(), "from base\n")
+        self.assertEqual(git(self.wt, "ls-files", "scratch.txt").stdout, "")  # the untracked file is not committed
+        self.assertTrue((self.wt / "scratch.txt").exists())
+        self.assertEqual(git(self.wt, "status", "--porcelain", "--untracked-files=no").stdout, "")
+        self.assertNotEqual(git(self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
+        after = git(self.origin, "rev-parse", "--verify", "--quiet", BRANCH, check=False).stdout
+        self.assertEqual(after, before, "nothing is pushed by the merge")
+
     def test_ci_green(self):
         self.ci_setup([check_entry("lint-job", "pass"), check_entry("unit-job", "pass")])
         self.assertEqual(self.result("ci")[0], "ci-passed")
