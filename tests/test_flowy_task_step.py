@@ -1013,6 +1013,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
             shutil.move(str(self.feature), str(home / "workspaces" / "owner" / "features" / "demo"))
             self.feature = home / "workspaces" / "owner" / "features" / "demo"
             self.task = self.feature / "tasks" / "3"
+            write_state(self.feature, read_state(self.feature, home=self.root), home=self.root)  # the folder moved
             write_executable(self.bindir / "git",
                              f'if [ "$1" = "push" ]; then echo "$*|$KEEP|$GH_TOKEN" >> "{self.push_log}"; fi\n'
                              f'exec "{REAL_GIT}" "$@"\n')

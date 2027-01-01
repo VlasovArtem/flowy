@@ -671,6 +671,8 @@ def apply_needs(fdir):
 def pass_over(fdir, current, n, task, again, failed):
     """One task of a pass; a broken task is added to `failed` and never stops the others."""
     try:
+        if flowy_events.active_flow(task) and current.get("approval_required") and not current.get("plan_approval"):
+            return  # an adopted feature: nothing continues before the developer approves again
         if not flowy_events.active_flow(task):
             drop_needs(fdir, n, question_needs(current, n))
             # a closed task or an old attempt: only its leftover sessions still need a pass
@@ -878,6 +880,8 @@ def check_start(fdir, n, inputs):
     flow = flowy_events.active_flow(task)
     if flow and flow.get("step") not in flowy_events.ENDED_STEPS:
         raise TickError(f"task {n} is already running")
+    if current.get("approval_required") and not current.get("plan_approval"):  # an adopted feature: every start waits
+        raise TickError("plan approval not recorded: answer the approve-plan need first")
     if stage == "todo":
         for dep in dependencies(fdir, current, n):
             if tasks.get(dep, {}).get("stage") not in ("merged", "released"):
@@ -885,7 +889,7 @@ def check_start(fdir, n, inputs):
         for need in current.get("needs", []):
             if need["id"] in ("approve-plan", "plan-ok"):
                 raise TickError(f"the plan waits for approval ({need['id']})")
-        if (current.get("origin") != "automation" and current.get("approval_required")
+        if (current.get("approval_required")
                 and not current.get("plan_approval")):
             raise TickError("plan approval not recorded: answer the approve-plan need first")
         msg = flowy_approval.away_refusal(fdir, current)
@@ -1373,6 +1377,12 @@ def main(argv):
         return 2
     try:
         fdir = find_feature(argv[0])
+        foreign = argv[1:2] != ["--wait"] and (fdir / "state.json").exists() and flowy_statefile.is_foreign(fdir)
+        if foreign and len(argv) == 1:
+            print(f"flowy-tick: {flowy_statefile.adopt_line(fdir)}", file=sys.stderr)
+            return 0
+        if foreign:
+            raise TickError(flowy_statefile.adopt_line(fdir))
         if pr_round:
             return start_round(fdir, *pr_round)
         if len(argv) == 2:

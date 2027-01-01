@@ -18,6 +18,7 @@ from tests.test_board_screens import (agterm, board, notes, open_task, screen_na
 sys.path.insert(0, str(ROOT / "tui"))
 import headless  # noqa: E402
 import board_model  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 PLAN = ("# Plan\n\n## Tasks\n\n| # | Title | Deps | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
         "| 2 | a | - | main | standard | feature/x/2-a |\n")
@@ -101,6 +102,17 @@ class Launch:
 
 
 class HeadlessTests(unittest.TestCase):
+    def test_foreign_feature_is_not_started(self):
+        launch = Launch(self)
+        launch.st["_foreign"] = True
+        launch.st["tasks"]["3"] = {"branch": "feature/x/3-b", "base": "main", "runner": "tick"}
+        line = flowy_statefile.adopt_line(launch.F)
+        self.assertEqual(line, "feat: not taken over on this device: run flowy-state feat adopt")
+        for n in (2, 3):  # a model task and a tick task
+            with self.subTest(task=n), launch.patched(), mock.patch.object(headless, "WAIT_LIMIT", 0.2):
+                self.assertEqual(headless.start_headless(launch.st, n, "r1", {"task": n, "force": False}), (False, line))
+        self.assertEqual((launch.runs, launch.popens, launch.state_calls), ([], [], []))
+
     def test_headless_launch_argv_cwd_env(self):
         bin_ = pathlib.Path(agterm.ROOT)
         for relative in (False, True):

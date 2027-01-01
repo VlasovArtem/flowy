@@ -118,7 +118,7 @@ class LinkedWorkflowTest(unittest.TestCase):
         self.feature = self.orders_ws / "features" / "ORD-12_limits"
         self.feature.mkdir(parents=True)
         (self.feature / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
-        write_state(self.feature, {"stage": "planning", "tasks": {}})
+        write_state(self.feature, {"stage": "planning", "tasks": {}}, home=self.home)
 
         self.events = self.root / "events.jsonl"
         self.env = {
@@ -134,7 +134,7 @@ class LinkedWorkflowTest(unittest.TestCase):
             write_exec(binary, FAKE_AGENT)
             self.env[f"FLOWY_{provider.upper()}_BIN"] = str(binary)
         global_accounts = self.home / ".config" / "flowy" / "accounts.json"
-        global_accounts.parent.mkdir(parents=True)
+        global_accounts.parent.mkdir(parents=True, exist_ok=True)
         global_accounts.write_text(json.dumps({
             "claude": ["default"],
             "codex": ["default", str(self.backup)],

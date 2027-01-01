@@ -97,6 +97,42 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(len(result.changes), 1, result.changes)
         self.assertIn("task 1: merged", result.changes[0])
 
+    def test_foreign_feature_gets_no_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            coord_dir = pathlib.Path(tmp) / "features" / "c"
+            (coord_dir / "inbox").mkdir(parents=True)
+            (coord_dir / "inbox" / "in-1.json").write_text("{}")
+            tasks = {"1": {"stage": "todo", "runner": "tick"}}
+
+            def state(argv, kwargs):
+                if "claim-next" in argv:
+                    return 0, '{"picks": [{"task": 1}], "requests": [], "needs": []}', ""
+                return 0, "ok\n", ""
+
+            def features(foreign):
+                return [feature("a", tasks=tasks, _foreign=foreign),
+                        feature("c", repo="o/c", engine="coordinator", _foreign=foreign, _dir=coord_dir)]
+
+            for foreign in (False, True):
+                with self.subTest(foreign=foreign):
+                    fake = FakeRun(state=state)
+                    with mock.patch.object(agterm, "trigger_tick", autospec=True, return_value="") as tick, \
+                            mock.patch.object(agterm, "start_coordinator", autospec=True, return_value="") as coord:
+                        result = self.tick(features(foreign), fake)
+                    synced = sorted(state_feature(argv) for argv, _ in fake.state_calls if "sync" in argv)
+                    dry = [argv for argv, _ in fake.state_calls if "--dry-run" in argv]
+                    self.assertEqual(result.failures, [])
+                    if foreign:
+                        self.assertEqual(synced, ["a"])  # a foreign tick feature still syncs
+                        self.assertEqual(dry, [])
+                        tick.assert_not_called()
+                        coord.assert_not_called()
+                    else:
+                        self.assertEqual(synced, ["a", "c"])
+                        self.assertEqual(len(dry), 1)
+                        tick.assert_called_once()
+                        coord.assert_called_once()
+
     def test_sync_tick_collects_drafts(self):
         prs = ('[{"number": 1, "state": "OPEN", "mergedAt": null, "isDraft": true},'
                ' {"number": 2, "state": "OPEN", "mergedAt": null, "isDraft": false},'

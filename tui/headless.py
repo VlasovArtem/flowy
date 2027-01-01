@@ -362,6 +362,8 @@ def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str
     A tick task goes to `start_tick` instead.
 
     Blocks: call from a thread worker. Sets no stage; the coordinator's branch step does."""
+    if st.get("_foreign"):
+        return False, flowy_statefile.adopt_line(pathlib.Path(st["_dir"]))
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     task_dir = feature_dir / "tasks" / str(n)
     try:

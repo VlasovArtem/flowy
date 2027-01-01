@@ -369,6 +369,8 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
 
 def resume(feature, workspace, repo, agents, home, config, selectors=(None, None, None, None)):
     planning, execution, saved_agent, saved_orch = selectors
+    if (feature / "state.json").exists() and flowy_statefile.is_foreign(feature):
+        raise ValueError(flowy_statefile.adopt_line(feature))
     roster = agents
     run_dir = feature / ".run"
     run_dir.mkdir(exist_ok=True)

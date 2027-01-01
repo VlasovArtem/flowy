@@ -367,7 +367,7 @@ class TickFlowTest(unittest.TestCase):
             with self.subTest(stage):
                 state = self.w.read()
                 state["stage"] = stage
-                write_state(self.w.feature, state)
+                write_state(self.w.feature, state, home=self.w.t)
                 before = path.read_bytes()
                 self.assertIn(stage, self.w.refused().stderr)
                 self.assertEqual(path.read_bytes(), before)

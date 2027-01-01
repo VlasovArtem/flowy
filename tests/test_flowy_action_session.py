@@ -321,6 +321,7 @@ class SessionBase(events.EventCase):
         moved = features / self.dir.name
         shutil.move(str(self.dir), str(moved))
         self.dir = moved
+        self.patch_state()  # the folder moved: record its new real path in the local file
         patcher = mock.patch.object(run_tests, "ACTION", str(flowy_bin / "flowy-action"))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -740,6 +741,7 @@ class SessionTest(SessionBase):
         renamed = self.dir.parent / name
         self.dir.rename(renamed)
         self.dir = renamed
+        self.patch_state()  # the folder moved: record its new real path in the local file
         aid = self.new_task("1")
         fields = self.session_fields(*self.done_steps())
         self.assert_recorded(self.finish(self.launch("1", aid, fields)), "1", aid, "branch-ready", {})

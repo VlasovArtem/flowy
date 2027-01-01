@@ -155,9 +155,9 @@ class SessionBase(Fixture):
     def set_step(self, step):
         """Write the flow step of task 3 into state.json (no tick runs meanwhile)."""
         path = self.feature / "state.json"
-        data = read_state(self.feature)
+        data = read_state(self.feature, home=self.t)
         data["tasks"]["3"]["flow"]["step"] = step
-        write_state(self.feature, data)
+        write_state(self.feature, data, home=self.t)
 
     def close_task(self):
         plan = self.state("close", "--task", "3", "--dry-run").stdout
@@ -238,9 +238,9 @@ class TickSessionTest(SessionBase, unittest.TestCase):
     def set_task(self, **fields):
         """Set fields of task 3 in state.json (no tick runs meanwhile)."""
         path = self.feature / "state.json"
-        data = read_state(self.feature)
+        data = read_state(self.feature, home=self.t)
         data["tasks"]["3"].update(fields)
-        write_state(self.feature, data)
+        write_state(self.feature, data, home=self.t)
 
     def test_close_logs_stay(self):
         """Boundary: the real flowy-task-view snapshot and a session closed through the agtermctl process."""

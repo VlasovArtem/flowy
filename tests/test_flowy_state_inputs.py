@@ -800,7 +800,8 @@ class EngineRefusalTest(Rig):
         self.save(make_state(engine))
         before = self.bytes()
         r = subprocess.run([sys.executable, "-I", str(BIN / "flowy-coordinator"), str(self.fdir)],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, HOME=str(self.tmp / "home")))
         return r, before
 
     def test_coordinate_refuses_any_other_engine(self):
@@ -832,7 +833,7 @@ class ClaimNextApprovalTest(Rig):
         with mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "claim-next"]), \
                 mock.patch.object(module.flowy_schedule_inputs, "runner", return_value="tick"), \
                 mock.patch.object(module.flowy_schedule_inputs, "cap", return_value=2), \
-                mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", "")}, clear=True), \
+                mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}, clear=True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 module.main()

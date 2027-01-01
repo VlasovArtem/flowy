@@ -9,6 +9,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
                                                records when as top-level orchestrator_since
+  adopt                                        take over a feature committed on another device (a terminal, not in an agent session)
   stage <stage>                                feature stage: todo planning decomposition in-progress
                                                release-ready released closed
                                                (released and closed are not set here: use release / close)
@@ -233,7 +234,7 @@ KNOWN_COMMANDS = {
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt", "pause",
     "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
-    "approve", "reject", "approval-round",
+    "approve", "reject", "approval-round", "adopt",
 }
 
 
@@ -1002,7 +1003,7 @@ def refuse_flow(cmd, reason):
 
 def approval_refusal(st):
     """Why a new feature may not start work yet, or None."""
-    if st.get("origin") == "automation" or not st.get("approval_required") or st.get("plan_approval"):
+    if not st.get("approval_required") or st.get("plan_approval"):
         return None
     return "plan approval not recorded: answer the approve-plan need first"
 
@@ -1380,6 +1381,8 @@ def flow_continue(fdir, st, n, done=None):
         refuse(f"task {n} is not registered")
     if task.get("stage") in TERMINAL_TASK:
         refuse(f"task {n} is {task['stage']}")
+    if msg := approval_refusal(st):  # an adopted feature waits for the developer's approval before any new attempt
+        refuse(msg)
     events = flowy_events.read_events(fdir)
     stored = task.get("flow")
     repair_decision_line("flow-continue", fdir, n, stored, events)
@@ -3026,6 +3029,132 @@ def main():
 ROLE = None  # the --role of this run (orchestrator/coordinator/session)
 
 
+def refuse_foreign_start(fdir, cmd, args):
+    """A foreign feature (committed on another device) starts nothing and keeps no machine value of this device."""
+    if PREVIEW or not flowy_statefile.is_foreign(fdir):
+        return
+    machine = (cmd in ("orchestrator", "coordinator", "session")
+               or (cmd == "task" and any(kv.partition("=")[0] in ("session", "worktree") for kv in args[1:])))
+    if cmd in ("request", "flow-start", "flow-continue", "flow-pr-round") or machine:
+        print(flowy_statefile.adopt_line(fdir), file=sys.stderr)
+        sys.exit(1)
+    if cmd == "claim-next":
+        print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args == ["--dry-run"] else "[]")
+        sys.exit(0)
+
+
+def adopt_summary(fdir, st):
+    """The lines `adopt` prints before it asks: what stays, what closes and what becomes startable."""
+    lines = []
+    pa = st.get("plan_approval")
+    if isinstance(pa, dict):
+        kept = pa.get("approver") == "developer"
+        lines.append(f"approval: {pa.get('approver')} at {pa.get('ts')} "
+                     + ("(kept)" if kept else "(dropped: approve the plan again here)"))
+    else:
+        lines.append("approval: none")
+    opened = [r for r in st.get("requests") or [] if isinstance(r, dict) and r.get("status") == "open"]
+    for r in opened:
+        lines.append(f"request: {r.get('id')} {r.get('kind')} task {(r.get('payload') or {}).get('task')} (closed)")
+    if not opened:
+        lines.append("request: none")
+    tasks = st.get("tasks") or {}
+    active = []
+    for n, t in tasks.items():
+        flow = flowy_events.active_flow(t) if isinstance(t, dict) else None
+        if flow and flow.get("step") != "done":
+            active.append(f"active flow: task {n} at {flow.get('step')}")
+    lines += active or ["active flow: none"]
+    ready = [f"ready: task {n}" for n, t in tasks.items()
+             if isinstance(t, dict) and (t.get("stage") or "todo") == "todo"
+             and all((tasks.get(str(d)) or {}).get("stage") in ("merged", "released") for d in t.get("depends") or [])]
+    lines += ready or ["ready: none"]
+    return lines
+
+
+UNKNOWN_OWNER = ("flowy-state: {name}: git could not tell whether this device owns state.json; "
+                 "nothing was written, try again once git works")
+
+
+def run_adopt(fdir, args):
+    name = fdir.name
+    if args:
+        die("adopt")
+    if not (fdir / "state.json").exists():
+        die("no state.json: run init first")
+    refusal = flowy_away.operator_refusal()
+    if refusal:
+        print(f"flowy-state: adopt: {refusal}", file=sys.stderr)
+        sys.exit(1)
+    if flowy_statefile.status(fdir) == "corrupt":
+        print(f"flowy-state: {flowy_statefile.local_path(fdir)} cannot be read: fix or delete it; nothing was written",
+              file=sys.stderr)
+        sys.exit(1)
+    if flowy_statefile.status(fdir) == "unknown":
+        print(UNKNOWN_OWNER.format(name=name), file=sys.stderr)
+        sys.exit(1)
+    if not flowy_statefile.is_foreign(fdir):
+        print(f"{name}: already taken over on this device")
+        return
+    if coordinator_lock_held(fdir):
+        print("flowy-state: adopt: a coordinator holds the feature: stop it first", file=sys.stderr)
+        sys.exit(1)
+    st = flowy_statefile.load(fdir)
+    shown = adopt_summary(fdir, st)
+    for line in shown:
+        print(line)
+    try:
+        typed = input("Type yes to take it over: ")
+    except (EOFError, KeyboardInterrupt):
+        typed = None
+    if typed != "yes":
+        print("flowy-state: adopt: not confirmed; nothing changed", file=sys.stderr)
+        sys.exit(1)
+    with open(fdir / ".state.lock", "w") as lock:
+        lock_exclusive(lock)
+        cfd = os.open(fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            try:
+                fcntl.flock(cfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("flowy-state: adopt: a coordinator holds the feature: stop it first", file=sys.stderr)
+                sys.exit(1)
+            if flowy_statefile.status(fdir) == "unknown":
+                print(UNKNOWN_OWNER.format(name=name), file=sys.stderr)
+                sys.exit(1)
+            if not flowy_statefile.is_foreign(fdir):
+                print(f"{name}: already taken over on this device")
+                return
+            st = flowy_statefile.load(fdir)
+            if adopt_summary(fdir, st) != shown:
+                print("flowy-state: adopt: the feature changed while you were asked; nothing changed: run adopt again",
+                      file=sys.stderr)
+                sys.exit(1)
+            before = set(st)
+            for r in st.get("requests") or []:
+                if isinstance(r, dict) and r.get("status") == "open":
+                    flowy_schedule.end_request(r, closed="adopted on another device: request it again here")
+            pa = st.get("plan_approval")
+            if isinstance(pa, dict) and pa.get("approver") != "developer":
+                st.pop("plan_approval", None)
+                pa = None
+            if not isinstance(pa, dict) and (st.get("origin") == "automation" or "plan_approval" in before):
+                st["approval_required"] = True
+                st["needs"] = [n for n in st.get("needs") or [] if n.get("id") != "approve-plan"]
+                st["needs"].append({"id": "approve-plan", "text": "approve the plan again: the feature was adopted "
+                                    "from another device", "task": None, "since": now()})
+                add_plan_author(st)
+            try:
+                flowy_statefile.save(fdir, st, durable=stored_engine(fdir) == COORDINATOR, adopting=True)
+                flowy_statefile.adopt(fdir)
+            except flowy_statefile.StateFileError as e:
+                print(f"flowy-state: {e}", file=sys.stderr)
+                sys.exit(1)
+        finally:
+            os.close(cfd)
+    print(f"adopted: {name}")
+
+
 def dispatch(fdir, cmd, args):
     if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
@@ -3036,6 +3165,10 @@ def dispatch(fdir, cmd, args):
         print(f"flowy-state: {flowy_statefile.local_path(fdir)} cannot be read: fix or delete it; nothing was written",
               file=sys.stderr)
         sys.exit(1)
+    if cmd == "adopt":  # never an inbox input
+        run_adopt(fdir, args)
+        return
+    refuse_foreign_start(fdir, cmd, args)
     if cmd == "init" and "--origin" in args:  # before the coordinator dispatch: an existing feature is refused too
         oi = args.index("--origin")
         if oi + 1 < len(args) and args[oi + 1] == "automation":

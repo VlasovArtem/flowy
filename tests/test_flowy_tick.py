@@ -315,9 +315,9 @@ class TickTest(Fixture, unittest.TestCase):
 
     def set_task(self, **fields):
         path = self.feature / "state.json"
-        state = read_state(self.feature)
+        state = read_state(self.feature, home=self.t)
         state["tasks"]["3"].update(fields)
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.t)
 
     def refused(self, *args, process=False):
         if process:
@@ -342,11 +342,11 @@ class TickTest(Fixture, unittest.TestCase):
         self.fresh()
         self.configure(runner, max_fixes, steps, legacy=legacy)
         path = self.feature / "state.json"
-        state = read_state(self.feature)
+        state = read_state(self.feature, home=self.t)
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
             state["tasks"]["3"].pop(key, None)
         state["tasks"]["3"]["stage"] = "todo"
-        write_state(self.feature, state)
+        write_state(self.feature, state, home=self.t)
         (self.feature / "events.jsonl").unlink(missing_ok=True)
 
     def snapshot(self):
@@ -354,7 +354,7 @@ class TickTest(Fixture, unittest.TestCase):
         return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""  # raw-state-ok
 
     def needs(self):
-        return read_state(self.feature)["needs"]
+        return read_state(self.feature, home=self.t)["needs"]
 
     def asked(self, need_id):
         """Wait until the flow waits for the developer under `need_id` and every runner ended."""
@@ -481,6 +481,7 @@ class TickTest(Fixture, unittest.TestCase):
         os.rename(self.ws_dir, real)
         link.symlink_to(real)
         self.ws_dir, self.feature, self.task = link, link / "features" / "demo", link / "features" / "demo" / "tasks" / "3"
+        write_state(self.feature, read_state(self.feature, home=self.t), home=self.t)  # the folder moved
         self.behave(branch=["wait"])
         self.tick()
         self.until(lambda: self.agents() == ["branch"], "the branch agent")
@@ -495,6 +496,7 @@ class TickTest(Fixture, unittest.TestCase):
             handle.write("\nname: b\n")
         link.symlink_to(real)
         self.ws_dir, self.feature, self.task = link, link / "features" / "demo", link / "features" / "demo" / "tasks" / "3"
+        write_state(self.feature, read_state(self.feature, home=self.t), home=self.t)  # the folder moved
         self.env["FLOWY_WS"] = "b"
         self.behave(branch=["wait"])
         self.tick()
