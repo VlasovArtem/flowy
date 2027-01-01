@@ -33,26 +33,38 @@ def report_reason(rel):
     return None
 
 
-def read_text(path):
+def read_text(path, errors=None):
+    """(text, signature) of a regular UTF-8 file; (None, None) when skipped. An open failure goes to `errors`."""
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
+            return None, None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if errors is not None and not isinstance(e, FileNotFoundError):
+            errors.append(str(path))
+        return None, None
     with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return None, None
         data = f.read()
     if b"\0" in data:
-        return None
+        return None, None
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8"), (st.st_ino, st.st_size, st.st_mtime_ns)
     except UnicodeDecodeError:
-        return None
+        return None, None
 
 
-def files(fdir):
+def files(fdir, errors=None):
+    """[(rel, text, signature)] of the shared text files; unreadable folders and files go to `errors`."""
     out = []
-    for root, dirs, names in os.walk(fdir, followlinks=False):
+
+    def onerror(e):
+        if errors is not None:
+            errors.append(str(getattr(e, "filename", fdir)))
+
+    for root, dirs, names in os.walk(fdir, followlinks=False, onerror=onerror):
         rroot = os.path.relpath(root, fdir)
         rroot = "" if rroot == "." else rroot.replace(os.sep, "/")
         dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d))
@@ -61,52 +73,91 @@ def files(fdir):
             rel = (rroot + "/" + n).lstrip("/")
             if flowy_paths.is_local(rel):
                 continue
-            text = read_text(os.path.join(root, n))
+            text, sig = read_text(os.path.join(root, n), errors)
             if text is not None:
-                out.append((rel, text))
-    return sorted(out)
+                out.append((rel, text, sig))
+    return sorted(out, key=lambda x: x[0])
 
 
 def lock(path, nonblocking_only=False):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    """flock `path` exclusively; None when busy. Raises OSError when `path` is a symlink or not a regular file."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
     try:
-        timeout = float(os.environ.get("FLOWY_STATE_LOCK_TIMEOUT", "5"))
-    except ValueError:
-        timeout = 5.0
-    if nonblocking_only or not math.isfinite(timeout) or timeout < 0:
-        timeout = 0.0 if nonblocking_only else 5.0
-    deadline = time.monotonic() + timeout
-    while True:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                os.close(fd)
-                return None
-            time.sleep(0.05)
-
-
-def write(fdir, rel, new):
-    path = fdir / rel
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode):
-        return False
-    real = pathlib.Path(os.path.realpath(path.parent))
-    if real != fdir and fdir not in real.parents:
-        return False
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(new)
-        os.chmod(tmp, stat.S_IMODE(st.st_mode))
-        os.replace(tmp, path)
+            timeout = float(os.environ.get("FLOWY_STATE_LOCK_TIMEOUT", "5"))
+        except ValueError:
+            timeout = 5.0
+        if nonblocking_only or not math.isfinite(timeout) or timeout < 0:
+            timeout = 0.0 if nonblocking_only else 5.0
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    return None
+                time.sleep(0.05)
     except BaseException:
         try:
-            os.unlink(tmp)
+            os.close(fd)
         except OSError:
             pass
         raise
+
+
+def write(fdir, rel, new, sig):
+    """Replace `rel` under `fdir` through directory descriptors opened without following links. False when the
+    file changed since it was read (`sig`), is not a regular file or a path part is a link."""
+    parts = rel.split("/")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    dfd = os.open(fdir, flags)
+    try:
+        for part in parts[:-1]:
+            nfd = os.open(part, flags, dir_fd=dfd)
+            os.close(dfd)
+            dfd = nfd
+        name = parts[-1]
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_size, st.st_mtime_ns) != sig:
+            return False
+        tmp = f".{name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
+                os.fchmod(f.fileno(), stat.S_IMODE(st.st_mode))
+            st2 = os.stat(name, dir_fd=dfd, follow_symlinks=False)  # the last look before the replace
+            if (st2.st_ino, st2.st_size, st2.st_mtime_ns) != sig:
+                os.unlink(tmp, dir_fd=dfd)
+                return False
+            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+            raise
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(dfd)
+
+
+def safe_state(fdir):
+    """True when state.json and state.local.json are absent or regular files (never a link or a FIFO)."""
+    for n in ("state.json", "state.local.json"):
+        try:
+            if not stat.S_ISREG(os.lstat(fdir / n).st_mode):
+                return False
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
     return True
 
 
@@ -120,11 +171,14 @@ def main(argv):
         return 2
     if argv[0] == "check":
         bad = False
-        for rel, text in files(fdir):
+        errors = []
+        for rel, text, _ in files(fdir, errors):
             for line, hp in flowy_paths.home_paths(text):
                 print(f"{rel}:{line}: {hp}")
                 bad = True
-        return 1 if bad else 0
+        for e in errors:
+            print(f"flowy-portable: cannot read {e}: scan incomplete", file=sys.stderr)
+        return 1 if bad or errors else 0
     held = []
     try:
         return fix(fdir, held)
@@ -134,20 +188,21 @@ def main(argv):
 
 
 def fix(fdir, held):
-    sl = lock(fdir / ".state.lock")
-    if sl is None:
-        print("flowy-portable: lock busy: .state.lock")
-        return 1
-    held.append(sl)
-    cl = fdir / "coordinator.lock"
-    if cl.exists():
-        c = lock(cl, nonblocking_only=True)
-        if c is None:
-            print("flowy-portable: a coordinator runs this feature: stop it first")
+    for name, msg in ((".state.lock", "flowy-portable: lock busy: .state.lock"),
+                      ("coordinator.lock", "flowy-portable: a coordinator runs this feature: stop it first")):
+        try:
+            fd = lock(fdir / name, nonblocking_only=name != ".state.lock")
+        except OSError as e:
+            print(f"flowy-portable: unsafe lock file {name}: {e}")
             return 1
-        held.append(c)
+        if fd is None:
+            print(msg)
+            return 1
+        held.append(fd)
     left = False
-    for rel, text in files(fdir):
+    errors = []
+    safe = safe_state(fdir)
+    for rel, text, sig in files(fdir, errors):
         hits = flowy_paths.home_paths(text)
         if not hits:
             continue
@@ -159,11 +214,19 @@ def fix(fdir, held):
             continue
         parts = rel.split("/")
         task = parts[1] if len(parts) > 2 and parts[0] == "tasks" else None
-        new = flowy_paths.home_to_tilde(flowy_paths.to_portable(text, flowy_paths.feature_roots(fdir, task=task)))
-        if new != text and write(fdir, rel, new):
+        roots = flowy_paths.feature_roots(fdir, state=None if safe else {}, task=task)
+        new = flowy_paths.home_to_tilde(flowy_paths.to_portable(text, roots))
+        if new == text:
+            continue
+        if write(fdir, rel, new, sig):
             for line, _ in hits:
                 print(f"fixed {rel}:{line}")
-    return 1 if left else 0
+        else:
+            print(f"flowy-portable: {rel} changed or is unsafe: not rewritten, run fix again")
+            left = True
+    for e in errors:
+        print(f"flowy-portable: cannot read {e}: scan incomplete")
+    return 1 if left or errors else 0
 
 
 if __name__ == "__main__":

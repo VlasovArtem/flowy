@@ -173,7 +173,7 @@ def _home_re(home=None):
         alts.append(re.escape(h))
     alts.append("/" + "Users" + "/[A-Za-z0-9._-]+")
     alts.append("/" + "home" + "/[A-Za-z0-9._-]+")
-    alts.append("/" + "root")
+    alts.append("/" + "root(?=/|$)")
     return re.compile(r"(?<![A-Za-z0-9._~/$-])(?:" + "|".join(alts) + r")(?=/|[^A-Za-z0-9._-]|$)")
 
 
@@ -205,6 +205,8 @@ def is_local(rel):
     if not parts:
         return False
     if _LOCAL_PARTS.intersection(parts):
+        return True
+    if len(parts) > 2 and parts[0] == "tasks" and is_local("/".join(parts[2:])):
         return True
     r = "/".join(parts)
     if r.startswith("validate/logs/"):

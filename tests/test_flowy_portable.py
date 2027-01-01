@@ -160,6 +160,35 @@ class PortableTest(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertEqual((self.fdir / "log.md").read_text(), "~/x\n")
 
+    def test_task_local_files_and_unsafe_locks(self):
+        h = self.h
+        for rel in ("tasks/1/validate/logs/unit.log", "tasks/1/cost/s.json"):
+            self.put(rel, f"{h}/x\n")
+        rc, out = self.run_main("fix", str(self.fdir))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.fdir / "tasks/1/cost/s.json").read_text(), f"{h}/x\n")
+        self.assertEqual((self.fdir / "tasks/1/validate/logs/unit.log").read_text(), f"{h}/x\n")
+        outside = self.tmp / "outside.lock"
+        (self.fdir / ".state.lock").unlink(missing_ok=True)
+        (self.fdir / ".state.lock").symlink_to(outside)
+        rc, out = self.run_main("fix", str(self.fdir))
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(outside.exists())
+
+    def test_write_refuses_changed_file_and_linked_dir(self):
+        mod = load()
+        p = self.put("log.md", f"{self.h}/x\n")
+        st = os.lstat(p)
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        p.write_text(f"{self.h}/x\nmore\n")
+        self.assertFalse(mod.write(self.fdir, "log.md", "~/x\n", sig))
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "result.md").write_text("keep")
+        (self.fdir / "d").symlink_to(out)
+        self.assertFalse(mod.write(self.fdir, "d/result.md", "bad", (0, 0, 0)))
+        self.assertEqual((out / "result.md").read_text(), "keep")
+
 
 if __name__ == "__main__":
     unittest.main()
