@@ -113,7 +113,7 @@ class CiWorkflowTest(unittest.TestCase):
                     if any(st.get("name") == "Install browser" for st in job.get("steps", []))]
         self.assertEqual(sorted(installs), ["all-tests", "browser"])
         self.assertEqual(self.step("Browser tests", "browser").get("run", "").strip(),
-                         "tests/run-parallel tests.test_flowy_visual_capture")
+                         "tests/run-parallel tests.test_flowy_visual_capture tests.test_flowy_visual_run")
         self.assertIn("browser", self.job("ci").get("needs", []))
 
     def test_all_tests_job_is_scheduled_and_fails_visibly(self):

@@ -101,7 +101,7 @@ jobs:
 
       - name: Browser tests
         shell: bash
-        run: tests/run-parallel tests.test_flowy_visual_capture
+        run: tests/run-parallel tests.test_flowy_visual_capture tests.test_flowy_visual_run
 
   ci:
     runs-on: ubuntu-24.04

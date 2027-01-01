@@ -207,7 +207,7 @@ ALL_ONLY = frozenset((
 ))
 # The files that launch a real browser. The `browser` CI job runs them and the integration partitions pass
 # `--without-browser`, so only that job installs Chromium (ADR 0056).
-BROWSER_FILES = frozenset(("test_flowy_visual_capture",))
+BROWSER_FILES = frozenset(("test_flowy_visual_capture", "test_flowy_visual_run"))
 MIXED_UNIT_TESTS = {
     "test_docs_cost": ("CostDocsTest.test_docs_mention_cost_flags", "CostDocsTest.test_skill_prints_phase_binds",
                        "CostDocsTest.test_docs_state_bind_rule"),
