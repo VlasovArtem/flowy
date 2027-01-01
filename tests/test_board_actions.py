@@ -1064,6 +1064,46 @@ class ActionsTest(BoardCase):
             webrev.assert_not_called()
 
 
+class ForeignSpawnTest(unittest.TestCase):
+    """spawn_orchestrator, plan_request and spawn_pr_fixer start nothing in a foreign feature (AC-8 a)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fdir = pathlib.Path(self.tmp.name) / "feat"
+        self.fdir.mkdir()
+        (self.fdir / "state.json").write_text("{}")
+        self.st = {"feature": "feat", "_dir": self.fdir, "_ws": "ws", "repo": self.tmp.name,
+                   "tasks": {"1": {"pr": 5}}}
+
+    def foreign(self, value):
+        p = mock.patch.object(agterm.flowy_statefile, "is_foreign", autospec=True, return_value=value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_spawn_orchestrator_refuses_foreign_feature(self):
+        self.foreign(True)
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", "spawned"))
+        got = agterm.spawn_orchestrator("ws", self.st, self.fdir / "brief.md", run=run)
+        self.assertEqual(got, (None, agterm.flowy_statefile.adopt_line(self.fdir)))
+        run.assert_not_called()
+
+    def test_plan_request_and_pr_fixer_refuse_foreign_feature(self):
+        self.foreign(True)
+        line = agterm.flowy_statefile.adopt_line(self.fdir)
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", "spawned"))
+        self.assertEqual(agterm.plan_request(self.st, "r1", run=run), (None, line))
+        self.assertEqual(agterm.spawn_pr_fixer("ws", self.st, "1", run=run), (None, line))
+        run.assert_not_called()
+        self.assertEqual(sorted(p.name for p in self.fdir.rglob("*")), ["state.json"])
+
+    def test_adopted_feature_still_spawns(self):
+        self.foreign(False)
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+        agterm.spawn_orchestrator("ws", self.st, self.fdir / "brief.md", run=run)
+        run.assert_called()
+
+
 class SendIfLiveTest(unittest.TestCase):
     """agterm.send_if_live: the orchestrator state.json records, only while it is live, and never a new one."""
 
