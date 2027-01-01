@@ -398,9 +398,11 @@ class NoStateWriteTest(Case):
         self.feature()
         before = (self.F / "state.json").read_bytes()  # raw-state-ok
         done = self.run_state("close")
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("coordinator", done.stderr)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("close needs --dry-run or --expect", done.stderr)
+        self.assertNotIn("engine coordinator", done.stderr)
         self.assertEqual((self.F / "state.json").read_bytes(), before)  # raw-state-ok
+        self.assertEqual(list((self.F / "inbox").glob("*")) if (self.F / "inbox").is_dir() else [], [])
 
 
 class NoWriteAttemptTest(Case):
@@ -511,36 +513,46 @@ class HookTest(Case):
 class CoordinatorScreenTest(BoardCase):
     SPEC = {"alpha": {"feat": {"engine": "coordinator", "stage": "in-progress",
                                "tasks": {"1": {"stage": "merged", "title": "a"}}}}}
-    REFUSAL = "flowy-state: close: not available for a feature with engine coordinator"
+    YAML = "name: alpha\ncleanup:\n  delete_worktree: true\n  delete_local_branch: true\n  delete_remote_branch: true\n"
+    DIGEST = "a" * 64
 
     async def test_cleanup_is_not_applicable_and_close_says_why(self):
         self.real_cleanup_status()
         calls = []
+        plan = {"hash": "abc", "settings": {}, "warnings": [], "items": [
+            {"task": "1", "kind": "local_branch", "target": "feature/x/1-a", "sha": "a" * 40, "action": "delete",
+             "reason": "", "ignored": []}]}
 
         def run(fdir, cmd, *args, **kwargs):
             calls.append((cmd, *args))
-            return state_result("", 1, self.REFUSAL)
+            if cmd == "cleanup" and "--dry-run" in args:
+                return state_result(json.dumps(plan) + "\n")
+            if cmd == "close":
+                return state_result(f"gh issue close 12 -R o/r\nexpect {self.DIGEST}\n")
+            return state_result("ok\n")
 
-        with workspaces(self.SPEC), mock.patch.object(board.agterm, "run_flowy_state", side_effect=run):
+        with workspaces(self.SPEC) as root, mock.patch.object(board.agterm, "run_flowy_state", side_effect=run):
+            (root / "alpha" / "flowy.yaml").write_text(self.YAML, encoding="utf-8")
             async with board.Board().run_test(size=(143, 34)) as pilot:
                 await open_feature(pilot)
                 await settle(pilot)
                 app = pilot.app
-                self.assertIn("n/a (coordinator)", static_text(app))
-                self.assertEqual([c for c in calls if c[0] == "cleanup"], [])  # no `cleanup --status`, no toast
-                self.assertEqual(notes(app), [])
+                self.assertNotIn("n/a (coordinator)", static_text(app))
+                self.assertIn(("cleanup", "--status"), calls)
                 await pilot.press("c")
                 await settle(pilot)
-                self.assertEqual(notes(app), ["cleanup: n/a (coordinator)"])
-                self.assertEqual(screen_name(app), "FeatureScreen")
-                self.assertEqual([c for c in calls if c[0] == "cleanup"], [])
+                self.assertNotIn("cleanup: n/a (coordinator)", notes(app))
+                self.assertEqual(screen_name(app), "CleanupDialog")
+                await pilot.press("escape")
+                await settle(pilot)
                 await pilot.press("X")
                 await settle(pilot)
                 self.assertEqual(screen_name(app), "CloseDialog")
                 text = static_text(app)
-                self.assertIn("not available for a feature with engine coordinator", text)
-                self.assertIn("follow-up", text)
-                self.assertEqual([c for c in calls if c[0] == "close"], [])
+                self.assertIn("gh issue close 12", text)
+                self.assertNotIn("not available for a feature with engine coordinator", text)
+                self.assertFalse(app.screen.query_one("#close").disabled)
+                self.assertIn(("close", "--dry-run"), calls)
 
 
 # The files of bin/ and tui/ that may write a feature's state.json, and why. A new writer fails the test below until

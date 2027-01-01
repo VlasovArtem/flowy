@@ -14,9 +14,10 @@ from unittest import mock
 from tests.fakes import FakeClock
 from tests.helpers import BIN, register_workspace, write_exec
 from tests.state_inproc import run_state as run_inproc
-from tests.state_helper import read_state, write_state
+from tests.state_helper import play_coordinator, read_state, write_state
 
 sys.path.insert(0, str(BIN))
+import flowy_wake  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
 SCRIPT = str(BIN / "flowy-state")
@@ -111,7 +112,9 @@ print(val)
 """
 
 
-class CloseTest(unittest.TestCase):
+class CloseHelpers:
+    """The fixture and the helpers of the close tests (a mixin: the test classes below add unittest.TestCase)."""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -317,6 +320,9 @@ class CloseTest(unittest.TestCase):
         p = self.fake / "ctl.log"
         return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
+
+
+class CloseTest(CloseHelpers, unittest.TestCase):
     # AC-4
     def test_close_dry_run_feature_lines(self):
         self.write_state()
@@ -802,3 +808,145 @@ class TokenEnvTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+COORDINATOR = {"seen": [], "outbox": [], "timers": [], "seq": 0, "cap": 2,
+               "config": {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["a"]}}
+
+
+class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
+    """A coordinator feature: the caller does the outward actions, state.json changes only through inputs."""
+
+    def setUp(self):
+        super().setUp()
+        self.inputs = []  # (op, number of gh mutations so far, data) of each input the fake coordinator took
+        self.last = None  # the bytes of state.json after the last input: the caller must never change them
+        patch = mock.patch.object(flowy_wake, "start", side_effect=self.coordinate)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def raw(self):
+        return (self.dir / "state.json").read_bytes()  # raw-state-ok
+
+    def coordinate(self, fdir):
+        self.assertEqual(self.raw(), self.last, "the caller wrote state.json")
+        for event in play_coordinator(fdir):
+            self.inputs.append((event["data"]["op"], len(self.mutations()), event["data"]))
+        self.last = self.raw()
+
+    def feature(self, tasks=None, **fields):
+        fields.setdefault("feature", self.dir.name)  # the coordinator rejects an input of another feature
+        self.write_state(tasks, engine="coordinator", coordinator=dict(COORDINATOR), requests=[], **fields)
+        self.last = self.raw()
+        self.inputs.clear()
+        self.clear_log()
+
+    def ops(self):
+        return [op for op, _, _ in self.inputs]
+
+    def test_feature_and_task_close_send_hold_then_record_and_write_no_state(self):
+        with self.subTest("feature"):
+            self.feature()
+            r = self.close(reason="r")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.splitlines()[-1], "ok")
+            self.assertEqual(self.verbs(), ["pr close 6", "issue close 12", "issue close 13", "issue close 10",
+                                            "issue comment 10"])
+            self.assertEqual(self.ops(), ["close-hold", "close"])
+            self.assertEqual([n for _, n, _ in self.inputs], [0, 5])  # hold before the first call, record after the last
+            hold, record = self.inputs[0][2], self.inputs[1][2]
+            self.assertEqual((hold["tasks"], hold["feature"]), (["2", "3"], True))
+            self.assertEqual((record["tasks"], record["feature"], record["reason"]), (["2", "3"], True, "r"))
+            st = self.state()
+            self.assertEqual([st["tasks"][n]["stage"] for n in "123"], ["merged", "closed", "closed"])
+            self.assertEqual((st["stage"], st["close_reason"]), ("closed", "r"))
+            self.assertNotIn("closing", st["coordinator"])
+            self.assertEqual(self.closed_sessions(), [{"target": "S2", "stage": "closed"},
+                                                      {"target": "S0", "stage": "closed"}])
+            self.assertEqual(self.raw(), self.last)
+        with self.subTest("task"):
+            self.feature()
+            r = self.close("--task", "2", reason="r")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.splitlines()[-1], "ok")
+            self.assertEqual(self.verbs(), ["pr close 6", "issue close 12", "issue comment 12"])
+            self.assertEqual(self.ops(), ["close-hold", "close"])
+            self.assertEqual([n for _, n, _ in self.inputs], [0, 3])
+            self.assertEqual((self.inputs[0][2]["tasks"], self.inputs[0][2]["feature"]), (["2"], False))
+            self.assertEqual((self.inputs[1][2]["task"], self.inputs[1][2]["reason"]), ("2", "r"))
+            st = self.state()
+            self.assertEqual([st["tasks"][n]["stage"] for n in "123"], ["merged", "closed", "todo"])
+            self.assertEqual(st["tasks"]["2"]["close_reason"], "r")
+            self.assertEqual(st["stage"], "in-progress")
+            self.assertEqual(self.closed_sessions(), [{"target": "S2", "stage": "in-progress"}])
+            self.assertEqual(self.raw(), self.last)
+        with self.subTest("every task merged"):
+            self.feature({1: {"stage": "merged", "pr": 5, "issue": 11, "branch": "feature/x/1"}})
+            r = self.close(reason="r")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.ops(), ["close-hold", "close"])
+            self.assertEqual([d["tasks"] for _, _, d in self.inputs], [[], []])
+            st = self.state()
+            self.assertEqual((st["stage"], st["tasks"]["1"]["stage"]), ("closed", "merged"))
+        with self.subTest("a merged PR is refused"):
+            tasks = self.tasks()
+            tasks[1]["stage"] = "pr-review"  # PR 5 is MERGED on GitHub
+            self.feature(tasks)
+            for args in (["--dry-run"], ["--expect", "0" * 64]):
+                r = self.run_state("close", "--task", "1", *args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("PR #5 is merged, run sync", r.stderr)
+                self.assertEqual((self.mutations(), self.inputs, self.raw()), ([], [], self.last))
+                self.assertFalse((self.dir / "inbox").is_dir() and list((self.dir / "inbox").iterdir()))
+        with self.subTest("a wrong hash"):
+            self.feature()
+            r = self.run_state("close", "--expect", "0" * 64)
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn("actions changed since dry-run", r.stderr)
+            self.assertEqual((self.mutations(), self.inputs, self.raw()), ([], [], self.last))
+            self.assertFalse((self.dir / "inbox").is_dir() and list((self.dir / "inbox").iterdir()))
+
+    def test_a_failed_gh_call_releases_the_hold_and_a_rerun_finishes(self):
+        self.feature()
+        self.gh(fail={"issue close 13": "boom 13"})
+        r = self.close()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"\AFAILED gh issue close 13 .*: boom 13\n\Z")
+        self.assertEqual(self.verbs(), ["pr close 6", "issue close 12", "issue close 13"])
+        self.assertEqual(self.ops(), ["close-hold", "close-release"])
+        self.assertIn("issue close 13", self.inputs[1][2]["reason"])
+        self.assertEqual(self.closed_sessions(), [])
+        st = self.state()
+        self.assertNotIn("closing", st["coordinator"])
+        self.assertEqual([st["tasks"][n]["stage"] for n in "23"], ["pr-review", "todo"])
+        self.assertEqual(self.raw(), self.last)
+        self.gh(pr={"6": "CLOSED"}, issue={"12": "CLOSED"})
+        self.clear_log()
+        self.inputs.clear()
+        r = self.close(reason="again")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.verbs(), ["issue close 13", "issue close 10", "issue comment 10"])
+        self.assertEqual(self.ops(), ["close-hold", "close"])
+        st = self.state()
+        self.assertEqual(([st["tasks"][n]["stage"] for n in "23"], st["stage"]), (["closed", "closed"], "closed"))
+        self.assertNotIn("closing", st["coordinator"])
+
+    def test_the_close_task_answer_of_a_dep_need_closes_through_close(self):
+        need = {"id": "dep-3", "text": "task 3 depends on closed task 1", "task": "3", "since": OLD, "reply": "board"}
+        tasks = {1: {"stage": "closed"}, 3: {"stage": "todo", "issue": 13, "depends": [1]}}
+        self.feature(tasks, needs=[dict(need)])
+        r = self.run_state("answer", "dep-3", "--", "close task 3")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+        self.assertEqual(self.verbs(), ["issue close 13", "issue comment 13"])
+        self.assertEqual(self.comment(13), "closed from the flowy board")
+        self.assertEqual(self.ops(), ["close-hold", "close"])
+        self.assertEqual([d["tasks"] for _, _, d in self.inputs], [["3"], ["3"]])
+        st = self.state()
+        self.assertEqual(st["tasks"]["3"]["stage"], "closed")
+        self.assertEqual([n["id"] for n in st["needs"]], [])
+        self.assertEqual(self.raw(), self.last)
+        self.feature(tasks, needs=[dict(need)])
+        r = self.run_state("answer", "dep-3", "--", "drop dependency")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+        self.assertEqual((self.ops(), self.gh_log()), (["answer"], []))
+        self.assertEqual(self.state()["tasks"]["3"]["depends"], [])

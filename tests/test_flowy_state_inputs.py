@@ -28,6 +28,7 @@ from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
+import flowy_cleanup  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_statefile  # noqa: E402
@@ -511,13 +512,57 @@ class CoordinatorFeatureTest(Rig):
             with self.subTest(cmd=cmd):
                 self.assertFalse(module.run_as_input(self.fdir, cmd, args))
 
-    def test_the_automatic_cleanup_is_skipped_and_the_writing_ones_are_refused(self):
-        code, out, err, _ = self.call(self.fdir, "cleanup", "--auto", "--budget", "5", write_state=forbidden)
-        self.assertEqual((code, out.strip()), (0, "skipped: coordinator feature"))
-        for args in (("cleanup", "--status"), ("cleanup", "--expect", "abc"), ("close",)):
-            code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
-            self.assertEqual(code, 1, args)
-            self.assertIn("coordinator", err)
+    def test_cleanup_runs_in_the_caller_and_records_through_one_input(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        state = make_state(repo=str(repo))
+        state["tasks"]["1"].update(stage="merged", worktree="/w/1")
+        self.save(state)
+        before = self.bytes()
+        records = ({"1": {"status": "done", "reason": "", "items": {}}}, {"status": "done", "reason": ""})
+        planned = types.SimpleNamespace(warnings=[], errors=[], failed=False, hash="h", items=[], feature_pr=None)
+
+        def execute(fdir, result, deps, log, **kw):
+            deps.update_state(lambda st: st["tasks"]["1"].update(worktree="") or True)
+            return []
+
+        def run(*args, env=None):
+            self.seen.clear()
+            self.started.clear()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(flowy_cleanup, "load_settings", autospec=True,
+                                                      return_value=types.SimpleNamespace(auto=True)))
+                stack.enter_context(mock.patch.object(flowy_cleanup, "has_targets", autospec=True, return_value=True))
+                plan = stack.enter_context(mock.patch.object(flowy_cleanup, "plan", autospec=True,
+                                                             return_value=planned))
+                stack.enter_context(mock.patch.object(flowy_cleanup, "execute", autospec=True, side_effect=execute))
+                stack.enter_context(mock.patch.object(flowy_cleanup, "status_of", autospec=True, return_value=records))
+                stack.enter_context(mock.patch.object(flowy_cleanup, "render", return_value="the plan"))
+                got = self.call(self.fdir, "cleanup", *args, play=self.answer(self.fdir), env=env,
+                                write_state=forbidden)
+            return got, plan
+
+        for args in (("--auto", "--budget", "5"), ("--status",), ("--expect", "h")):
+            with self.subTest(args=args):
+                (code, out, err, _), plan = run(*args)
+                self.assertEqual(code, 0, err)
+                plan.assert_called()
+                [got] = self.seen
+                self.assertEqual((got["type"], got["data"]["op"]), ("state-change", "cleanup"))
+                self.assertEqual(got["data"]["feature"], records[1])
+                self.assertEqual(got["data"]["tasks"], records[0])
+                self.assertEqual(got["data"]["worktrees"], {"1": "/w/1"} if args != ("--status",) else {})
+                self.assertEqual((self.inbox(), self.bytes()), ([], before))
+        with self.subTest("dry run"):
+            (code, out, err, _), plan = run("--dry-run")
+            self.assertEqual((code, self.seen, self.inbox(), self.bytes()), (0, [], [], before))
+        for args in (("--auto",), ("--expect", "h")):
+            with self.subTest(agent=args):
+                (code, out, err, _), plan = run(*args, env={"CLAUDECODE": "1"})
+                self.assertEqual(code, 2, err)
+                self.assertIn("refused inside an agent session", err)
+                plan.assert_not_called()
+                self.assertEqual((self.seen, self.inbox(), self.started, self.bytes()), ([], [], [], before))
 
     def test_no_outcome_in_time_fails_and_keeps_the_input(self):
         before = self.bytes()
@@ -575,12 +620,17 @@ class CoordinatorFeatureTest(Rig):
         for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
                      ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x"),
                      ("event-done", "x"), ("attempt", "1"), ("event", "--done", "n1", "{}"),
-                     ("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x"), ("request", "add-task", "{}", "--planner", "s1")):
+                     ("request", "add-task", "{}", "--planner", "s1")):
             with self.subTest(args=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
                 self.assertNotEqual(code, 0)
                 self.assertIn("coordinator", err)
                 self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
+        for args in (("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x")):
+            with self.subTest(runs=args):
+                code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertNotIn("not available for a feature with engine coordinator", err)
+                self.assertEqual((self.inbox(), self.bytes()), ([], before))
 
     def test_stall_branch_is_a_no_op_for_a_coordinator_feature(self):
         before = self.bytes()

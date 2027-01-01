@@ -776,7 +776,12 @@ def _op_init(run, data):
         _op_budget(run, data)
 
 
-OPS = {"init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_not_implemented(run, data):
+    run.outcome(False, "not implemented")
+
+
+OPS = {"close-hold": _op_not_implemented, "close": _op_not_implemented, "close-release": _op_not_implemented,
+       "cleanup": _op_not_implemented, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
