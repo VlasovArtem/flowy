@@ -1581,6 +1581,22 @@ class PlanFactTest(unittest.TestCase):
                     self.assertEqual((task["flow"]["config"], task.get("plan_hash")),
                                      (heavy, "h2") if fresh else (CONFIG, "old"))
 
+    def test_a_retry_with_other_reviewers_reviews_again_with_all_of_them(self):
+        fast = self.level(CONFIG, "fast", ["a"])
+        heavy = self.level(CONFIG, "heavy", ["a", "b", "c"])
+        review = {"kind": "review", "name": "a", "id": "old.0", "status": "pending", "timeout": 30}
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "blocked", "count": 3, "open": [], "config": fast,
+                "before": {"feature": "f", "task": "1", "attempt": 1, "step": "review", "count": 3, "round": 1,
+                           "open": [review]}}
+        state = state_with(flow, 1, "blocked")
+        state["tasks"]["1"]["flow"]["config"] = fast
+        state["coordinator"]["plans"] = {"1": {"hash": "h2", "config": heavy}}
+        new, commands = step(state, request("req-1", "retry", task=1), NOW)
+        launched = [c["name"] for c in kinds(commands, "launch")]
+        self.assertEqual(sorted(launched), ["a", "b", "c"])
+        self.assertEqual(sorted(a["name"] for a in new["tasks"]["1"]["flow"]["open"]), ["a", "b", "c"])
+        self.assertEqual(new["tasks"]["1"]["flow"]["count"], 3)
+
     def test_a_start_request_with_worktree_false_is_refused_with_a_reason(self):
         state = state_with()
         state["coordinator"]["config"] = CONFIG

@@ -182,7 +182,7 @@ class Rig(unittest.TestCase):
     def inbox(self, fdir=None):
         return flowy_inbox.list_inputs((fdir or self.fdir) / "inbox")
 
-    def answer(self, fdir, ok=True, reason=None, mutate=None, value=None):
+    def answer(self, fdir, ok=True, reason=None, mutate=None, value=None, retry=False):
         """The fake coordinator: takes every input of the inbox, writes its outcome."""
         def play():
             for path in self.inbox(fdir):
@@ -193,6 +193,8 @@ class Rig(unittest.TestCase):
                 body = {"ok": ok} if ok else {"ok": False, "reason": reason or "refused"}
                 if value and ok:
                     body["value"] = value
+                if retry:
+                    body["retry"] = True
                 folder = fdir / "outcome"
                 folder.mkdir(exist_ok=True)
                 (folder / f"{event['id']}.json").write_text(json.dumps(body) + "\n")
@@ -405,6 +407,12 @@ class CoordinatorFeatureTest(Rig):
         code, out, err, _ = self.call(self.fdir, "answer", ACTION, "second", play=self.answer(self.fdir))
         self.assertEqual((code, out), (1, ""))
         self.assertIn("no answer is expected", err)
+
+    def test_an_answer_whose_preparation_failed_can_be_answered_again(self):
+        self.call(self.fdir, "answer", ACTION, "first", play=self.answer(self.fdir, False, "no Files table", retry=True))
+        code, out, err, _ = self.call(self.fdir, "answer", ACTION, "second", play=self.answer(self.fdir))
+        self.assertEqual((code, out, err), (0, "second\n", ""))
+        self.assertEqual([e["id"] for e in self.seen][0], self.seen[1]["id"])
 
     def test_a_scoped_sync_is_checked_as_today_and_then_refused(self):
         model = self.tmp / "m" / "features" / FEATURE

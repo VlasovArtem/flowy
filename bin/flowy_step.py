@@ -347,6 +347,28 @@ def _start(run, n, task, payload):
     run.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
 
 
+def _reviews_again(new, actions, config, old_config, event_id):
+    """A resumed flow copies its open review actions; with another reviewer list (the plan changed) the review round
+    starts again with the new reviewers, so that no reviewer is skipped before ship. Returns the actions to launch."""
+    reviews = [a for a in new.get("open", []) if a.get("kind") == "review"]
+    if not reviews:
+        return actions
+    names = [*config.get("reviewers", []), *(["design"] if (new.get("visual") or {}).get("screens") else [])]
+    if (old_config or {}).get("reviewers") == config.get("reviewers"):
+        return actions
+    if new.get("continuation"):
+        raise ValueError("the reviewers changed while a review question is open: answer it first")
+    template = {k: v for k, v in reviews[0].items() if k not in ("id", "name", "status")}
+    others = [a for a in new["open"] if a.get("kind") != "review"]
+    opened = [dict(template, name=name, id=f"{event_id}.{i}", status="pending") for i, name in enumerate(names)]
+    for i, a in enumerate(others):
+        opened.append(dict(a, id=f"{event_id}.{len(names) + i}"))
+    new["open"] = opened
+    new["count"] = len(opened)
+    new.pop("findings", None)
+    return [dict(a) for a in opened]
+
+
 def _retry(run, n, task):
     stored = _active(task)
     if stored is None:
@@ -356,6 +378,7 @@ def _retry(run, n, task):
     try:
         flowy_flow.check(flow, config)
         new, actions = flowy_flow.resume(flow, stored.get("before"), attempt, run.eid(n), config)
+        actions = _reviews_again(new, actions, config, stored.get("config"), run.eid(n))
         flowy_flow.check(new, config)
     except ValueError as exc:
         _reject(f"task {n}: {exc}")
