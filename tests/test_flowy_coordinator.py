@@ -434,6 +434,21 @@ class LoopStartTest(LoopCase):
         self.assertEqual(rig.loop().run(), 0)
         self.assertEqual(len([e for e in flowy_events.read_events(rig.fdir) if e["id"] == want]), 1)
 
+    def test_a_recovered_result_that_breaks_its_schema_rule_is_refused(self):
+        rig = self.crashed_after_save()
+        a1 = rig.state()["tasks"]["1"]["flow"]["open"][0]["id"]
+        folder = flowy_actions.action_dir(rig.fdir, "1", a1)
+        folder.mkdir(parents=True)
+        (folder / "claim.json").write_text("{}")
+        (folder / "result.json").write_text(json.dumps({"type": "branch-ready", "data": {"cause": 5}}))
+        self.assertTrue(rig.loop().facts(rig.state())[a1]["refused"])
+        self.assertEqual(rig.loop().run(), 0)
+        want = flowy_step._short("recover-", a1)
+        lines = [e for e in flowy_events.read_events(rig.fdir) if e["id"] == want]
+        self.assertEqual([(e["type"], e["task"]) for e in lines], [("agent-exited", "1")])
+        self.assertIn("rejected", lines[0]["data"])
+        self.assertNotIn("branch-ready", [e["type"] for e in flowy_events.read_events(rig.fdir)])
+
     def test_start_recovers_and_launches_nothing_before_the_plan_approval(self):
         rig = self.crashed_after_save()
         state = rig.state()
@@ -824,7 +839,7 @@ while gate and not (here / gate).exists():
     time.sleep(0.02)
 PASS = {"branch": ("branch-ready", {}), "tests": ("tests-written", {}), "red": ("red-ok", {}),
         "commit-tests": ("committed", {}), "implement": ("implemented", {}), "generate": ("generated", {}),
-        "check": ("checks-passed", {}), "gate": ("checks-passed", {"result": "GATE-OK"}),
+        "check": ("checks-passed", {"result": "OK"}), "gate": ("checks-passed", {"result": "GATE-OK"}),
         "fix": ("fixed", {"unresolved": []}), "commit": ("committed", {}), "review": ("review-done", {"findings": []}),
         "ci": ("ci-passed", {}), "final": ("final-checked", {"ok": True}), "ship": ("shipped", {"pr": 100 + int(n)}),
         "decider": ("decided", {"decision": "ask", "text": "which fixture?"})}
@@ -833,6 +848,10 @@ marker = here / f"asked-{n}"
 if kind == "implement" and n in cfg.get("ask", []) and not marker.exists():
     marker.write_text("x")
     typ, data = "question", {"k": 1, "text": "which fixture?"}
+bad = here / "bad-decider"
+if kind == "decider" and cfg.get("bad_decider") and not bad.exists():
+    bad.write_text("x")
+    data = {"decision": "plan", "plan": {"answer": "x"}}
 pathlib.Path(os.environ["FLOWY_RESULT"]).write_text(json.dumps({"type": typ, "data": data}))
 '''
 
@@ -939,6 +958,30 @@ class RealCoordinatorTest(RealCase):
         self.assertEqual(len(implemented), len(set(implemented)))
         log = self.agent_lines()
         self.assertEqual(len(log), len(set(log)))  # the agent was not started again
+
+    def test_a_bad_decider_result_after_a_killed_coordinator_relaunches_the_decider(self):
+        script = self.make(ask=["1"], gate={"decider:1": "go"}, bad_decider=True)
+        self.addCleanup(self.end_woken)
+        first = self.start(script, FLOWY_WAKE="on")
+        self.wait_for(lambda: any(line.startswith("decider ") for line in self.agent_lines()))  # held at its gate
+        first.send_signal(signal.SIGKILL)
+        first.wait()
+        (self.fdir / "go").write_text("")  # the decider ends while no coordinator runs; its nested result wakes one
+        self.wait_for(lambda: len([x for x in self.agent_lines() if x.startswith("decider ")]) == 2
+                      and self.state()["tasks"]["1"]["flow"]["step"] == "waiting")
+        self.wait_for(lambda: not flowy_wake.lock_held(self.fdir))
+        self.assertEqual(len(self.procs), 1)
+        state = self.state()
+        self.assertEqual(state["tasks"]["1"]["flow"]["step"], "waiting")
+        deciders = [x.split()[1] for x in self.agent_lines() if x.startswith("decider ")]
+        self.assertEqual(len(deciders), 2)
+        self.assertEqual(len(set(deciders)), 2)
+        events = flowy_events.read_events(self.fdir)
+        exited = [e for e in events if e["type"] == "agent-exited"]
+        self.assertEqual(len(exited), 1)
+        self.assertIn("rejected", exited[0]["data"])
+        self.assertEqual(exited[0]["id"], flowy_events.action_event_id("1", exited[0]["attempt"], deciders[0], "result"))
+        self.assertEqual(len([e for e in events if e["type"] == "decided"]), 1)  # only the valid second one
 
     def end_woken(self):
         """The coordinator that the result woke is not a child of the test: end its agents, wait for its lock."""
