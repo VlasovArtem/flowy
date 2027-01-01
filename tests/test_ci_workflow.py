@@ -65,6 +65,11 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn("workflow_dispatch", on)
         self.assertNotIn("pull_request_target", on)
 
+    def test_a_new_push_cancels_only_the_same_pull_requests_run(self):
+        concurrency = self.wf.get("concurrency", {})
+        self.assertEqual(concurrency.get("group"), "ci-${{ github.event.pull_request.number || github.run_id }}")
+        self.assertIs(concurrency.get("cancel-in-progress"), True)
+
     def test_runner_and_both_blocking_test_commands(self):
         self.assertEqual(self.job().get("runs-on"), "ubuntu-24.04")
         self.assertEqual(self.job("integration").get("runs-on"), "ubuntu-24.04")
