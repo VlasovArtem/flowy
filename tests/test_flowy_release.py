@@ -1,5 +1,6 @@
 """Tests for bin/flowy-release."""
 import importlib.util
+import json
 import os
 import pathlib
 import subprocess
@@ -8,7 +9,7 @@ import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
 
-from tests.helpers import BIN, write
+from tests.helpers import BIN, load_version_module, write, write_exec
 from tests.test_flowy_version import CL, sec
 
 
@@ -18,6 +19,32 @@ def load_release_module():
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+GREEN = '{"name": "ci", "status": "completed", "conclusion": "success"}\n'
+GH_STUB = """#!{python}
+import json, pathlib, subprocess, sys
+tmp = pathlib.Path({tmp!r})
+argv = sys.argv[1:]
+with open(tmp / "gh.log", "a") as f:
+    f.write(json.dumps(argv) + "\\n")
+cfg = json.loads((tmp / "gh.json").read_text())
+if argv[:1] == ["api"]:
+    key = "api"
+elif argv[:2] == ["release", "view"]:
+    key = "view"
+elif argv[:2] == ["release", "create"]:
+    key = "create"
+    r = subprocess.run(["git", "ls-remote", "origin", "refs/tags/v1.2.0"], capture_output=True, text=True)
+    (tmp / "create.remote").write_text(r.stdout)
+else:
+    sys.stderr.write("stub gh: unexpected call\\n")
+    sys.exit(9)
+c = cfg[key]
+sys.stdout.write(c.get("out", ""))
+sys.stderr.write(c.get("err", ""))
+sys.exit(c.get("rc", 0))
+"""
 
 
 class ReleaseTest(unittest.TestCase):
@@ -41,6 +68,37 @@ class ReleaseTest(unittest.TestCase):
         write(self.root, "CHANGELOG.md", CL(sec("1.2.0", ["run flowy init"]), sec("1.1.0", ["none"], "2026-02-01")))
         self.commit("release 1.2.0")
         self.git(self.root, "remote", "add", "origin", str(self.origin))
+        self.publish()
+        self.gh_bin = self.tmp / "bin"
+        self.gh_log = self.tmp / "gh.log"
+        write_exec(self.gh_bin / "gh", GH_STUB.format(python=sys.executable, tmp=self.tmp))
+        self.env["PATH"] = f"{self.gh_bin}{os.pathsep}{os.environ['PATH']}"
+        self.gh_config()
+
+    def publish(self):
+        """Push main to the bare origin, as a release commit is before it is tagged."""
+        self.git(self.root, "push", "origin", "main")
+
+    def gh_config(self, **answers):
+        """Answers of the stub gh: api (check runs), view, create; each {"rc", "out", "err"}."""
+        cfg = {"api": {"out": GREEN}, "view": {"rc": 1, "err": "release not found\n"}, "create": {}}
+        cfg.update(answers)
+        (self.tmp / "gh.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    def gh_calls(self):
+        if not self.gh_log.exists():
+            return []
+        return [json.loads(line) for line in self.gh_log.read_text(encoding="utf-8").splitlines()]
+
+    def reset(self):
+        self.doCleanups()
+        self.setUp()
+
+    def move_origin_main(self):
+        clone = self.tmp / "mover"
+        self.git(self.tmp, "clone", str(self.origin), str(clone))
+        self.git(clone, "commit", "--allow-empty", "-m", "moved")
+        self.git(clone, "push", "origin", "main")
 
     def git(self, cwd, *args):
         r = subprocess.run(["git", "-C", str(cwd), *args], env=self.env, capture_output=True, text=True, timeout=60)
@@ -109,8 +167,21 @@ class ReleaseTest(unittest.TestCase):
 
     def test_release_push(self):
         out = self.ok("--push")
-        self.assertEqual(out.splitlines(), [f"tagged v1.2.0 at {self.sha()}", "pushed v1.2.0"])
+        self.assertEqual(out.splitlines(), [f"tagged v1.2.0 at {self.sha()}", "pushed v1.2.0",
+                                            "released v1.2.0 on GitHub"])
         self.assertEqual(self.git(self.origin, "rev-parse", "v1.2.0"), self.git(self.root, "rev-parse", "v1.2.0"))
+        calls = self.gh_calls()
+        self.assertEqual([c[0] if c[0] == "api" else " ".join(c[:2]) for c in calls],
+                         ["api", "release view", "release create"])
+        self.assertIn("--paginate", calls[0])
+        self.assertEqual(calls[1][2], "v1.2.0")
+        body = load_version_module().changelog_body((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), "1.2.0")
+        self.assertIn("run flowy init", body)
+        self.assertEqual(calls[2][2], "v1.2.0")
+        self.assertIn("--verify-tag", calls[2])
+        self.assertIn("--title=flowy 1.2.0", calls[2])
+        self.assertIn(f"--notes={body}", calls[2])
+        self.assertIn("refs/tags/v1.2.0", (self.tmp / "create.remote").read_text())
 
     def test_release_push_failure_keeps_tag(self):
         self.hook()
@@ -124,15 +195,134 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.release("--push").returncode, 2)
         before = self.git(self.root, "rev-parse", "v1.2.0")
         hook.unlink()
-        self.assertEqual(self.ok("--push"), "pushed v1.2.0\n")
+        self.assertEqual(self.ok("--push").splitlines()[0], "pushed v1.2.0")
         self.assertEqual(self.git(self.origin, "rev-parse", "v1.2.0"), before)
         self.assertEqual(self.git(self.root, "rev-parse", "v1.2.0"), before)
 
     def test_release_push_retry_already_on_origin(self):
         self.ok("--push")
         before = self.git(self.root, "rev-parse", "v1.2.0")
-        self.assertEqual(self.ok("--push"), "pushed v1.2.0 (already on origin)\n")
+        self.gh_log.unlink(missing_ok=True)
+        self.gh_config(api={"out": '{"name": "ci", "status": "completed", "conclusion": "failure"}\n'},
+                       view={"rc": 0, "out": '{"tagName": "v1.2.0"}\n'})
+        self.move_origin_main()
+        self.assertEqual(self.ok("--push").splitlines(),
+                         ["pushed v1.2.0 (already on origin)", "GitHub Release v1.2.0 already exists"])
         self.assertEqual(self.git(self.root, "rev-parse", "v1.2.0"), before)
+        self.assertEqual([" ".join(c[:2]) for c in self.gh_calls()], ["release view"])
+
+    def test_release_refuses_unless_origin_main(self):
+        def ahead():
+            self.commit("ahead")
+
+        def main_absent():
+            self.git(self.origin, "update-ref", "-d", "refs/heads/main")
+
+        def tag_not_on_origin_main_moved():
+            self.git(self.root, "tag", "-a", "-m", "flowy 1.2.0", "v1.2.0")
+            self.move_origin_main()
+
+        cases = [(ahead, m) for m in ((), ("--dry-run",), ("--push",))]
+        cases += [(main_absent, m) for m in ((), ("--dry-run",), ("--push",))]
+        cases += [(tag_not_on_origin_main_moved, ("--push",))]
+        for i, (arrange, args) in enumerate(cases):
+            with self.subTest(case=arrange.__name__, args=args):
+                if i:
+                    self.reset()
+                arrange()
+                before = self.tags()
+                origin_before = self.tags(self.origin)
+                self.assert_refused(self.release(*args), "HEAD is not origin/main")
+                self.assertEqual(self.tags(), before)
+                self.assertEqual(self.tags(self.origin), origin_before)
+                self.assertNotIn("release create", [" ".join(c[:2]) for c in self.gh_calls()])
+
+    def test_ci_problem(self):
+        mod = load_release_module()
+
+        def run(name, status="completed", conclusion="success"):
+            return {"name": name, "status": status, "conclusion": conclusion}
+
+        for runs in ([run("ci"), run("lint", conclusion="skipped"), run("docs", conclusion="neutral")],
+                     [run("ci", conclusion="skipped"), run("ci")],
+                     [run("ci")]):
+            with self.subTest(runs=runs):
+                self.assertIsNone(mod.ci_problem(runs))
+        for runs, word in (([run("ci"), run("slow", "in_progress", None)], "slow"),
+                           ([run("ci"), run("queued-one", "queued", None)], "queued-one"),
+                           ([run("ci"), run("lint", conclusion="failure")], "lint"),
+                           ([run("ci", conclusion="failure")], "ci"),
+                           ([run("ci", conclusion="cancelled")], "ci"),
+                           ([run("ci", conclusion="skipped")], "ci"),
+                           ([run("lint")], "ci"),
+                           ([], "ci"),
+                           ([run("ci", conclusion="skipped"), run("ci", conclusion="skipped")], "ci")):
+            with self.subTest(runs=runs):
+                problem = mod.ci_problem(runs)
+                self.assertIsInstance(problem, str)
+                self.assertIn(word, problem)
+
+    def test_release_refuses_unless_ci_green(self):
+        red = GREEN + '{"name": "lint", "status": "completed", "conclusion": "failure"}\n'
+        pending = GREEN + '{"name": "slow", "status": "in_progress", "conclusion": null}\n'
+        cases = [
+            ("failed run", {"out": red}, "CI"),
+            ("pending run", {"out": pending}, "CI"),
+            ("no ci run", {"out": '{"name": "lint", "status": "completed", "conclusion": "success"}\n'}, "CI"),
+            ("gh exits 1", {"rc": 1, "err": "HTTP 500\n"}, "cannot read CI status"),
+            ("non-JSON", {"out": "not json\n"}, "cannot read CI status"),
+        ]
+        first = True
+        for name, api, reason in cases:
+            for args in ((), ("--push",)):
+                with self.subTest(case=name, args=args):
+                    if not first:
+                        self.reset()
+                    first = False
+                    self.gh_config(api=api)
+                    self.assert_refused(self.release(*args), reason)
+                    self.assertEqual(self.tags(), "")
+                    self.assertEqual(self.tags(self.origin), "")
+                    self.assertNotIn("release create", [" ".join(c[:2]) for c in self.gh_calls()])
+
+    def test_release_gh_args_pass_configured_check(self):
+        mod = load_release_module()
+        checkout = self.tmp / "checkout"
+        checkout.mkdir()
+        self.git(checkout, "init")
+        self.git(checkout, "remote", "add", "origin", "https://github.com/owner/repo.git")
+        body = "- x\n\n### Upgrade\n- none"
+        built = {"ci_args": mod.ci_args("abc1234"), "view_args": mod.view_args("v1.2.0"),
+                 "create_args": mod.create_args("v1.2.0", "1.2.0", body)}
+        for name, args in built.items():
+            with self.subTest(args=name):
+                self.assertTrue(args, f"{name} is empty")
+                try:
+                    mod.flowy_github._check_configured_args(args, str(checkout), None)
+                except mod.flowy_github.GitHubError as e:
+                    self.fail(f"{name} {args}: {e}")
+        self.assertEqual([a for a in built["create_args"] if a.startswith("--notes=")], [f"--notes={body}"])
+
+    def test_release_github_failure_then_retry(self):
+        cases = [
+            ("create fails", {"view": {"rc": 1, "err": "release not found\n"},
+                              "create": {"rc": 1, "err": "HTTP 403: denied\nmore\n"}}),
+            ("view fails", {"view": {"rc": 1, "err": "HTTP 502: bad gateway\n"}}),
+        ]
+        for i, (name, answers) in enumerate(cases):
+            with self.subTest(case=name):
+                if i:
+                    self.reset()
+                self.gh_config(**answers)
+                r = self.release("--push")
+                self.assert_refused(r, "tag v1.2.0 stays on origin")
+                self.assertIn("--push", r.stderr)
+                self.assertEqual(self.tags(self.origin), "v1.2.0")
+                self.gh_log.unlink(missing_ok=True)
+                self.gh_config()
+                out = self.ok("--push")
+                self.assertIn("released v1.2.0 on GitHub", out)
+                self.assertIn("release create", [" ".join(c[:2]) for c in self.gh_calls()])
 
     def test_release_refuses(self):
         def bad_version():

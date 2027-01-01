@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import flowy_github  # noqa: E402,F401
 import flowy_version as fv  # noqa: E402
 
 
@@ -23,6 +24,26 @@ def git(root, *args):
 
 def tag_message(version, body):
     return f"flowy {version}\n\n{body}" if body else f"flowy {version}"
+
+
+def ci_problem(runs):
+    """None when the check runs are green, else the reason. (stub: not implemented)"""
+    return None
+
+
+def ci_args(sha):
+    """gh arguments that list the check runs of a commit. (stub: not implemented)"""
+    return []
+
+
+def view_args(tag):
+    """gh arguments that look up the GitHub Release of a tag. (stub: not implemented)"""
+    return []
+
+
+def create_args(tag, version, body):
+    """gh arguments that create the GitHub Release of a tag. (stub: not implemented)"""
+    return []
 
 
 def release(args):
