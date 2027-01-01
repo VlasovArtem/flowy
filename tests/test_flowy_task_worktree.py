@@ -179,6 +179,52 @@ class WorktreeTest(Fixture, unittest.TestCase):
             self.assertEqual(git(made, "rev-parse", "HEAD").stdout.strip(),
                              git(self.repo, "rev-parse", "origin/main").stdout.strip())
 
+    def test_plain_worktree_of_shipped_task_starts_from_origin_branch(self):
+        """A board start of a shipped task (plain `worktree`) in a fresh clone takes the shipped work, not the base."""
+        self.state("task", "3", "stage=implementation")
+        self.adopt_feature()
+        self.write_events("tests-written", "committed", "shipped")
+        tip = self.push_from_a("work")
+        r = self.worktree()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        path = pathlib.Path(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(git(path, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertEqual(git(path, "symbolic-ref", "HEAD").stdout.strip(), f"refs/heads/{BRANCH}")
+
+    def test_continue_fetches_only_the_task_ref(self):
+        """A continue asks origin for the task's branch only: no general `git fetch origin`."""
+        self.state("task", "3", "stage=implementation")
+        self.adopt_feature()
+        self.write_events("tests-written", "committed", "shipped")
+        tip = self.push_from_a("work")
+        log = self.t / "git.log"
+        shim = self.t / "shim"
+        shim.mkdir()
+        real = shutil.which("git")
+        write_exec(shim / "git", f'#!/bin/sh\necho "$*" >> "{log}"\nexec "{real}" "$@"\n')
+        self.env["PATH"] = f"{shim}{os.pathsep}{self.env.get('PATH', '')}"
+        r = self.worktree("--continue")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(git(self.worktree_path, "rev-parse", "HEAD").stdout.strip(), tip)
+        fetches = [l for l in log.read_text().splitlines() if l.split()[:1] == ["fetch"]]
+        self.assertEqual(fetches, [f"fetch origin +refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}"])
+
+    def test_worktree_waits_for_the_task_lock(self):
+        """Creation, generation, cleanup and record of one task's worktree hold one lock per task."""
+        import fcntl
+        common = pathlib.Path(git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+        with open(common / "flowy-worktree-demo-3.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.env["FLOWY_WORKTREE_LOCK_TIMEOUT"] = "0.5"
+            r = self.worktree()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("worktree busy", r.stdout + r.stderr)
+            self.assertFalse(self.worktree_path.exists())
+            self.assertNotIn("worktree", self.task_state())
+        r = self.worktree()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.worktree_path.is_dir())
+
     def test_stale_branch_fast_forwards(self):
         self.state("task", "3", "stage=implementation")
         self.adopt_feature()
@@ -500,6 +546,31 @@ class ContinueDecisionTest(unittest.TestCase):
         action, line = f(True, 1, 1, False)
         self.assertEqual(action, "stop")
         self.assertIn("diverged", line)
+
+    def test_remote_branch_shares_one_deadline(self):
+        """ls-remote and the fetch of the task ref together never wait longer than one FETCH_TIMEOUT."""
+        clock = [100.0]
+        timeouts = []
+
+        def fake_run(cmd, cwd, timeout=None):
+            timeouts.append(timeout)
+            clock[0] += 55  # each call takes 55 s
+            return 0, "", ""
+
+        with mock.patch.object(self.script, "run", side_effect=fake_run), \
+                mock.patch.object(self.script.time, "monotonic", side_effect=lambda: clock[0]):
+            deadline = clock[0] + self.script.FETCH_TIMEOUT
+            found = self.script.remote_branch("/r", "b", deadline)
+        self.assertEqual(timeouts[0], self.script.FETCH_TIMEOUT)
+        self.assertEqual(timeouts[1], self.script.FETCH_TIMEOUT - 55)  # only what is left of the deadline
+        self.assertEqual(found[0], "present")
+        with mock.patch.object(self.script, "run", side_effect=fake_run), \
+                mock.patch.object(self.script.time, "monotonic", side_effect=lambda: clock[0]):
+            timeouts.clear()
+            clock[0] = 100.0
+            deadline = clock[0] + 50  # the first call overruns the deadline: no second call
+            self.assertEqual(self.script.remote_branch("/r", "b", deadline), ("error", "timed out"))
+            self.assertEqual(len(timeouts), 1)
 
     def test_start_point_prefers_origin_branch(self):
         f = self.script.start_point
