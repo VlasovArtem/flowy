@@ -196,7 +196,7 @@ INTEGRATION_FILES = frozenset((
     "test_flowy_unittest_json", "test_flowy_update_check", "test_flowy_version", "test_flowy_visual", "test_flowy_visual_capture", "test_flowy_visual_run", "test_flowy_wscmds",
     "test_helpers", "test_openai_run", "test_run_parallel", "test_tick_usage",
     "test_unit_guard", "test_untrusted_fixtures",
-    "test_flowy_store", "test_board_model",
+    "test_flowy_store", "test_board_model", "test_flowy_portable",
 ))
 SUITES = {"unit": UNIT_FILES, "integration": INTEGRATION_FILES}
 # The expensive board UI files. The board is not the core of flowy, so `--suite integration` (every PR) leaves

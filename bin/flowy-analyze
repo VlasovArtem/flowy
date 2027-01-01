@@ -41,6 +41,7 @@ from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces
 from flowy_red import kept_tests, planned_tests  # noqa: E402
 from flowy_scope import ac_texts, parse_scope, section, table, visual_checks  # noqa: E402
 import flowy_design  # noqa: E402
+import flowy_paths  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_route  # noqa: E402
@@ -539,6 +540,10 @@ def main():
         print(f"FAIL missing {'0_specs.md' if not specs_p.is_file() else '1_plan.md'} in {feat}")
         return 1
     specs, plan = specs_p.read_text(), plan_p.read_text()
+    for rel, body in [("0_specs.md", specs), ("1_plan.md", plan)] + [
+            (f"adr/{q.name}", q.read_text()) for q in sorted(feat.glob("adr/*.md"))]:
+        for line, hp in flowy_paths.home_paths(body):
+            fail(f"{rel}:{line}: home path {hp}: write ~/..., $REPO/... or a repo-relative path")
     spec_acs = sorted(set(AC.findall(section(specs, "Acceptance criteria"))), key=lambda a: int(a[3:]))
     if not spec_acs:
         fail("0_specs.md: no AC-n under '## Acceptance criteria'")
@@ -666,6 +671,8 @@ def main():
                     fail(f"task {n}: {path} matches a routing path list but `## Paths` of 1_plan.md has no such entry: "
                          "add it and approve the plan again (step 3.5)")
         if is_open:
+            for line, hp in flowy_paths.home_paths(text):
+                fail(f"task {n}: tasks/{n}/0_plan.md:{line}: home path {hp}: write ~/..., $REPO/... or a repo-relative path")
             msg = visual_config_finding(n, fm, feat_state, design)
             if msg:
                 fail(msg)

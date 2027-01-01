@@ -473,6 +473,31 @@ RAISED: two paths
                 else:
                     self.assertEqual((rc, failed), (0, []), out)
 
+    def test_analyze_fails_on_home_path(self):
+        home = str(self.repo / "home")
+        bad = f"see {home}/git/x/a.py\n"
+        write(self.feat, "0_specs.md", SPECS + "\n\n" + bad)
+        write(self.feat, "1_plan.md", PLAN + "\n\n" + bad)
+        write(self.feat, "adr/0001-x.md", "# x\n\n" + bad)
+        write(self.feat, "tasks/1/0_plan.md", TASK + "\n" + bad)
+        for stage in ("todo", "merged", "released", "closed"):
+            with self.subTest(stage):
+                write_state(self.feat, {"tasks": {"1": {"stage": stage}}})
+                rc, out = self.analyze()
+                hits = [x for x in out if "home path" in x]
+                self.assertEqual(rc, 1, out)
+                for prefix in ("FAIL 0_specs.md:", "FAIL 1_plan.md:", "FAIL adr/0001-x.md:"):
+                    self.assertEqual(len([x for x in hits if x.startswith(prefix)]), 1, out)
+                task = [x for x in hits if x.startswith("FAIL task 1: tasks/1/0_plan.md:")]
+                self.assertEqual(len(task), 1 if stage == "todo" else 0, out)
+        with self.subTest("tilde only"):
+            for rel, text in (("0_specs.md", SPECS), ("1_plan.md", PLAN), ("tasks/1/0_plan.md", TASK)):
+                write(self.feat, rel, text + "\nsee ~/x\n")
+            write(self.feat, "adr/0001-x.md", "# x\n\nsee ~/x\n")
+            write_state(self.feat, {"tasks": {"1": {"stage": "todo"}}})
+            rc, out = self.analyze()
+            self.assertEqual([x for x in out if "home path" in x], [], out)
+
     def test_refuses_tests_first_kinds_other_than_unit_or_integration(self):
         cases = [(k, f"| 1 | AC-1 | tests.test_a.T.test_one | {k} | s | e | new: x | unit |")
                  for k in ("manual", "", "unit test", "integration-only", "unit, integration", "**unit**")]

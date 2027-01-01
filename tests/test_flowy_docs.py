@@ -87,6 +87,14 @@ class DocsTest(unittest.TestCase):
         self.assertIn("flowy-state <feature-dir> phase fixing", fixer)
         self.assertNotIn("Update `state.md` (phase `fixing`)", fixer)
 
+    def test_skills_run_portable_fix_before_commit(self):
+        for path in (FEATURE_SKILL, COORDINATOR, PR_FIXER):
+            with self.subTest(path.name):
+                text = path.read_text()
+                self.assertIn("flowy-portable fix", text)
+                self.assertIn("python3 ~/git/flowy/bin/flowy-portable fix", text)
+        self.assertIn("flowy-portable fix {{FEATURE_DIR}}", COORDINATOR.read_text())
+
     def test_coordinator_branch_safety(self):
         coord = COORDINATOR.read_text()
         branch = section(coord, "## 1. Branch", "## 2.")

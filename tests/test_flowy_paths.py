@@ -137,3 +137,24 @@ class PathsTest(unittest.TestCase):
             task_dir = fdir / "tasks" / "1"
             self.assertEqual(flowy_paths.task_roots(task_dir), flowy_paths.feature_roots(fdir, task="1"))
             self.assertIn((self.wt, "$WORKTREE"), [(str(p), t) for p, t in flowy_paths.task_roots(task_dir)])
+
+    def test_home_paths_and_tilde(self):
+        h = self.h
+        users, linux = "/" + "Users", "/" + "home"
+        text = "\n".join([f"see {h}/a.md", f"`{users}/bob/x/y.py`", f"log in {linux}/ann/w",
+                          "~/ok and /tmp/ok and /opt/ok", f"/x/home/eve/k and {linux}/<user>"])
+        self.assertEqual(flowy_paths.home_paths(text, home=h),
+                         [(1, f"{h}/a.md"), (2, f"{users}/bob/x/y.py"), (3, f"{linux}/ann/w")])
+        self.assertEqual(flowy_paths.home_to_tilde(text, home=h).split("\n"),
+                         ["see ~/a.md", "`~/x/y.py`", "log in ~/w", "~/ok and /tmp/ok and /opt/ok",
+                          f"/x/home/eve/k and {linux}/<user>"])
+
+    def test_is_local(self):
+        for rel in (".run/brief.md", "tasks/1/.run/x", "inbox/a.json", "outcome/o.json", "validate/logs/unit.log",
+                    "visual/a.png", "cost/s.json", "state.local.json", ".state.lock", "x.tmp"):
+            with self.subTest(rel):
+                self.assertTrue(flowy_paths.is_local(rel))
+        for rel in ("log.md", "cost.md", "validate/results/unit.json", "tasks/1/result.md", "state.json",
+                    "events.jsonl"):
+            with self.subTest(rel):
+                self.assertFalse(flowy_paths.is_local(rel))
