@@ -587,8 +587,10 @@ def _op_sync(run, data):
 
 
 def sync_wanted(state):
-    """Stub: a sync has work (a task with a PR to poll, a feature PR to open or update). Not implemented."""
-    return False
+    """A sync has work: a task with a PR to poll, or a feature PR to open or update."""
+    tasks = state.get("tasks") or {}
+    return (any(isinstance(t, dict) and _pollable(t) for t in tasks.values())
+            or _feature_pr_wanted(state))
 
 
 def _op_feature(run, data):

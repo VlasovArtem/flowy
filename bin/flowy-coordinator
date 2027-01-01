@@ -49,6 +49,7 @@ import flowy_step  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import flowy_store  # noqa: E402
 import flowy_statefile  # noqa: E402
+import flowy_wake  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
 POINTS = ("stepped", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
@@ -59,25 +60,7 @@ class CoordinatorError(Exception):
     pass
 
 
-def open_actions(state):
-    """(task number, task, open action) of every open action of a running flow, as `flowy_step.recovery` sees them."""
-    for n, task in sorted((state.get("tasks") or {}).items()):
-        flow = task.get("flow") if isinstance(task, dict) else None
-        if not (isinstance(flow, dict) and flow.get("attempt") == task.get("attempt", 0)
-                and task.get("stage") != "closed" and flow.get("step") not in flowy_step.ENDED):
-            continue
-        for action in flow.get("open") or []:
-            if isinstance(action, dict) and isinstance(action.get("id"), str):
-                yield str(n), task, action
-
-
-def busy(state, stuck=()):
-    """Something is still going on: an action is open or a timer is set. `stuck` are timers that `step` refused:
-    they stay in the state, but waiting for them would never end."""
-    timers = [t for t in (state.get("coordinator") or {}).get("timers") or [] if t.get("id") not in stuck]
-    if flowy_step.held(state):  # the open actions wait for the plan approval: the loop does not wait with them
-        return any(t.get("kind") != "action-timeout" for t in timers)
-    return bool(timers) or next(open_actions(state), None) is not None
+open_actions, busy = flowy_wake.open_actions, flowy_wake.busy
 
 
 def probe(folder):

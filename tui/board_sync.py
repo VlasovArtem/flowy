@@ -20,9 +20,13 @@ sys.path.insert(0, str(agterm.ROOT / "bin"))
 import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_schedule  # noqa: E402
+import flowy_step  # noqa: E402
+import flowy_wake  # noqa: E402
 from flowy_github import TokenError, token_env  # noqa: E402
 
 PR_LIMIT = 500
+SYNC_EVERY = 60  # seconds between two auto-syncs of one coordinator feature
+_synced_at: dict[str, float] = {}
 COORDINATOR_WAIT = "2"  # seconds the sync thread waits for the outcome of a coordinator feature (the input stays queued)
 # seconds; the budget only stops new deletions: planning and one long removal can still reach the timeout
 CLEANUP_BUDGET, CLEANUP_TIMEOUT = 240, 300
@@ -156,9 +160,11 @@ def _trigger_pass(st: dict, result: TickResult) -> None:
     if st.get("stage") in HIDDEN_STAGES or st.get("_foreign"):
         return
     name = st["_dir"].name
-    if agterm.coordinator_feature(st):  # no dry run, no tick: an input waits in inbox/ and no coordinator runs
-        if any((st["_dir"] / "inbox").glob("*.json")) and (error := agterm.start_coordinator(st)):
-            result.failures.append(f"{name}: coordinator not started: {error}")
+    if agterm.coordinator_feature(st):  # no dry run, no tick: a stopped coordinator with work starts (ADR 0079)
+        try:
+            flowy_wake.wake(st["_dir"], state=st, every=flowy_wake.EVERY, start=_starter(st))
+        except Exception as e:
+            result.failures.append(f"{name}: coordinator not started: {e}")
         return
     if not _has_tick_work(st):
         return
@@ -180,6 +186,14 @@ def _trigger_pass(st: dict, result: TickResult) -> None:
         result.failures.append(f"{name}: tick not started: {error}")
 
 
+def _starter(st: dict):
+    """The start of `wake` for the board: the explicit start of `agterm`, an error text becomes an OSError."""
+    def start(_fdir):
+        if error := agterm.start_coordinator(st):
+            raise OSError(error)
+    return start
+
+
 def _sync_queued(fdir) -> bool:
     """Whether inbox/ holds a sync input that no coordinator has consumed: a new one adds nothing."""
     for path in (fdir / "inbox").glob("*.json"):
@@ -199,6 +213,14 @@ def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None
         return
     if coordinator and _sync_queued(st["_dir"]):  # a dead coordinator would otherwise grow the inbox each pass
         return
+    if coordinator:  # only with a PR to poll or a feature PR to open or update, and at most once per SYNC_EVERY
+        try:  # a folder made anew is a new feature: its inode is part of the key
+            key = f'{st["_dir"]}:{os.stat(st["_dir"]).st_ino}'
+        except OSError:
+            key = str(st["_dir"])
+        if not flowy_step.sync_wanted(st) or time.monotonic() - _synced_at.get(key, float("-inf")) < SYNC_EVERY:
+            return
+        _synced_at[key] = time.monotonic()
     try:
         done = agterm.run_flowy_state(st["_dir"], "sync", "--pr-states", path, timeout=timeout,
                                       **({"env": {"FLOWY_STATE_WAIT": COORDINATOR_WAIT}} if coordinator else {}))
