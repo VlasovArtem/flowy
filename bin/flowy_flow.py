@@ -286,6 +286,8 @@ def _advance(t, event, cfg):
 
     if event["v"] != "1.1" or any(t[k] != event[k] for k in ("feature", "task", "attempt")):
         return stop()
+    if typ == "blocked" and data.get("cause") == "prepare":
+        return stop(("PR round not prepared: " + " ".join(str(data.get("text", "")).split()))[:MAX_TEXT])
     if data.get("cause") in ("metadata", "scope") or data.get("left") or data.get("out_of_plan"):
         return stop("developer required")
     if step == "start" and not pending and (typ, aid) == ("claim-next", "claim-next"):

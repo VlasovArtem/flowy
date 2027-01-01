@@ -270,7 +270,7 @@ class FeatureRunTest(unittest.TestCase):
         _, clean_state = self.finish()
         for crash in (False, True):
             with self.subTest(crash=crash):
-                sim = kick(Sim(tasks3(), crash, drop=["sc-start-s1.0"]))
+                sim = kick(Sim(tasks3(), crash, drop=["sc-start-s1.0"], request_round=True))
                 state = sim.run()
                 self.assertEqual(scrub(state), scrub(clean_state))
                 self.assertEqual(sim.log.count("sc-start-s1.0"), 2 if not crash else 4)  # lost, then relaunched
@@ -289,7 +289,7 @@ class FeatureRunTest(unittest.TestCase):
                            "open": [{"id": "b.0", "kind": "tests", "status": "started", "timeout": 30}]}}
         for crash in (False, True):
             with self.subTest(crash=crash):
-                sim = kick(Sim(feature({1: {}, 2: broken}), crash))
+                sim = kick(Sim(feature({1: {}, 2: broken}), crash, request_round=True))
                 sim.put(sim.envelope("res-b.0", "result", "2", 1, action="b.0", type="tests-written", data={}))
                 state = sim.run()
                 self.assertEqual((state["tasks"]["1"]["stage"], state["tasks"]["2"]["stage"]), ("merged", "blocked"))

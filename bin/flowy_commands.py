@@ -132,7 +132,9 @@ EXIT_SPEC = 3
 def prepare_agent(fdir, n, action_id):
     """Inside the wrapper: build the spec of the open action and return (argv, env, cwd) of what to run. A script kind
     runs its own argv; an agent kind gets its brief written and its launch line built (headless; a terminal session is
-    task 8). Raises when the action is not open or the spec cannot be built."""
+    task 8). Raises when the action is not open or the spec cannot be built. Also here: the worktree of a retried
+    shipped task is brought to the branch head once per attempt, and a `pr-fix` round is prepared once per round
+    (flowy_pr_round.prepare_round); a preparation failure or an agy fixer inside agterm is a RoundError."""
     fdir = pathlib.Path(fdir)
     state = flowy_statefile.load(fdir)
     flow = state["tasks"][n]["flow"]
@@ -145,7 +147,27 @@ def prepare_agent(fdir, n, action_id):
         state = flowy_statefile.load(fdir)
         flow = state["tasks"][n]["flow"]
         entry = next(a for a in flow["open"] if a["id"] == action_id)
-    spec = flowy_tick_spec.build_spec(fdir, n, entry, flow)
+    import flowy_actions
+    import flowy_pr_round
+    task = state["tasks"][n]
+    marker = fdir / "tasks" / n / ".run" / f"continue-a{flow.get('attempt')}"
+    if (flow.get("pr") and not flow.get("pr_round") and (flow.get("attempt") or 0) >= 2
+            and entry.get("kind") != "branch" and not marker.exists()):
+        flowy_tick_spec.ensure_worktree(fdir, n)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("", encoding="utf-8")
+        state = flowy_statefile.load(fdir)
+        task = state["tasks"][n]
+        flow = task["flow"]
+        entry = next(a for a in flow["open"] if a["id"] == action_id)
+    if entry.get("kind") == "pr-fix":
+        flowy_pr_round.prepare_round(fdir, n, task, flow)
+    try:
+        spec = flowy_tick_spec.build_spec(fdir, n, entry, flow, agterm=flowy_actions.agterm_inside())
+    except ValueError as exc:
+        if entry.get("kind") == "pr-fix":
+            raise flowy_pr_round.RoundError(str(exc)) from None
+        raise
     if "argv" in spec:
         return spec["argv"], dict(os.environ), spec["cwd"]
     action = load_action()
@@ -161,10 +183,20 @@ def prepare_agent(fdir, n, action_id):
 
 def exec_agent(fdir, n, action_id):
     """Replace this process with the action's command. Does not return; exits EXIT_SPEC with a message on failure."""
+    import flowy_pr_round
     try:
         argv, env, cwd = prepare_agent(fdir, n, action_id)
         os.chdir(cwd)
         os.execvpe(argv[0], argv, env)
+    except flowy_pr_round.RoundError as exc:  # the round cannot start: the task is blocked with the reason
+        line = flowy_events.one_line(exc)
+        try:
+            with open(os.environ["FLOWY_RESULT"], "w", encoding="utf-8") as f:
+                json.dump({"type": "blocked", "data": {"text": line, "cause": "prepare"}}, f)
+        except (KeyError, OSError):
+            pass
+        print(f"flowy-coordinator: cannot start action {action_id}: RoundError: {line}", file=sys.stderr)
+        sys.exit(EXIT_SPEC)
     except Exception as exc:  # whatever fails, the wrapper must see a clear non-zero end
         print(f"flowy-coordinator: cannot start action {action_id}: {type(exc).__name__}: "
               f"{flowy_events.one_line(exc)}", file=sys.stderr)
