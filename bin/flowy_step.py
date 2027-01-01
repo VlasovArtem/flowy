@@ -296,6 +296,13 @@ def _start(run, n, task, payload):
             _reject(f"the flow of task {n} is not done with a pull request")
         if not (isinstance(rnd, dict) and type(rnd.get("round")) is int and isinstance(rnd.get("only", []), list)):
             _reject("pr_round needs round and only")
+        if task.get("stage") in ("merged", "released", "closed") or (
+                task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or ""))):
+            _reject(f"task {n} is {task.get('stage')}: no round")
+        if "attempt" in rnd and rnd["attempt"] != stored.get("attempt"):
+            _reject(f"task {n} moved on since the round was checked: attempt {stored.get('attempt')}")
+        if "pr" in rnd and str(rnd["pr"]) != str(stored["pr"]):
+            _reject(f"task {n} has another pull request than the one checked")
         config = stored.get("config")
         extra = {}
         if "ci" in rnd:

@@ -3029,7 +3029,10 @@ def run_as_input(fdir, cmd, args):
         if isinstance(payload, dict) and "pr_round" in payload:  # the tick's checks, before anything is queued
             import flowy_pr_round
             try:
-                payload["pr_round"] = flowy_pr_round.round_request(fdir, st, str(payload["task"]), payload["pr_round"])
+                rnd = flowy_pr_round.round_request(fdir, st, str(payload["task"]), payload["pr_round"])
+                flow = st["tasks"][str(payload["task"])].get("flow") or {}
+                rnd.update(attempt=flow.get("attempt"), pr=flow.get("pr"))  # the attempt and PR that were checked
+                payload["pr_round"] = rnd
             except flowy_pr_round.RoundError as exc:
                 print(f"flowy-state: {exc}", file=sys.stderr)
                 sys.exit(1)

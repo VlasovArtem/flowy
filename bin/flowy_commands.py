@@ -153,9 +153,14 @@ def prepare_agent(fdir, n, action_id):
     marker = fdir / "tasks" / n / ".run" / f"continue-a{flow.get('attempt')}"
     if (flow.get("pr") and not flow.get("pr_round") and (flow.get("attempt") or 0) >= 2
             and entry.get("kind") != "branch" and not marker.exists()):
-        flowy_tick_spec.ensure_worktree(fdir, n)
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("", encoding="utf-8")
+        try:
+            _, note = flowy_tick_spec.ensure_worktree(fdir, n)
+            if note:  # a failed fetch keeps the stale checkout: not synchronized
+                raise ValueError(note)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("", encoding="utf-8")
+        except (ValueError, OSError) as exc:
+            raise flowy_pr_round.RoundError(f"the worktree is not at the branch head: {exc}") from None
         state = flowy_statefile.load(fdir)
         task = state["tasks"][n]
         flow = task["flow"]

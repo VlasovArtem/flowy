@@ -1007,6 +1007,19 @@ class PrStateTest(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 step(done_state(), request("r", "start-task", task=1, pr_round={**rnd, **over}), NOW)
 
+    def test_a_checked_round_request_is_refused_when_the_task_moved_on(self):
+        rnd = {"round": 1, "only": [], "attempt": 1, "pr": 44}
+        flow = flow_of(done_state())
+        cases = {"another attempt": {**rnd, "attempt": 2}, "another pr": {**rnd, "pr": 99}}
+        for name, bad in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                step(done_state(), request("r", "start-task", task=1, pr_round=bad), NOW)
+        for stage in ("merged", "closed"):
+            with self.subTest(stage), self.assertRaises(ValueError):
+                state = done_state()
+                state["tasks"]["1"]["stage"] = stage
+                step(state, request("r", "start-task", task=1, pr_round=dict(rnd, pr=flow.get("pr"))), NOW)
+
     def test_nothing_to_fix_changes_only_the_stored_observation(self):
         for ci, unresolved in (("pending", 0), ("passed", 0), ("none", 0)):
             with self.subTest(ci):

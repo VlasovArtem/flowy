@@ -51,6 +51,8 @@ def round_items(task_dir, only, pr=None, ci=False):
                         "run flowy-pr-comments again")
     if not items and not ci:
         raise RoundError("pr/comments.json has no open items: nothing to fix")
+    if not items and only is not None:
+        raise RoundError("--only: pr/comments.json has no items to select")
     rounds = [p for p in folder.iterdir() if ROUND_FILE.fullmatch(p.name) and p.is_file()]
     try:
         if rounds and max(p.stat().st_mtime for p in rounds) > modified:
@@ -197,8 +199,27 @@ def round_request(fdir, state, n, raw, gh=None):
             "id": uuid.uuid4().hex, "checks": checks}
 
 
+def check_head(worktree, branch):
+    """Refuse a worktree whose HEAD is not the fetched PR branch head (an unpublished local commit); changes nothing."""
+    if not os.path.isdir(worktree):
+        return  # update_worktree refuses a missing worktree; nothing to compare
+    head = git_in(worktree, "rev-parse", "HEAD")
+    remote = git_in(worktree, "rev-parse", f"refs/remotes/origin/{branch}")
+    if head.returncode or remote.returncode:
+        return  # update_worktree just ran git here successfully; an unreadable ref is not a local commit
+    if head.stdout.strip() != remote.stdout.strip():
+        raise RoundError(f"the worktree {worktree} has commits not on origin/{branch}: push or drop them first")
+
+
 def prepare_round(fdir, n, task, flow):
-    """Once per round: fast-forward the worktree and reset every approval of pr/replies.json; raises RoundError."""
+    """Once per round: fast-forward the worktree and reset every approval of pr/replies.json; raises RoundError only."""
+    try:
+        _prepare_round(fdir, n, task, flow)
+    except (OSError, KeyError, TypeError) as exc:
+        raise RoundError(f"the PR round cannot be prepared: {type(exc).__name__}: {one_line(exc)}") from None
+
+
+def _prepare_round(fdir, n, task, flow):
     rnd = flow["pr_round"]
     key = rnd.get("id") or f"{rnd['round']}-a{flow['attempt']}"
     run = pathlib.Path(fdir) / "tasks" / str(n) / ".run"
@@ -215,7 +236,11 @@ def prepare_round(fdir, n, task, flow):
         rows = None
     except (OSError, ValueError) as exc:
         raise RoundError(f"pr/replies.json is not readable: {exc}") from None
-    update_worktree(os.path.expanduser(task["worktree"]), task["branch"])
+    if not task.get("worktree") or not task.get("branch"):
+        raise RoundError(f"task {n} has no worktree or branch recorded")
+    worktree = os.path.expanduser(task["worktree"])
+    update_worktree(worktree, task["branch"])
+    check_head(worktree, task["branch"])
     if rows is not None:
         for row in rows:
             row["approved"] = False
