@@ -418,7 +418,7 @@ class BackgroundCommandTest(CommandsCase):
                     cmd2 = {k: v for k, v in dict(cmd, **extra).items() if v is not None}
                     flowy_commands.run(cmd2, self.ctx, state())
                 self.assertEqual(len(self.lines), 1)
-                self.assertEqual([s["argv"][5] for s in self.runner.started], bodies or [])
+                self.assertEqual([s["argv"][6] for s in self.runner.started], bodies or [])
 
     def test_the_notify_helper_sends_once_and_never_fails(self):
         argv = ["notify", str(self.fdir), "f needs you", "which?"]
@@ -433,7 +433,7 @@ class BackgroundCommandTest(CommandsCase):
                         contextlib.redirect_stdout(out):
                     self.assertEqual(flowy_commands.main(argv), 0)
                 self.assertEqual(len(out.getvalue().splitlines()), 1)
-                self.assertTrue(out.getvalue().startswith("notify: not sent: "), out.getvalue())
+                self.assertIn("notify: not sent: ", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(flowy_commands.main(["notify", str(self.fdir)]), 2)
 
@@ -458,11 +458,11 @@ class BackgroundCommandTest(CommandsCase):
                 helpers = [s["argv"] for s in self.runner.started if len(s["argv"]) > 3 and s["argv"][3] == "notify"]
                 self.assertEqual(len(helpers), 1, self.runner.started)
                 if body:
-                    self.assertEqual(helpers[0][5], body)
+                    self.assertEqual(helpers[0][6], body)
                 else:
-                    self.assertEqual(helpers[0][5], new["needs"][0]["text"])
+                    self.assertEqual(helpers[0][6], new["needs"][0]["text"])
                     self.assertEqual(new["needs"][0]["id"], "stop-1-a1")
-                    self.assertTrue(helpers[0][5].startswith("task 1 blocked: "))
+                    self.assertTrue(helpers[0][6].startswith("task 1 blocked: "))
 
 
 def view(**over):

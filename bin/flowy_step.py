@@ -774,6 +774,8 @@ def _on_pr_state(run):
     elif obs["state"] == "closed":  # the note that `flowy-state sync` writes and the scheduler refuses
         _end_flow(run, n, task)
         task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
+        run.need(n, {"id": f"stop-{n}-a{task.get('attempt', 0)}", "task": n, "since": run.now,
+                     "text": f"task {n} failed: PR #{data['pr']} closed unmerged"})
     else:  # a round is wanted: it starts now, or when the flow is done
         task["pr_open"] = obs["ci"] == "failed" or obs["unresolved"] > 0
 
