@@ -35,6 +35,7 @@ WSROOT = FLOWY_HOME / "workspaces"
 
 LEGACY_ENGINE = "planning.runner"
 LEGACY_WARNING = "planning.runner is deprecated, use engine"
+TICK_WARNING = "engine tick is removed and read as coordinator; flowy workspace update <name> rewrites it"
 APPROVAL_NOTICE = ("global cleanup.auto: true approves automatic cleanup for every workspace "
                    "that does not set cleanup.auto: false")
 _MISSING = object()

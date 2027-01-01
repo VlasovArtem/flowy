@@ -19,7 +19,7 @@ from tests import test_flowy_tick as tick_tests
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_action_session import AGTERMCTL_STUB
 from tests.test_flowy_task_worktree import HAS_YQ, PLAN, Fixture
-from tests.state_helper import read_state
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -171,6 +171,20 @@ class TickCase(Fixture, unittest.TestCase):
                 f.write(f"engine: {runner}\n")
             if cap:
                 f.write(f"planning:\n  max_parallel_tasks: {cap}\n")
+        self.store_engine(runner)
+
+    def store_engine(self, runner):
+        """The feature's engine is the stored one (ADR 0080): the configured runner is written into state.json too."""
+        if not (self.feature / "state.json").exists():
+            return
+        state = read_state(self.feature, home=self.t)
+        if runner in ("model", "tick"):
+            state["engine"] = runner
+        elif runner is None or runner == "":
+            state.pop("engine", None)
+        else:
+            return
+        write_state(self.feature, state, home=self.t)
 
     def agterm(self, cap=2):
         """The runtime is agterm (the stub) and `planning.max_parallel_tasks` is `cap`."""

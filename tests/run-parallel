@@ -42,6 +42,7 @@ UNIT_FILES = frozenset((
     "test_board_actions",
     "test_board_answers",
     "test_board_nudge",
+    "test_flowy_engine",
     "test_flowy_launch",
     "test_flowy_flaky",
     "test_flowy_review_gap_unit",

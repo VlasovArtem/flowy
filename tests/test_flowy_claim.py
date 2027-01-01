@@ -112,12 +112,12 @@ class ClaimTest(unittest.TestCase):
         answers = {keys.get(k, k): v for k, v in cfg.items() if v is not None}
         (self.root / "cfg" / f"{ws}.json").write_text(json.dumps(answers))
 
-    def feature(self, ws="ws", tasks=None, requests=(), stage="in-progress", needs=()):
+    def feature(self, ws="ws", tasks=None, requests=(), stage="in-progress", needs=(), engine="tick"):
         fdir = self.root / "workspaces" / ws / "features" / "feat"  # workspaces/<ws>/flowy.yaml registers it (ADR 0071)
         fdir.mkdir(parents=True, exist_ok=True)
         (fdir.parent.parent / "flowy.yaml").write_text("repo: /nowhere\n")
         st = {"feature": "feat", "title": "Feat", "stage": stage, "needs": list(needs), "requests": list(requests),
-              "tasks": tasks or {}}
+              "tasks": tasks or {}, "engine": engine}  # the stored engine decides (ADR 0080)
         write_state(fdir, st)
         return fdir
 
@@ -514,16 +514,17 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual([p["task"] for p in json.loads(out)], [1])
 
-    def test_claim_refuse_uses_the_workspace_runner(self):
+    def test_claim_refuse_uses_the_stored_engine(self):
         self.put(tasks={"1": todo()})
         self.ok("claim-next")
         self.config(runner="model", cap=2)  # the workspace changed its runner after the claim
+        self.assertEqual(self.state()["engine"], "tick")
         before = self.raw()
         r = self.cs("claim-refuse", "1", "why")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.raw(), before)
         asked = [c for c in self.calls() if " ws " in c]
-        self.assertTrue(any(c.endswith("ws engine") for c in asked), asked)
+        self.assertFalse(any(c.endswith("ws engine") for c in asked), asked)  # the stored engine decides
         self.assertFalse(any("ws planning.runner" in c for c in asked), asked)
 
     def test_non_canonical_task_key(self):

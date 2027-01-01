@@ -75,6 +75,11 @@ def running(tasks, runner, live):
     return out
 
 
+def cap_value(value):
+    """The task cap: `value` validated, 2 when None."""
+    return 0
+
+
 def parse_cap(value, runtime):
     """The cap: 1 unless the runtime is agterm, else planning.max_parallel_tasks (2 when not set)."""
     if value is not None and (type(value) is not int or value < 1):

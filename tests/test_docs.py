@@ -252,7 +252,7 @@ class DocsTest(unittest.TestCase):
                               cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual([l for l in left if not l.startswith("bin/flowy_config.py:")], [])
         self.assertIn("`tick`", doc)
-        self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`model`|`model`[^\n]{0,40}default")
+        self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`coordinator`|`coordinator`[^\n]{0,40}default")
 
         config = CONFIG_DOC.read_text()
         self.assertIn("max_fixes: 3", config)

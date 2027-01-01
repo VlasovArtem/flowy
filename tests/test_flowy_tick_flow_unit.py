@@ -116,14 +116,17 @@ class TickFlowTest(unittest.TestCase):
                     self.assertIn("allowed values: model, tick", self.w.refused("--task", "3").stderr)
 
     def test_invalid_engine_fails_the_plain_tick_and_the_any_wait(self):
+        """The tick and `wait --any` run from the engine stored in state.json; a bad workspace value fails nothing."""
         self.w.todo(runner="bogus")
-        before = self.w.snapshot()
-        r = self.w.refused()
-        self.assertIn("bogus", r.stderr)
-        self.assertEqual((self.w.snapshot(), self.w.claims()), (before, []))
+        self.w.store_engine("tick")
+        self.w.behave(branch=["wait"])
+        self.assertEqual(self.w.read()["engine"], "tick")
+        r = self.w.tick("--task", "3")
+        self.assertNotIn("bogus", r.stderr)
+        self.assertEqual((self.w.task_state()["runner"], len(self.w.queue)), ("tick", 1))
         r = self.w.raw_state("wait", "--any", "--timeout", "1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("bogus", r.stderr)
+        self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
+        self.assertNotIn("bogus", r.stderr)
 
     def test_legacy_planning_runner_starts_with_one_warning(self):
         warning = "planning.runner is deprecated, use engine"
@@ -131,9 +134,10 @@ class TickFlowTest(unittest.TestCase):
             with self.subTest(args):
                 self.w = World(self)
                 self.w.todo(legacy=True)
+                self.assertEqual(self.w.read()["engine"], "tick")
                 self.w.behave(branch=["wait"])
                 r = self.w.tick(*args)
-                self.assertEqual(r.stderr.count(warning), 1, r.stderr)
+                self.assertEqual(r.stderr.count(warning), 0, r.stderr)  # the tick reads no setting
                 if args:
                     self.assertEqual((self.w.task_state()["runner"], len(self.w.queue)), ("tick", 1))
 
