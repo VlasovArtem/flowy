@@ -25,7 +25,7 @@ CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 ID_RE = re.compile(r"^tests\.test_[A-Za-z0-9_]+(\.[A-Za-z0-9_]+){0,2}$")
 RESULT_RE = re.compile(r"^(tests\.\S+?)(?:\[\d+/\d+\])? (OK|FAIL|ERROR|SKIP|TIMEOUT)\b")
 FAILED_LINE_RE = re.compile(r"^failed: (tests\.[^\s\[]+)(?:\[\d+/\d+\])? \((.*?)\)(?: log:.*)?$")
-ID_LINE_RE = re.compile(r"^(?:FAIL|ERROR): \S+ \((.*?)\)(?: \([^()]*\))?$")
+ID_LINE_RE = re.compile(r"^(?:FAIL|ERROR): \S+ \(([^()]*)\)(?: \(.*\))?$")
 COUNT_RE = re.compile(r"^FAILED \((.*)\)$")
 
 
@@ -60,26 +60,33 @@ def call_json(gh, args):
 
 def list_runs(gh, since):
     """-> (runs, cut_off)"""
-    runs, total = [], None
+    runs, total, covered = [], None, set()
     for page in range(1, MAX_PAGES + 1):
         data = call_json(gh, ["api", f"{API}/workflows/ci.yml/runs?created=>={since}&page={page}&per_page=100"])
         got = data.get("workflow_runs")
         if not isinstance(got, list):
             raise Unknown("no workflow_runs in reply")
         total = data.get("total_count", 0)
-        runs += got
-        if not got or len(runs) >= total:
+        for r in got:
+            if isinstance(r, dict) and r.get("id") is not None:
+                if r["id"] in covered:
+                    continue
+                covered.add(r["id"])
+            else:
+                covered.add(object())
+            runs.append(r)
+        if not got or len(covered) >= total:
             break
-    return runs, len(runs) < (total or 0)
+    return runs, len(covered) < (total or 0)
 
 
 def attempt_jobs(gh, run_id, n):
     data = call_json(gh, ["api", f"{API}/runs/{run_id}/attempts/{n}/jobs?per_page=100"])
     jobs = data.get("jobs")
     if not isinstance(jobs, list):
-        raise Unknown(f"attempt {n}: no jobs in reply")
+        raise Unknown("no jobs in reply")
     if data.get("total_count", len(jobs)) > len(jobs):
-        raise Unknown(f"attempt {n}: job list cut off")
+        raise Unknown("job list cut off")
     return jobs
 
 
@@ -117,12 +124,16 @@ def analyse(lines):
     last = max((i for i, ln in enumerate(lines) if ln.startswith("summary:")), default=None)
     if last is None:
         raise Unknown("test run has no summary line")
-    failed = {}
+    failed, bad = {}, False
     for ln in lines[last + 1:]:
         m = FAILED_LINE_RE.match(ln)
         if m:
-            failed[m.group(1)] = m.group(2)
-    ids, bad = [], False
+            mod = m.group(1)
+            if not ID_RE.match(mod):
+                bad = True
+            elif failed.get(mod, "over budget") == "over budget":
+                failed[mod] = m.group(2)
+    ids = []
     for mod, kind in failed.items():
         found = []
         for ln in lines:
@@ -131,17 +142,21 @@ def analyse(lines):
                 found.append(m.group(1))
         valid = [i for i in dict.fromkeys(found) if ID_RE.match(i)]
         bad = bad or len(valid) != len(set(found))
-        expected = seen = 0
+        short = False
         for sec in sections(lines, mod):
-            seen += sum(1 for ln in sec if ID_LINE_RE.match(ln))
+            seen = expected = 0
             for ln in sec:
+                m = ID_LINE_RE.match(ln)
+                if m and (m.group(1) == mod or m.group(1).startswith(mod + ".")):
+                    seen += 1
                 m = COUNT_RE.match(ln)
                 if m:
                     expected += sum(int(v) for k, v in re.findall(r"(failures|errors)=(\d+)", m.group(1)))
+            short = short or seen < expected
         ids += valid
         if not found and kind == "over budget":
             ids.append(f"{mod} (over budget)")
-        elif not found or seen < expected:
+        elif not found or short:
             ids.append(mod)
     return ids, bad
 
@@ -171,15 +186,26 @@ def main(argv, gh=None):
         runs = []
         add_unknown("run list", e)
     for run in runs:
+        if not isinstance(run, dict):
+            add_unknown("run list", "malformed run entry")
+            continue
         nruns += 1
         link = clean(run.get("html_url") or run.get("id"))
         try:
             attempts = int(run.get("run_attempt") or 1)
             if attempts < 2:
                 continue
-            jobs = {n: attempt_jobs(gh, run["id"], n) for n in range(1, attempts + 1)}
-            later = {j.get("name") for n in range(2, attempts + 1) for j in jobs[n] if j.get("conclusion") == "success"}
-            for job in jobs[1]:
+            jobs = {}
+            for n in range(1, attempts + 1):
+                try:
+                    jobs[n] = attempt_jobs(gh, run["id"], n)
+                except Exception as e:
+                    add_unknown(link, f"attempt {n}: {e}")
+            later = {j.get("name") for n in range(2, attempts + 1) for j in jobs.get(n, [])
+                     if isinstance(j, dict) and j.get("conclusion") == "success"}
+            for job in jobs.get(1, []):
+                if not isinstance(job, dict):
+                    continue
                 if job.get("conclusion") not in FAILED_CONCLUSIONS or job.get("name") not in later:
                     continue
                 try:
