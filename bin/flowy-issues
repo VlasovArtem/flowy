@@ -17,6 +17,7 @@ from flowy_approval import ai_approver  # noqa: E402,F401
 import flowy_labels  # noqa: E402
 from flowy_labels import apply_label  # noqa: E402,F401
 import flowy_statefile  # noqa: E402
+from flowy_plan_table import parse_plan_table  # noqa: E402
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
@@ -102,37 +103,6 @@ def extract_sections(text, names):
     return "\n".join(out).strip()
 
 
-def parse_plan_table(plan_path):
-    """Return ordered list of (task_num_str, summary) from `## Tasks` table in 1_plan.md."""
-    if not plan_path.exists():
-        return []
-    lines = plan_path.read_text().splitlines()
-    in_tasks = False
-    rows = []
-    saw_sep = False
-    for line in lines:
-        s = line.strip()
-        if s.startswith("## "):
-            if in_tasks:
-                break
-            in_tasks = s[3:].strip().lower() == "tasks"
-            continue
-        if not in_tasks or not s.startswith("|"):
-            continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if len(cells) < 2:
-            continue
-        if all(set(c) <= set("-: ") for c in cells):
-            saw_sep = True
-            continue
-        if not saw_sep:
-            continue
-        num = cells[0]
-        if num.isdigit():
-            rows.append((num, cells[1]))
-    return rows
-
-
 def load_tasks(fdir, state):
     """Build ordered list of task dicts: {num, summary, title, body, issue}."""
     feature = state.get("feature") or fdir.name
@@ -150,6 +120,9 @@ def load_tasks(fdir, state):
 
     tasks = []
     for num in ordered_nums:
+        if str(num) not in state_tasks:
+            tasks.append({"num": str(num), "registered": False})
+            continue
         plan_file = fdir / "tasks" / str(num) / "0_plan.md"
         meta = {}
         body_parts = []
@@ -168,6 +141,7 @@ def load_tasks(fdir, state):
         issue_num = state_tasks.get(str(num), {}).get("issue")
         tasks.append({
             "num": str(num),
+            "registered": True,
             "summary": summary,
             "full_title": f"[{feature}#{num}] {summary}",
             "body_parts": body_parts,
@@ -237,7 +211,9 @@ def cmd_plan(fdir):
     else:
         print(f'parent: create "{p_title}"')
     for t in tasks:
-        if t["issue"]:
+        if not t["registered"]:
+            print(f"task {t['num']}: skip (not registered)")
+        elif t["issue"]:
             print(f"task {t['num']}: skip #{t['issue']} (already linked)")
         else:
             print(f"task {t['num']}: create \"{t['full_title']}\"")
@@ -286,6 +262,9 @@ def cmd_create(fdir, ok, parent_only):
         return
 
     for t in tasks:
+        if not t["registered"]:
+            print(f"task {t['num']}: skip (not registered)")
+            continue
         sub_issue = t["issue"]
         if not sub_issue:
             body = f"Part of #{p_issue}"
