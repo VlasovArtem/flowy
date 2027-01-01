@@ -820,7 +820,8 @@ def default_jobs():
 
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-LOG_PREFIX_RE = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?(?:\d{4}-\d\d-\d\dT[\d:.]+Z ?)?")
+LOG_PREFIX_RE = re.compile(r"^(?:(?:[^\t]*\t[^\t]*\t)?\d{4}-\d\d-\d\dT[\d:.]+Z ?)?")
+SUMMARY_LINE_RE = re.compile(r"^summary: \w+=\d+(?:, \w+=\d+)*$")
 RESULT_LINE_RE = re.compile(r"^(tests\.test_\w+(?:\[\d+/\d+\])?) (OK|FAIL|ERROR|SKIP|TIMEOUT) (\d+(?:\.\d+)?)s$")
 BUDGET_LINE_RE = re.compile(r"^(?:##\[error\]|::error::)(tests\.test_\w+(?:\[\d+/\d+\])?) took \d+(?:\.\d+)?s, over the ")
 
@@ -831,6 +832,8 @@ def parse_log(text):
     last = max((i for i, line in enumerate(lines) if line.startswith("summary:")), default=None)
     if last is None:
         raise ValueError("no summary line")
+    if not SUMMARY_LINE_RE.match(lines[last].rstrip()):
+        raise ValueError("summary line is not complete")
     expected = {}
     over_count = 0
     for key, value in re.findall(r"(\w+)=(\d+)", lines[last]):
@@ -839,11 +842,14 @@ def parse_log(text):
         else:
             expected[key] = int(value)
     results, seconds, over_budget = {}, {}, []
-    pending = []  # result lines after a `  log:` line: real ones or nested runner output
-    skipping = False
+    pending = []  # items since the last `  log:` line: real ones or nested runner output
+    in_tail = False
 
     def flush():
-        for name, result, secs in pending:
+        for kind, name, result, secs in pending:
+            if kind == "budget":
+                over_budget.append(name)
+                continue
             if name in results:
                 raise ValueError("%s appears twice" % name)
             results[name] = result
@@ -852,23 +858,21 @@ def parse_log(text):
 
     for line in lines[:last]:
         if line.startswith("  log:"):
-            skipping = True
+            flush()  # the tail of the previous module is over: what it left is real
+            in_tail = True
             continue
         budget = BUDGET_LINE_RE.match(line)
         if budget:
-            flush()
-            skipping = False
-            over_budget.append(budget.group(1))
+            pending.append(("budget", budget.group(1), None, None))
             continue
         if line.startswith("summary:"):
-            pending.clear()  # the summary of a nested run inside a log tail
-            skipping = False
+            if in_tail:
+                pending.clear()  # the summary of a nested run inside a log tail
+                in_tail = False
             continue
         found = RESULT_LINE_RE.match(line)
         if found:
-            pending.append(found.groups())
-            if not skipping:
-                flush()
+            pending.append(("result",) + found.groups())
     flush()
     if not results:
         raise ValueError("no result lines")
@@ -1135,8 +1139,8 @@ def main():
     parser.add_argument("--json", metavar="FILE", help="write per-process results and seconds as JSON")
     parser.add_argument("--from-log", metavar="LOG", help="read a saved CI job log instead of running tests (needs --json)")
     args = parser.parse_args()
-    if args.from_log:
-        if not args.json:
+    if args.from_log is not None:
+        if args.json is None:
             parser.error("--from-log needs --json")
         if args.names or args.suite or args.all or args.partition:
             parser.error("--from-log takes no test names, --suite, --all or --partition")
@@ -1247,7 +1251,7 @@ def main():
     for module, seconds, limit, log_path in over:
         print("failed: %s (over budget) log: %s" % (module, log_path))
     written = True
-    if args.json:
+    if args.json is not None:
         written = write_report(args.json, "run", report_results, report_seconds, report_over)
     return 0 if counts.get(OK, 0) == len(futures) and not over and written else 1
 
