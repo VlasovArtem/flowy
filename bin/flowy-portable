@@ -1,15 +1,169 @@
 #!/usr/bin/env python3
-"""flowy-portable check|fix <feature-dir>: list or rewrite absolute home paths in the shared text files."""
-import os
-import sys
+"""List or rewrite absolute home paths in the shared text files of a feature folder (ADR 0077).
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import flowy_paths  # noqa: E402,F401
+Usage: flowy-portable check|fix <feature-dir>
+
+`check` prints `<file>:<line>: <path>` per hit and exits 1 when any. `fix` rewrites the hits as ~/... (and $REPO/...
+tokens) under the state lock; approved files (0_specs.md, 1_plan.md, tasks/*/0_plan.md, adr/, reviews/) and
+state.json are only reported. A symlink is never followed and nothing outside the folder is written.
+"""
+import fcntl
+import math
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import flowy_paths  # noqa: E402
+
+USAGE = "usage: flowy-portable check|fix <feature-dir>"
+
+
+def report_reason(rel):
+    parts = rel.split("/")
+    if rel in ("0_specs.md", "1_plan.md") or "adr" == parts[0] or "reviews" in parts[:-1]:
+        return "hashed"
+    if len(parts) == 3 and parts[0] == "tasks" and parts[2] == "0_plan.md":
+        return "hashed"
+    if rel == "state.json":
+        return "engine state"
+    return None
+
+
+def read_text(path):
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        data = f.read()
+    if b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def files(fdir):
+    out = []
+    for root, dirs, names in os.walk(fdir, followlinks=False):
+        rroot = os.path.relpath(root, fdir)
+        rroot = "" if rroot == "." else rroot.replace(os.sep, "/")
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d))
+                         and not flowy_paths.is_local((rroot + "/" + d).lstrip("/")))
+        for n in sorted(names):
+            rel = (rroot + "/" + n).lstrip("/")
+            if flowy_paths.is_local(rel):
+                continue
+            text = read_text(os.path.join(root, n))
+            if text is not None:
+                out.append((rel, text))
+    return sorted(out)
+
+
+def lock(path, nonblocking_only=False):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        timeout = float(os.environ.get("FLOWY_STATE_LOCK_TIMEOUT", "5"))
+    except ValueError:
+        timeout = 5.0
+    if nonblocking_only or not math.isfinite(timeout) or timeout < 0:
+        timeout = 0.0 if nonblocking_only else 5.0
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None
+            time.sleep(0.05)
+
+
+def write(fdir, rel, new):
+    path = fdir / rel
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    real = pathlib.Path(os.path.realpath(path.parent))
+    if real != fdir and fdir not in real.parents:
+        return False
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(new)
+        os.chmod(tmp, stat.S_IMODE(st.st_mode))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
 
 
 def main(argv):
-    print("flowy-portable: not implemented", file=sys.stderr)
-    return 1
+    if len(argv) != 2 or argv[0] not in ("check", "fix"):
+        print(USAGE, file=sys.stderr)
+        return 2
+    fdir = pathlib.Path(argv[1]).expanduser().resolve()
+    if not fdir.is_dir():
+        print(USAGE, file=sys.stderr)
+        return 2
+    if argv[0] == "check":
+        bad = False
+        for rel, text in files(fdir):
+            for line, hp in flowy_paths.home_paths(text):
+                print(f"{rel}:{line}: {hp}")
+                bad = True
+        return 1 if bad else 0
+    held = []
+    try:
+        return fix(fdir, held)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def fix(fdir, held):
+    sl = lock(fdir / ".state.lock")
+    if sl is None:
+        print("flowy-portable: lock busy: .state.lock")
+        return 1
+    held.append(sl)
+    cl = fdir / "coordinator.lock"
+    if cl.exists():
+        c = lock(cl, nonblocking_only=True)
+        if c is None:
+            print("flowy-portable: a coordinator runs this feature: stop it first")
+            return 1
+        held.append(c)
+    left = False
+    for rel, text in files(fdir):
+        hits = flowy_paths.home_paths(text)
+        if not hits:
+            continue
+        reason = report_reason(rel)
+        if reason:
+            for line, hp in hits:
+                print(f"{rel}:{line}: {hp} (not changed: {reason})")
+            left = True
+            continue
+        parts = rel.split("/")
+        task = parts[1] if len(parts) > 2 and parts[0] == "tasks" else None
+        new = flowy_paths.home_to_tilde(flowy_paths.to_portable(text, flowy_paths.feature_roots(fdir, task=task)))
+        if new != text and write(fdir, rel, new):
+            for line, _ in hits:
+                print(f"fixed {rel}:{line}")
+    return 1 if left else 0
 
 
 if __name__ == "__main__":

@@ -166,16 +166,50 @@ def port_state(state, fdir):
     return state
 
 
+def _home_re(home=None):
+    h = (home if home is not None else os.path.expanduser("~")).rstrip("/")
+    alts = []
+    if h and os.path.isabs(h):
+        alts.append(re.escape(h))
+    alts.append("/" + "Users" + "/[A-Za-z0-9._-]+")
+    alts.append("/" + "home" + "/[A-Za-z0-9._-]+")
+    alts.append("/" + "root")
+    return re.compile(r"(?<![A-Za-z0-9._~/$-])(?:" + "|".join(alts) + r")(?=/|[^A-Za-z0-9._-]|$)")
+
+
+_PATH_END = re.compile(r"[\s\"'`<>()\[\],;]")
+
+
 def home_paths(text, home=None):
-    """(line number, path) of each absolute home path in `text`. Not implemented yet."""
-    return []
+    """(line number, path) of each absolute home path in `text`."""
+    rx = _home_re(home)
+    out = []
+    for n, line in enumerate(str(text).split("\n"), 1):
+        for m in rx.finditer(line):
+            e = _PATH_END.search(line, m.end())
+            out.append((n, line[m.start():e.start() if e else len(line)]))
+    return out
 
 
 def home_to_tilde(text, home=None):
-    """`text` with each home prefix written as ~. Not implemented yet."""
-    return text
+    """`text` with each home prefix written as ~."""
+    return _home_re(home).sub("~", text)
+
+
+_LOCAL_PARTS = {".run", "inbox", "outcome", "visual", ".git"}
 
 
 def is_local(rel):
-    """True when the POSIX path `rel` is a local file or folder of a feature. Not implemented yet."""
-    return False
+    """True when the POSIX path `rel` is a local file or folder of a feature."""
+    parts = [x for x in str(rel).split("/") if x]
+    if not parts:
+        return False
+    if _LOCAL_PARTS.intersection(parts):
+        return True
+    r = "/".join(parts)
+    if r.startswith("validate/logs/"):
+        return True
+    if len(parts) == 2 and parts[0] == "cost" and parts[1].endswith(".json"):
+        return True
+    name = parts[-1]
+    return name in ("state.local.json", "flowy.local.yaml") or name.endswith((".lock", ".tmp"))
