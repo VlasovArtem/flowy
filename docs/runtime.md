@@ -215,7 +215,7 @@ Nothing runs it all the time. It exits when no flow has an open action and no ti
 
 | Producer | What it does for a coordinator feature |
 |---|---|
-| `flowy-state <F> <command>` (answer, request, task, need, release, sync, ...) | adds an input to `inbox/`, starts `flowy-coordinator`, waits up to `FLOWY_STATE_WAIT` seconds (30) for `outcome/<id>.json`; `close`, `cleanup` and the tick commands are refused |
+| `flowy-state <F> <command>` (answer, request, task, need, release, sync, ...) | adds an input to `inbox/`, starts `flowy-coordinator`, waits up to `FLOWY_STATE_WAIT` seconds (30) for `outcome/<id>.json`; `close` and `cleanup` are two inputs each, run by the calling command ([coordinator.md](coordinator.md) section 9); the tick commands are refused |
 | the board (start, retry, answer, change request, task page answer) | the same `flowy-state` commands; the board then starts `flowy coordinate <feature>` detached when no coordinator runs, and never `flowy tick` |
 | the board's auto-sync | queues a `sync` input only with an open PR to poll or a feature PR still to open or update, at most once per 60 s per feature; the pass also starts a stopped coordinator that has work (`wake`, at most once per 60 s) |
 | `flowy-exec` | after it delivers a result it starts a stopped coordinator (no limit) |
@@ -225,11 +225,11 @@ Nothing runs it all the time. It exits when no flow has an open action and no ti
 
 Details and limits: [coordinator.md](coordinator.md) section 8 and [ADR 0079](adr/0079-wake-the-coordinator-and-the-orchestrator.md).
 
-What still needs the orchestrator: a task that becomes blocked or failed raises the need `stop-<n>-a<k>`; `flowy-state <F> wait --any` returns it once per raise as `{"kind": "stop", "id", "task", "text"}` and the orchestrator handles it. `add-task` and `revise-plan` requests are recorded and handled by the orchestrator. PR merges into the epic branch, the epic branch, worktree cleanup, the final sync, the cost report, the feature folder commit and the template offer are not done by the engine (#569).
+What still needs the orchestrator: a task that becomes blocked or failed raises the need `stop-<n>-a<k>`; `flowy-state <F> wait --any` returns it once per raise as `{"kind": "stop", "id", "task", "text"}` and the orchestrator handles it. `add-task` and `revise-plan` requests are recorded and handled by the orchestrator. A PR fix round is requested by the orchestrator (or the developer on the board) with `request start-task` and `pr_round` (`"ci": true` for a CI-only round); a poll never starts one. The round reads the task's `0_plan.md` and stores `plan_hash`; a preparation failure raises `stop-<n>-a<k>`. PR merges into the epic branch, the epic branch, worktree cleanup, the final sync, the cost report, the feature folder commit and the template offer are not done by the engine (#569).
 
-The board shows `coordinator running` or `coordinator stopped` in the feature card (instead of the orchestrator session), read from `coordinator.lock` with a non-blocking probe that lets go at once. `f` on the feature page starts a stopped coordinator (detached, no wait). The model and tick engines are unchanged. `close` of a coordinator feature stays refused by `flowy-state` (the board's close dialog shows the refusal; a close input is a follow-up after the pilot), and `cleanup --status` is not run for it (the card shows `n/a (coordinator)`).
+The board shows `coordinator running` or `coordinator stopped` in the feature card (instead of the orchestrator session), read from `coordinator.lock` with a non-blocking probe that lets go at once. `f` on the feature page starts a stopped coordinator (detached, no wait). The model and tick engines are unchanged. `close`, `close --task`, the `dep-<m>` answer `close task <m>` and `cleanup` (also `cleanup --auto`, which the board runs) work on a coordinator feature: the calling command does the outward actions and the coordinator records the result, so the close dialog and the feature card run the same `flowy-state` commands as for other engines ([coordinator.md](coordinator.md) section 9).
 
-`skills/flowy-pr-fixer`, `skills/flowy-resume` and the README still describe tick-only starts (`flowy tick`); a coordinator feature uses `flowy coordinate <feature>` instead, and those files are not rewritten here.
+`skills/flowy-pr-fixer`, `skills/flowy-resume` and the README still describe tick-only starts (`flowy tick`); for a coordinator PR round the orchestrator uses `flowy-state <F> request start-task` with `pr_round`, and those files are not rewritten here.
 
 ## Board messages (agterm)
 
