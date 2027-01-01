@@ -78,3 +78,12 @@ features and does not block the merge.
 The report is `949-milestone-2-check.md`. Set A of `baseline-2027-01-01-milestone-2.json` holds the tasks of the
 21 milestone 2 features; use it as `--baseline` at the next close. `test-times-2027-01-01.json` holds the seconds per
 test file of one nightly `all-tests` job.
+
+To save the nightly times as such a file, download the job log and convert it (no test runs):
+
+```
+gh api repos/{owner}/{repo}/actions/jobs/<id>/logs --allow-escape-sequences > job.log
+python3 tests/run-parallel --from-log job.log --json FILE
+```
+
+`python3 tests/run-parallel <selection> --json FILE` writes the same shape for a local run.

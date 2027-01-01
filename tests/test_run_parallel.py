@@ -391,7 +391,8 @@ class RunParallelTest(unittest.TestCase):
         r = subprocess.run(base + ["--json", str(out)], capture_output=True, text=True, timeout=60, env=self.env())
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(plain.returncode, 1)
-        strip = lambda t: [ln for ln in t.splitlines() if not re.match(r"(logs:|failed:| )|.* (OK|FAIL) ", ln)]
+        strip = lambda t: [ln for ln in t.splitlines()
+                           if not re.match(r"(logs:|failed:| )|.* (OK|FAIL) |Ran \d+ tests? in ", ln)]
         self.assertEqual(strip(r.stdout), strip(plain.stdout))
         self.assertTrue(out.exists(), "no JSON written")
         data = json.loads(out.read_text())
