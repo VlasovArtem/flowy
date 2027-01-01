@@ -242,6 +242,10 @@ class Loop:
         box = (state.get("coordinator") or {}).get("outbox") or []
         if not box:
             return
+        if flowy_step._approval_refusal(state):  # no agent starts before the plan approval (as the tick): launches wait saved
+            box = [c for c in box if c.get("type") != "launch"]
+            if not box:
+                return
         done = flowy_commands.run_all(box, self.ctx, state)
         self.point("ran")
         self.save(flowy_step.outbox_done(state, done))

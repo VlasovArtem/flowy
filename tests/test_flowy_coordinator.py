@@ -333,6 +333,17 @@ class LoopStartTest(LoopCase):
         self.assertNotIn(a1, rig.world.runs)  # not launched again: it has a claim
         self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")
 
+    def test_start_recovers_and_launches_nothing_before_the_plan_approval(self):
+        rig = self.crashed_after_save()
+        state = rig.state()
+        state["approval_required"] = True
+        state.pop("plan_approval", None)
+        flowy_store.save(rig.fdir, state)
+        a1 = state["tasks"]["1"]["flow"]["open"][0]["id"]
+        self.assertEqual(rig.loop().run(), 0)
+        self.assertNotIn(a1, rig.world.runs)
+        self.assertEqual(rig.world.runs, {} if isinstance(rig.world.runs, dict) else [])
+
 
 class LoopLockTest(LoopCase):
     def hold(self, rig):
