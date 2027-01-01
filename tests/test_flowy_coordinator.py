@@ -32,6 +32,7 @@ import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
+import flowy_wake  # noqa: E402
 import flowy_store  # noqa: E402
 
 COORD = str(BIN / "flowy-coordinator")
@@ -722,12 +723,15 @@ class RealCoordinatorTest(RealCase):
 
     def test_a_killed_coordinator_restarts_and_the_result_of_the_running_agent_is_handled_once(self):
         script = self.make(gate={"implement:1": "go"})
-        first = self.start(script)
+        self.addCleanup(self.end_woken)
+        first = self.start(script, FLOWY_WAKE="on")
         self.wait_for(lambda: any(line.startswith("implement ") for line in self.agent_lines()))  # held at its gate
         first.send_signal(signal.SIGKILL)
         first.wait()
-        (self.fdir / "go").write_text("")  # the agent finishes while no coordinator runs
-        self.run_to_end(script)
+        (self.fdir / "go").write_text("")  # the agent finishes while no coordinator runs: its result wakes a new one
+        self.wait_for(lambda: self.state()["tasks"]["1"]["flow"]["step"] == "done")
+        self.wait_for(lambda: not flowy_wake.lock_held(self.fdir))  # the woken coordinator has exited
+        self.assertEqual(len(self.procs), 1)  # no second coordinator started by the test
         state = self.state()
         self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")
         seen = state["coordinator"]["seen"]
@@ -735,6 +739,15 @@ class RealCoordinatorTest(RealCase):
         self.assertEqual(len(implemented), len(set(implemented)))
         log = self.agent_lines()
         self.assertEqual(len(log), len(set(log)))  # the agent was not started again
+
+    def end_woken(self):
+        """The coordinator that the result woke is not a child of the test: end its agents, wait for its lock."""
+        self.reap()
+        end = time.monotonic() + WAIT
+        while flowy_wake.lock_held(self.fdir) and time.monotonic() < end:
+            time.sleep(0.05)
+        if flowy_wake.lock_held(self.fdir):
+            self.fail("a coordinator woken by the test still holds the lock")
 
     def test_a_question_waits_for_its_answer_and_the_answer_goes_on(self):
         script = self.make(ask=["1"])
