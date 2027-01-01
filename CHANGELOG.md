@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- Feature folders can be shared through git and continued on another device: machine values live in the ignored state.local.json, the repo path can be overridden per device in flowy.local.yaml, shared records store $REPO-style tokens, and a pulled feature starts nothing until flowy-state <feature> adopt (docs/config.md, Shared and local files; ADR 0076, ADR 0077).
 - A workspace's `flowy.local.yaml` can override `repo` for one device; all readers resolve the repo through `flowy_config.workspace_repo` (#869).
 - `flowy-state <F> adopt` takes over a feature committed on another device; until then the tick, the coordinator, the board, requests, `flowy-task-step` and `flowy resume` start nothing in it (#869).
 - The opt-in `coordinator` engine (`engine: coordinator` in a feature's state; #731) is first used for 921; the report is in `docs/measurements/720-coordinator-pilot.md`.
