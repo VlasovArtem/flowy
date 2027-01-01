@@ -549,6 +549,70 @@ class WaitAnyTest(Base):
         self.assertGreaterEqual(len(calls), 2)
         self.assertEqual(fetch.call_count, 1, "the listing is fetched once across iterations")
 
+    def stop_need(self, since, nid="stop-2-a1", task=2):
+        return {"id": nid, "task": task, "since": since, "text": f"task {task} blocked: red repeats"}
+
+    def seen_pairs(self):
+        path = self.dir / ".run" / "stops-seen.json"
+        return json.loads(path.read_text())["seen"] if path.exists() else None
+
+    def test_wait_any_returns_each_stop_raise_once(self):
+        since = ago(5)
+        self.seed([self.stop_need(since)], [], {"2": {"stage": "blocked"}})
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
+        expected = [{"kind": "stop", "id": "stop-2-a1", "task": 2, "text": "task 2 blocked: red repeats"}]
+
+        def unchanged():
+            self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
+        args = ("--any", "--timeout", "5")
+        code, out, _ = self.run_any(*args, runtime="harness", runner="coordinator")
+        self.assertEqual((code, self.items(out)), (0, expected))
+        unchanged()
+        self.assertEqual(self.run_any(*args, runtime="harness", runner="coordinator")[:2], (124, ""))
+        unchanged()
+        st = self.state()
+        new_since = ago(2)
+        st["needs"] = [self.stop_need(new_since)]
+        self.write_state(st)
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
+        code, out, _ = self.run_any(*args, runtime="harness", runner="coordinator")
+        self.assertEqual((code, self.items(out)), (0, expected), "a reopened need is returned again")
+        unchanged()
+        self.assertEqual(self.seen_pairs(), [["stop-2-a1", new_since]])
+        st = self.state()
+        st["needs"] = []
+        self.write_state(st)
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
+        self.assertEqual(self.run_any(*args, runtime="harness", runner="coordinator")[:2], (124, ""))
+        unchanged()
+        self.assertEqual(self.seen_pairs(), [], "pairs of closed needs are dropped")
+        with self.subTest("written during the wait"):
+            calls = []
+
+            def sleep(_):
+                calls.append(1)
+                if len(calls) == 2:
+                    st = self.state()
+                    st["needs"].append(self.stop_need(ago(1), "stop-3-a1", 3))
+                    st["tasks"]["3"] = {"stage": "failed"}
+                    self.write_state(st)
+            with mock.patch.object(self.module.time, "sleep", side_effect=sleep):
+                code, out, _ = self.run_any(*args, runtime="harness", runner="coordinator")
+            self.assertEqual((code, self.ids(out)), (0, ["stop-3-a1"]))
+        with self.subTest("closed task"):
+            self.seed([self.stop_need(ago(3))], [], {"2": {"stage": "closed"}})
+            self.assertEqual(self.run_any(*args, runtime="harness", runner="coordinator")[:2], (124, ""))
+
+    def test_a_stop_is_not_marked_seen_when_the_print_fails(self):
+        self.seed([self.stop_need(ago(5))], [], {"2": {"stage": "blocked"}})
+        args = ("--any", "--timeout", "5")
+        with mock.patch.object(self.module, "print", create=True, side_effect=BrokenPipeError):
+            with self.assertRaises(BrokenPipeError):
+                self.run_any(*args, runtime="harness", runner="coordinator")
+        self.assertFalse((self.dir / ".run" / "stops-seen.json").exists())
+        code, out, _ = self.run_any(*args, runtime="harness", runner="coordinator")
+        self.assertEqual((code, self.ids(out)), (0, ["stop-2-a1"]))
+
     def test_wait_any_leaves_out(self):
         live = {"S9": ("S9", None), "C2": ("C2", None)}
         control = self.polled("c1")

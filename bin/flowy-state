@@ -46,8 +46,9 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                waits until an answer, the session ends or the feature closes
                                                (exit 1). Keeps a waiter record in <F>/.run/waiters/; never
                                                writes state.json, takes no lock
-  wait --any [--timeout <seconds 0-3600>]      print a JSON array of the answers and open add-task|revise-plan
-                                               requests the orchestrator has to act on (exit 0); 1..3600 s,
+  wait --any [--timeout <seconds 0-3600>]      print a JSON array of the answers, open add-task|revise-plan
+                                               requests and stop items (each raise of a `stop-<n>-a<k>` need
+                                               once) the orchestrator has to act on (exit 0); 1..3600 s,
                                                default 270; exit 124 on timeout, 1 when state.json is unreadable.
                                                --timeout 0: no limit, ends (exit 1) when the session or the
                                                feature is gone; a session that is no longer the orchestrator
@@ -219,6 +220,7 @@ import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 import flowy_waiters  # noqa: E402
 import flowy_wake  # noqa: E402
+import flowy_store  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
 FEATURE_STAGES = ["todo", "planning", "decomposition", "in-progress", "release-ready", "released", "closed"]
@@ -522,8 +524,80 @@ def _since_age(since):
         return math.inf
 
 
+STOP_RE = re.compile(r"stop-([0-9]+)-a([0-9]+)")
+STOPS_SEEN = ".run/stops-seen.json"
+
+
+def stops_seen(fdir):
+    """The (id, since) pairs of the stop raises that a wait printed already; empty when the memo is unreadable."""
+    try:
+        data = json.loads((pathlib.Path(fdir) / STOPS_SEEN).read_text())
+        return {(str(i), s) if not isinstance(s, (list, dict)) else (str(i), json.dumps(s)) for i, s in data["seen"]}
+    except Exception:  # noqa: BLE001  (no memo, or a broken one, means nothing was seen)
+        return set()
+
+
+def stop_items(st, seen):
+    """One `stop` item for each open `stop-<n>-a<k>` need that was not printed yet."""
+    tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
+    items = []
+    for need in st["needs"]:
+        nid = need.get("id") if isinstance(need, dict) else None
+        m = STOP_RE.fullmatch(nid) if isinstance(nid, str) else None
+        if not m or need.get("reply") or (nid, need.get("since")) in seen:
+            continue
+        task = tasks.get(str(need.get("task")))
+        if isinstance(task, dict) and task.get("stage") == "closed":
+            continue
+        items.append({"kind": "stop", "id": nid, "task": int(m.group(1)), "text": str(need.get("text") or nid)})
+    return items
+
+
+def mark_stops_seen(fdir, st, items):
+    """Remember the printed stop raises in .run/stops-seen.json, keeping only pairs of needs that are still open.
+    Never touches state.json."""
+    fdir = pathlib.Path(fdir)
+    by_id = {n.get("id"): n for n in st["needs"] if isinstance(n, dict)}
+    old = stops_seen(fdir)
+    pairs = {(i["id"], by_id[i["id"]].get("since")) for i in items if i["id"] in by_id}
+    pairs |= {(i, s) for i, s in old if i in by_id and by_id[i].get("since") == s}
+    if pairs == old:
+        return
+    try:
+        (fdir / ".run").mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"seen": sorted([list(p) for p in pairs], key=str)}, sort_keys=True) + "\n"
+        flowy_store.write_durable(fdir / STOPS_SEEN, body.encode())
+    except OSError as exc:
+        print(f"flowy-state: wait: stops-seen not written: {exc}", file=sys.stderr)
+
+
+def still_stops(fresh, fdir, st, items):
+    """The stop items of `items` that the fresh state still raises with the same `since` and the memo does not hold."""
+    if not isinstance(fresh.get("needs"), list):
+        return []
+    now = {i["id"] for i in stop_items(fresh, stops_seen(fdir))}
+
+    def since(state, nid):
+        return next((n.get("since") for n in state["needs"] if isinstance(n, dict) and n.get("id") == nid), None)
+    return [i for i in items if i["kind"] == "stop" and i["id"] in now and since(fresh, i["id"]) == since(st, i["id"])]
+
+
+def prune_stops_seen(fdir, path, st):
+    """Drop the memo pairs of needs that are gone; the write is made under the lock from the fresh state."""
+    live = {(n.get("id"), n.get("since")) for n in st["needs"] if isinstance(n, dict)}
+    if not any(p not in live for p in stops_seen(fdir)):
+        return
+    with flowy_wake._locked(fdir, "stops-seen"):
+        try:
+            fresh = flowy_statefile.load(path.parent, repo=False)
+        except (OSError, ValueError, RecursionError):
+            return
+        if isinstance(fresh, dict) and isinstance(fresh.get("needs"), list):
+            mark_stops_seen(fdir, fresh, [])
+
+
 def any_items(st, fdir, agterm, runner, listing):
-    """The items `wait --any` lists for one read of the state: answers in needs order, then requests."""
+    """The items `wait --any` lists for one read of the state: answers in needs order, then requests, then stop items."""
     inputs = flowy_schedule_inputs
     tasks = st.get("tasks") if isinstance(st.get("tasks"), dict) else {}
     answers = []
@@ -568,11 +642,11 @@ def any_items(st, fdir, agterm, runner, listing):
                             and (live is None or task_session(n) in live))]
     return [{"kind": "answer", "id": n["id"], **({"task": int(n["task"]) if str(n["task"]).isdigit() else n["task"]} if n.get("task") is not None else {}),
              "answer": n["answer"]} for n in answers] + [{"kind": "request", "id": r["id"], "request": r}
-                                                         for r in requests]
+                                                         for r in requests] + stop_items(st, stops_seen(fdir))
 
 
 def wait_any(fdir, path, args):
-    """`wait --any`: print what the orchestrator of a tick feature has to act on, as a JSON array; exit 124 on
+    """`wait --any`: print what the orchestrator of a tick or coordinator feature has to act on, as a JSON array; exit 124 on
     timeout, 1 when the state was never readable. Read-only: it never writes state.json; for a coordinator feature it may start the
     coordinator (once per 60 s, marker in .run/).
     `--timeout 0` waits without limit; it ends (exit 1) with its session or feature, and a session that is not the
@@ -667,6 +741,8 @@ def wait_any(fdir, path, args):
             elif waiter is None:
                 waiter = flowy_waiters.register(fdir, "any", None, session)
             if st is not None and not handed_over:
+                if isinstance(st.get("needs"), list):
+                    prune_stops_seen(fdir, path, st)  # drops the pairs of needs that are gone
                 covered = []
                 try:
                     items = any_items(st, fdir, agterm, runner, listing)
@@ -688,25 +764,29 @@ def wait_any(fdir, path, args):
                 except ListingPending:
                     items = []
                 if items:  # the lookup took time: the state and the ownership may have changed meanwhile
-                    try:
-                        fresh = flowy_statefile.load(path.parent, repo=False)
-                    except (OSError, ValueError, RecursionError):
-                        fresh = None
-                    if unlimited:
-                        why = unlimited_end(fdir, fresh, ancestors)
-                        if why:
-                            fail(why)
-                    if fresh is None or handed_over_to_other(fresh):
-                        if waiter is not None and handed_over_to_other(fresh or {}):
-                            waiter.release()
-                            waiter = None
-                        items = []
-                if items:
-                    print(json.dumps(items))
-                    sys.stdout.flush()
-                    for need in covered:
-                        flowy_waiters.mark_read(fdir, need["id"], need["answered"], need.get("answer_gen"))
-                    return
+                    with flowy_wake._locked(fdir, "stops-seen"):  # the last check, the print and the memo are one step
+                        try:
+                            fresh = flowy_statefile.load(path.parent, repo=False)
+                        except (OSError, ValueError, RecursionError):
+                            fresh = None
+                        if unlimited:
+                            why = unlimited_end(fdir, fresh, ancestors)
+                            if why:
+                                fail(why)
+                        if fresh is None or handed_over_to_other(fresh):
+                            if waiter is not None and handed_over_to_other(fresh or {}):
+                                waiter.release()
+                                waiter = None
+                            items = []
+                        if items and any(i["kind"] == "stop" for i in items):
+                            items = [i for i in items if i["kind"] != "stop"] + still_stops(fresh, fdir, st, items)
+                        if items:
+                            print(json.dumps(items))
+                            sys.stdout.flush()
+                            mark_stops_seen(fdir, fresh, [i for i in items if i["kind"] == "stop"])
+                            for need in covered:
+                                flowy_waiters.mark_read(fdir, need["id"], need["answered"], need.get("answer_gen"))
+                            return
             if unlimited:
                 time.sleep(1)
                 continue

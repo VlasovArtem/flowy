@@ -910,8 +910,17 @@ class PrStateTest(unittest.TestCase):
         self.assertEqual((stage_of(new, 1), kinds(commands, "feature-pr")), ("merged", []))
 
     def test_a_closed_pull_request_fails_the_task_by_the_existing_rule(self):
-        new, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
+        new, commands = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
         self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["note"]), ("failed", "PR #44 closed unmerged"))
+        need = {"id": "stop-1-a1", "task": "1", "since": NOW, "text": "task 1 failed: PR #44 closed unmerged"}
+        self.assertEqual(new["needs"], [need])
+        self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+        self.assertEqual(len(kinds(commands, "notify")), 1)
+
+    def test_a_ci_change_on_a_closed_pull_request_raises_no_second_stop(self):
+        first, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
+        second, commands = step(first, pr_state("pr-1-44-bb", "closed", "passed"), "2027-01-01T00:05:00")
+        self.assertEqual((second["needs"], kinds(commands, "notify")), (first["needs"], []))
 
     def test_a_failed_ci_starts_a_pr_round(self):
         new, commands = step(done_state(), pr_state("pr-1-44-aa", ci="failed"), NOW)
