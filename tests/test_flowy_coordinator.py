@@ -298,9 +298,9 @@ class LoopEventsTest(LoopCase):
                             "fix": lambda: ("fixed", {"unresolved": []})}.get(kind)
                 if scripted is None:
                     return World.answer(inner, cmd)
+                typ, data = scripted()
                 if kind == "review":
                     reviews.append(1)
-                typ, data = scripted()
                 n, attempt, aid = cmd["task"], cmd["attempt"], cmd["action"]
                 flowy_inbox.write(rig.fdir / "inbox", envelope(
                     "result", flowy_events.action_event_id(n, attempt, aid, "result"), n, attempt,

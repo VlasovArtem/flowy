@@ -137,6 +137,7 @@ class _Run:
         self.commands = []
         self.reply = None  # (ok, reason) of the outcome command, emitted last
         self.value = None  # what the caller prints when the input is accepted (the id of a new request)
+        self.events = []  # the flow events of the accepted results and answers, for events.jsonl
 
     def eid(self, n):
         """The id the flow events of task n get: the input id, or `<input id>-s<n>` for a task it did not name."""
@@ -248,7 +249,9 @@ def _on_result(run):
         return _ignore(run, n, task, "the flow is not active for this attempt")
     if not any(a.get("id") == data["action"] for a in task["flow"].get("open", [])):
         return _ignore(run, n, task, "the action is not open")
-    _decide(run, n, task, _flow_event(run, n, data["type"], data["action"], data.get("data", {})))
+    event = _flow_event(run, n, data["type"], data["action"], data.get("data", {}))
+    _decide(run, n, task, event)
+    run.events.append(event)
 
 
 def _on_answer(run):
@@ -261,7 +264,9 @@ def _on_answer(run):
         return _ignore(run, n, task, "the flow is not active for this attempt", reply=True)
     if _waiting(task["flow"]) != data["action"]:
         return _ignore(run, n, task, "no answer is expected", reply=True)
-    _decide(run, n, task, _flow_event(run, n, "answered", data["action"], {"answer": data["text"]}))
+    event = _flow_event(run, n, "answered", data["action"], {"answer": data["text"]})
+    _decide(run, n, task, event)
+    run.events.append(event)
     run.outcome(True)
 
 
@@ -1088,7 +1093,8 @@ def _task_over(task):
 def recover(state, facts, now, events=None):
     """Apply `recovery`: the results found are recorded through `step` (one synthetic `result` input each, id
     `recover-<action>`; each action is tried once, so a flow that does not close its action cannot loop), the
-    relaunches, stops and cleanups go to the outbox. Returns (state', new commands)."""
+    relaunches, stops and cleanups go to the outbox. Returns (state', new commands).
+    `events`, when given, receives the flow events of an accepted result or answer (the coordinator logs them)."""
     _parse(now)
     state, commands, tried = deepcopy(state), [], set()
     while True:
@@ -1102,7 +1108,7 @@ def recover(state, facts, now, events=None):
                  "feature": state.get("feature"), "task": row["task"], "attempt": task.get("attempt", 0),
                  "ts": now, "data": {"action": row["action"], "type": row["type"],
                                      "data": dict(row["data"], recovered=True)}}
-        state, made = step(state, event, now)
+        state, made = step(state, event, now) if events is None else step(state, event, now, events=events)
         commands += made
     for row in rows:
         n, action = row["task"], row["action"]
@@ -1175,7 +1181,9 @@ def _close_sessions(old, run):
 
 
 def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordinator.md)
-    """Handle one input. Returns (new state, new commands); neither argument is changed."""
+    """Handle one input. Returns (new state, new commands); neither argument is changed.
+
+    `events`, when given, receives the flow events of an accepted result or answer (the coordinator logs them)."""
     if not isinstance(state, dict):
         _reject("state is not an object")
     if not _text(now):
@@ -1199,4 +1207,6 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
     coord["seq"] = coord.get("seq", 0) + 1
     run.state["updated"] = now
     _outbox_add(run.state, run.commands)
+    if events is not None:
+        events.extend(run.events)
     return run.state, run.commands

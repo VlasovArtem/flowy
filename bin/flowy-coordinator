@@ -14,6 +14,8 @@ Per input, in this order: take the oldest file of inbox/, `step`, save the state
 between two lines continues from the line it stopped at: a start runs `recover` (open actions against their claims,
 process and result files) and then the saved outbox, before it reads the inbox. A repeated launch is safe because the
 wrapper claims the action exclusively; a repeated input is a no-op through `seen`.
+The flow events of the accepted results and answers are appended to events.jsonl before the save, once per id (the
+reports, briefs and `flowy-state events` read them, as on the tick).
 
 One coordinator per feature: an exclusive flock on <feature>/coordinator.lock. A second coordinator exits 0 at once.
 When nothing is open, no timer is set and the inbox is empty, the loop RELEASES the lock and looks at inbox/ again; a
@@ -27,6 +29,7 @@ a second coordinator. Exit 2: bad arguments or no such feature. Exit 1: an error
 coordinator exits; whoever writes the answer into inbox/ (`flowy-state`, task 9) starts it again. Standard library
 only."""
 import fcntl
+import json
 import os
 import pathlib
 import subprocess
@@ -51,7 +54,8 @@ import flowy_store  # noqa: E402
 import flowy_statefile  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
-POINTS = ("stepped", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
+POINTS = ("stepped", "logged", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
+# `logged` is passed only by an input that gave events
 POLL = 0.2
 
 
@@ -98,6 +102,34 @@ class Loop:
     def point(self, name):
         if self.hook:
             self.hook(name)
+
+    def spawn(self, n, action):
+        """The `spawn` of the claim of an action, or None (an answer's action is a need id and has no claim)."""
+        try:
+            value = json.loads((flowy_actions.action_dir(self.fdir, n, action) / "claim.json").read_text())["spawn"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return value if isinstance(value, str) and value else None
+
+    def record(self, events):
+        """Append the flow events of a step to events.jsonl, before the save. An id already in the file is skipped,
+        so a crash between the append and the save leaves one line. A failure is logged and the loop goes on.
+        Returns whether there were events."""
+        if not events:
+            return False
+        try:
+            known = {e.get("id") for e in flowy_events.read_events(self.fdir)}
+            for event in events:
+                if event["id"] in known:
+                    continue
+                spawn = self.spawn(event["task"], event.get("action"))
+                if spawn:
+                    event = dict(event, producer={"role": "coordinator", "session": spawn})
+                flowy_events.append(self.fdir, event)
+                known.add(event["id"])
+        except (OSError, flowy_events.EventError, ValueError) as exc:
+            self.ctx.log(f"events.jsonl not written: {exc}")
+        return True
 
     # -- the lock
     def lock(self):
@@ -152,7 +184,9 @@ class Loop:
     def start(self):
         """After a (re)start: compare the open actions with what is on disk, then run what was saved."""
         state = self.load()
-        new, _ = flowy_step.recover(state, self.facts(state), self.clock())
+        events = []
+        new, _ = flowy_step.recover(state, self.facts(state), self.clock(), events=events)
+        self.record(events)
         if new != state:
             self.save(new)
         self.run_outbox(new)
@@ -194,8 +228,9 @@ class Loop:
             return False
         path, event = got
         state = self.load()
+        events = []
         try:
-            new, _ = flowy_step.step(state, event, self.clock())
+            new, _ = flowy_step.step(state, event, self.clock(), events=events)
         except Exception as exc:  # whatever one input does, the loop goes on (AC-4)
             reason = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
             flowy_inbox.set_aside(self.inbox, path, reason)
@@ -203,6 +238,8 @@ class Loop:
             self.refuse(event, reason)
             return True
         self.point("stepped")
+        if self.record(events):
+            self.point("logged")
         if new != state:
             self.save(new)
             self.log_approval(state, new)
