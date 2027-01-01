@@ -20,6 +20,7 @@ import flowy_scope
 import flowy_tick_report
 import flowy_wscmds
 from flowy_launch import script_argv
+import flowy_statefile  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 BRIEFS = HERE.parent / "skills" / "flowy-task" / "tick"
@@ -173,7 +174,7 @@ class _Task:
         self.dir = self.fdir / "tasks" / str(n)
         self.plan = (self.dir / "0_plan.md").read_text(encoding="utf-8")
         self.front = flowy_tick_report.frontmatter(self.plan)
-        state = json.loads((self.fdir / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(self.fdir)
         self.record = (state.get("tasks") or {}).get(str(n)) or {}
         self.env = _workspace_env(self.fdir)
 
@@ -604,3 +605,27 @@ def build_spec(fdir, n, action, flow, agterm=False):
         _write(brief, text)
     _write(path, json.dumps(spec, indent=2) + "\n")  # last: it marks the pair complete
     return spec
+
+
+def ensure_worktree(fdir, n):
+    """Run `flowy-task-step worktree --continue`; returns (path, note or None), raises ValueError when it refuses.
+
+    The action variables are dropped: a state write from an action is refused otherwise."""
+    fdir = pathlib.Path(fdir)
+    argv = [*script_argv(HERE / "flowy-task-step"), "worktree", "--task-dir", str(fdir / "tasks" / str(n)),
+            "--continue"]
+    env = {k: v for k, v in os.environ.items() if k not in ("FLOWY_RESULT", "FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID")}
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900, env=env)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ValueError(f"flowy-task-step worktree failed: {exc}") from None
+    out = [line for line in r.stdout.splitlines() if line.strip()]
+    err = [line for line in r.stderr.splitlines() if line.strip()]
+    if out and out[0].startswith("WORKTREE-BLOCKED"):
+        text = out[0][len("WORKTREE-BLOCKED"):].strip()
+        if len(out) > 1:
+            text = out[1].strip()  # the detail line of the block
+        raise ValueError(text or (err[-1] if err else "flowy-task-step worktree refused"))
+    if r.returncode:
+        raise ValueError(f"flowy-task-step worktree failed: {(err or out or [f'exit {r.returncode}'])[-1]}")
+    return (out[-1] if out else ""), (err[0] if err else None)

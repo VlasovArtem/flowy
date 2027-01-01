@@ -9,11 +9,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.fakes import FakeClock
 from tests.helpers import BIN, write_exec
 from tests.state_inproc import run_state
 from tests.test_flowy_docs import load_state_module
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 from flowy_notify import new_items  # noqa: E402
@@ -69,6 +71,9 @@ class SyncTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         root = pathlib.Path(self._tmp.name)
         self.dir = root / "feature"
         self.dir.mkdir()
@@ -91,12 +96,12 @@ class SyncTest(unittest.TestCase):
         repo = str(self.dir) if repo == "default" else repo
         st = {"feature": "demo", "title": "demo", "stage": stage, "repo": repo, "needs": [], "phase": "running",
               "tasks": {str(n): dict({"updated": OLD}, **t) for n, t in tasks.items()}, "updated": OLD}
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         if md is not None:
             (self.dir / "state.md").write_text(md)
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def tools(self):
         """The fake gh and agtermctl of this test, answering in process as FAKE_GH and FAKE_AGTERMCTL do (no run/sleep)."""
@@ -437,7 +442,7 @@ class SyncTest(unittest.TestCase):
     def test_sync_pr_states_bad_file(self):
         self.write_state({1: {"stage": "pr-review", "pr": 1}})
         self.gh({"1": {"out": {"state": "MERGED"}}})
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         cases = (("missing", lambda: ("--pr-states", str(self.fake / "nope.json"))),
                  ("not json", lambda: self.pr_states("not json")),
                  ("not a list", lambda: self.pr_states('{"a":1}')))
@@ -446,7 +451,7 @@ class SyncTest(unittest.TestCase):
                 r = self.sync(args=make())
                 self.assertEqual(r.returncode, 1, r.stderr)
                 self.assertTrue(r.stderr.startswith("bad --pr-states file:"), r.stderr)
-                self.assertEqual((self.dir / "state.json").read_bytes(), before)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
                 self.assertFalse(self.gh_called())
 
     # helpers for single-task sync and github.token_cmd tests
@@ -518,7 +523,7 @@ class SyncTest(unittest.TestCase):
         repo = str(fdir) if repo == "default" else repo
         st = {"feature": fdir.name, "title": "demo", "stage": stage, "repo": repo, "needs": [], "phase": "running",
               "tasks": {str(n): dict({"updated": OLD}, **t) for n, t in tasks.items()}, "updated": OLD}
-        (fdir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(fdir, st)
         if md is not None:
             (fdir / "state.md").write_text(md)
 
@@ -545,7 +550,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([c["pr"] for c in self._gh_calls()], ["101"])
         self.assertEqual(self._agterm_calls(), [])
-        st = json.loads((fdir / "state.json").read_text())
+        st = read_state(fdir)
         self.assertEqual(st["tasks"]["1"]["stage"], "merged")
         self.assertEqual(st["tasks"]["2"]["stage"], "implementation")
         self.assertEqual(st["tasks"]["2"]["updated"], OLD)
@@ -585,7 +590,7 @@ class SyncTest(unittest.TestCase):
             {1: {"stage": "pr-review", "pr": 101}},
             md=md_for([(1, "pr-review", "101")]),
         )
-        before_json = (self.dir / "state.json").read_bytes()
+        before_json = (self.dir / "state.json").read_bytes()  # raw-state-ok
         before_md = (self.dir / "state.md").read_bytes()
 
         cases = [
@@ -599,7 +604,7 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertEqual(r.stdout, "")
                 self.assertIn(expected_err, r.stderr)
-                self.assertEqual((self.dir / "state.json").read_bytes(), before_json)
+                self.assertEqual((self.dir / "state.json").read_bytes(), before_json)  # raw-state-ok
                 self.assertEqual((self.dir / "state.md").read_bytes(), before_md)
 
     def test_single_task_sync_lock_timeout_and_cas_conflict(self):
@@ -609,7 +614,7 @@ class SyncTest(unittest.TestCase):
             md=md_for([(1, "pr-review", "111")]),
         )
         self.gh({"111": {"out": {"state": "MERGED", "mergedAt": "2026-02-01T00:00:00Z"}}})
-        before_json = (self.dir / "state.json").read_bytes()
+        before_json = (self.dir / "state.json").read_bytes()  # raw-state-ok
         before_md = (self.dir / "state.md").read_bytes()
         with open(self.dir / ".state.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -617,7 +622,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "")
         self.assertIn("flowy-state: lock busy", r.stderr)
-        self.assertEqual((self.dir / "state.json").read_bytes(), before_json)
+        self.assertEqual((self.dir / "state.json").read_bytes(), before_json)  # raw-state-ok
         self.assertEqual((self.dir / "state.md").read_bytes(), before_md)
 
         # 2) CAS conflict
@@ -670,7 +675,7 @@ class SyncTest(unittest.TestCase):
         calls = self._gh_calls()
         self.assertEqual(sorted(c["pr"] for c in calls), ["201", "202"])
         self.assertTrue(all(c["gh_token"] == "ghp_secret_123" for c in calls), calls)
-        st = json.loads((fdir / "state.json").read_text())
+        st = read_state(fdir)
         self.assertEqual(st["tasks"]["1"]["stage"], "merged")
         self.assertEqual(st["tasks"]["2"]["stage"], "pr-review")
 
@@ -740,7 +745,7 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertNotIn(secret, r.stdout)
                 self.assertNotIn(secret, r.stderr)
-                self.assertNotIn(secret, (fdir / "state.json").read_text())
+                self.assertNotIn(secret, (fdir / "state.json").read_text())  # raw-state-ok
                 self.assertNotIn(secret, (fdir / "state.md").read_text())
 
     def test_sync_token_cmd_failure_empty_timeout_and_lookup_error_are_non_fatal(self):
@@ -784,7 +789,7 @@ class SyncTest(unittest.TestCase):
                 self.assertIn("flowy-state:", r.stderr)
                 self.assertNotIn(secret, r.stderr)
                 self.assertEqual(self._gh_calls(), [], "gh must not be invoked when token resolution fails")
-                st = json.loads((fdir / "state.json").read_text())
+                st = read_state(fdir)
                 self.assertEqual(st["tasks"]["1"]["stage"], "pr-review")
                 self.assertEqual(st["tasks"]["2"]["stage"], "stalled")
                 self.assertEqual(st["stage"], "in-progress")
@@ -1000,7 +1005,7 @@ class SyncTest(unittest.TestCase):
                 self._write_state_at(fdir, tasks)
                 r = self._run_cli("myws", "feat", n, "sync", agterm=True, cwd=self._tmp.name)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                after = json.loads((fdir / "state.json").read_text())["tasks"]
+                after = read_state(fdir)["tasks"]
                 if n == "4":
                     self.assertEqual(after[n]["stage"], "stalled")
                 else:
@@ -1025,7 +1030,7 @@ class SyncTest(unittest.TestCase):
                           4: {"stage": "ai-review", "pr": 4, "session": "S1"}})
         before = self.state()
         before["requests"] = [{"id": "r1", "kind": "retry", "payload": {"task": 1}, "status": "open", "since": OLD}]
-        (self.dir / "state.json").write_text(json.dumps(before, indent=1) + "\n")
+        write_state(self.dir, before)
         self.gh({str(n): {"out": {"state": "OPEN"}} for n in range(1, 5)})
         self.sessions(["S1"])
         for run in (1, 2):

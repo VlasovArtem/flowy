@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, ROOT, git_repo
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -74,12 +75,15 @@ class EventCase(unittest.TestCase):
         root = pathlib.Path(tmp.name)
         shutil.copytree(self._template, root, symlinks=True, dirs_exist_ok=True)
         self._event_paths(root)
+        patcher = mock.patch.dict(os.environ, {"HOME": self.env["HOME"]})  # in-process engines see the same device
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.patch_state(repo=self.repo)  # the only copied value that holds an absolute path
 
     def _event_paths(self, root):
         self.repo = str(root / "repo")
         self.dir = root / "feat"
-        self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30")
+        self.env = dict(os.environ, FLOWY_NOTIFY="off", FLOWY_STATE_LOCK_TIMEOUT="30", HOME=str(root / "home"))
         self.env.pop("FLOWY_RESULT", None)
 
     def _event_build(self):
@@ -103,16 +107,14 @@ class EventCase(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def write_state(self, st):
         """Replace state.json as flowy-state does (under its lock, with a rename), so a flowy-state process that
         runs meanwhile never reads a truncated file."""
         with open(self.dir / ".state.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            tmp = self.dir / "state.json.test"
-            tmp.write_text(json.dumps(st))
-            os.replace(tmp, self.dir / "state.json")
+            write_state(self.dir, st, home=self.env["HOME"])
 
     def patch_state(self, **fields):
         st = self.state()
@@ -151,7 +153,7 @@ class EventCase(unittest.TestCase):
 
     def snapshot(self):
         log = self.dir / "events.jsonl"
-        return (self.dir / "state.json").read_bytes(), log.read_bytes() if log.exists() else None
+        return (self.dir / "state.json").read_bytes(), log.read_bytes() if log.exists() else None  # raw-state-ok
 
     def log_lines(self):
         log = self.dir / "events.jsonl"
@@ -231,6 +233,18 @@ class TestEnvelope(EventCase):
 
 
 class EventsTest(EventCase):
+    def test_append_stores_portable_paths(self):
+        import flowy_paths
+        repo = self.repo
+        e = event(data={"text": f"at {repo}/a.py", "extra": [f"{repo}/b"]}, reason=f"{repo}/c")
+        flowy_events.append(self.dir, e, roots=flowy_paths.make_roots(repo=repo, home=self.env["HOME"]))
+        stored = flowy_events.read_events(self.dir)[-1]
+        self.assertEqual(stored["data"], {"text": "at $REPO/a.py", "extra": ["$REPO/b"]})
+        self.assertEqual(stored["reason"], "$REPO/c")
+        for key in ("id", "feature", "task", "producer"):
+            self.assertEqual(stored[key], e[key])
+        self.assertEqual(e["reason"], f"{repo}/c", "the caller's event is not changed")
+
     def test_refused_start_is_a_final_row(self):
         def row(n, started, text):
             return {"id": f"start-{n}-1-{started}", "task": n, "attempt": 1, "type": "refused",
@@ -307,6 +321,26 @@ class EventsTest(EventCase):
         refused = events({"code": 0, "rejected": "type: not allowed"})
         self.assertEqual(flowy_events.stop_note(refused, "1", flow), "retry limit: result refused: type: not allowed")
         self.assertEqual(flowy_events.stop_note(events({"code": 0}), "1", flow), "retry limit")
+
+
+    def test_unshipped_work_is_refused(self):
+        def ev(*pairs):
+            return [{"type": t, "task": n} for t, n in pairs]
+        cases = [
+            ([], False),
+            (ev(("tests-written", "3"), ("shipped", "3")), True),
+            (ev(("shipped", "3"), ("implemented", "3")), False),
+            (ev(("shipped", "3"), ("committed", "3"), ("shipped", "3")), True),
+            (ev(("shipped", "3"), ("pr-fixed", "3")), False),
+            (ev(("shipped", "3"), ("implemented", "4")), True),
+            (ev(("shipped", "3"), ("generated", "3")), False),
+            (ev(("shipped", "3"), ("fixed", "3")), False),
+        ]
+        for events, want in cases:
+            with self.subTest(events=[e["type"] + e["task"] for e in events]):
+                self.assertIs(flowy_events.shipped_continuable(events, "3"), want)
+        self.assertTrue(flowy_events.has_shipped(ev(("shipped", "3")), "3"))
+        self.assertFalse(flowy_events.has_shipped(ev(("shipped", "4")), "3"))
 
 
 class TestDelivery(EventCase):

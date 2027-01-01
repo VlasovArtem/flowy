@@ -24,11 +24,13 @@ from unittest import mock
 from tests.fakes import FakeClock
 from tests.helpers import BIN, use_wsroot
 from tests.state_inproc import load_script
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 TS = "2026-12-27T14:11:30"
 UID = "0f8e7d6c5b4a39281706f5e4d3c2b1a0"
@@ -171,11 +173,11 @@ class Rig(unittest.TestCase):
 
     def save(self, state=None, fdir=None):
         path = (fdir or self.fdir) / "state.json"
-        path.write_text(json.dumps(state if state is not None else make_state(), indent=1) + "\n")
+        write_state(fdir or self.fdir, state if state is not None else make_state(), home=self.tmp / "home")
         return path
 
     def bytes(self, fdir=None):
-        return ((fdir or self.fdir) / "state.json").read_bytes()
+        return ((fdir or self.fdir) / "state.json").read_bytes()  # raw-state-ok
 
     def inbox(self, fdir=None):
         return flowy_inbox.list_inputs((fdir or self.fdir) / "inbox")
@@ -210,7 +212,7 @@ class Rig(unittest.TestCase):
                 play()
         module.time = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("__")})
         module.time.sleep, module.time.monotonic = sleep, clock.monotonic
-        environ = dict(env or {}, FLOWY_STATE_WAIT=limit, FLOWY_NOTIFY="off", PATH=os.environ.get("PATH", ""))
+        environ = dict({"HOME": str(self.tmp / "home")}, **(env or {}), FLOWY_STATE_WAIT=limit, FLOWY_NOTIFY="off", PATH=os.environ.get("PATH", ""))
         out, err, code = io.StringIO(), io.StringIO(), 0
 
         def no_process(argv, *a, **kw):
@@ -274,7 +276,7 @@ class CoordinatorFeatureTest(Rig):
                 self.assertEqual(self.bytes(), self.bytes_of_original())
 
     def bytes_of_original(self):
-        return (json.dumps(make_state(), indent=1) + "\n").encode()
+        return (json.dumps(flowy_statefile.strip(make_state()), indent=1) + "\n").encode()  # the shared part
 
     def test_a_refused_command_prints_the_same_error_and_exit_code_and_writes_no_input(self):
         model = self.tmp / "m" / "features" / FEATURE
@@ -345,7 +347,7 @@ class CoordinatorFeatureTest(Rig):
         self.running(step="blocked", paused=True, open=[], reason="paused by the developer",
                      before={"feature": FEATURE, "task": "2", "attempt": 1, "step": "red", "count": 1,
                              "open": [{"id": ACTION, "kind": "red", "status": "pending"}]})
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         state["tasks"]["2"].update(stage="blocked", note="paused by the developer")
         self.save(state)
         before = self.bytes()
@@ -548,13 +550,13 @@ class ModelAndTickFeatureTest(Rig):
                           (("need", "q1", "ask?"), "needs"), (("answer", "n1", "yes"), "needs"), (("done", "n1"), "needs"),
                           (("request", "retry", '{"task":1}'), None)):
             with self.subTest(engine=engine, args=args):
-                before = json.loads(self.bytes())
+                before = read_state(self.fdir)  # both files: `orchestrator` is a machine key (ADR 0076)
                 code, out, err, _ = self.call(self.fdir, *args)
                 if key is None:  # a refused request: the task is not failed
                     self.assertEqual(code, 2)
                     continue
                 self.assertEqual((code, err), (0, ""), err)
-                self.assertNotEqual(json.loads(self.bytes()).get(key), before.get(key))
+                self.assertNotEqual(read_state(self.fdir).get(key), before.get(key))
                 self.assertEqual((self.inbox(), self.started), ([], []))
         with self.subTest(engine=engine, args="request"):
             state = json.loads(self.bytes())
@@ -623,7 +625,7 @@ class InitEngineTest(Rig):
             return subprocess.CompletedProcess(argv, 128, "", "not a repository")
         out, err, code = io.StringIO(), io.StringIO(), 0
         with mock.patch.object(module.subprocess, "run", fake), mock.patch.object(module.flowy_schedule_inputs, "IN_PROCESS", False), \
-                mock.patch.dict(os.environ, {"FLOWY_STATE_WAIT": "30", "FLOWY_NOTIFY": "off"}), \
+                mock.patch.dict(os.environ, {"FLOWY_STATE_WAIT": "30", "FLOWY_NOTIFY": "off", "HOME": str(self.tmp / "home")}), \
                 mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "init", *args]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -798,7 +800,8 @@ class EngineRefusalTest(Rig):
         self.save(make_state(engine))
         before = self.bytes()
         r = subprocess.run([sys.executable, "-I", str(BIN / "flowy-coordinator"), str(self.fdir)],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, HOME=str(self.tmp / "home")))
         return r, before
 
     def test_coordinate_refuses_any_other_engine(self):
@@ -830,7 +833,7 @@ class ClaimNextApprovalTest(Rig):
         with mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "claim-next"]), \
                 mock.patch.object(module.flowy_schedule_inputs, "runner", return_value="tick"), \
                 mock.patch.object(module.flowy_schedule_inputs, "cap", return_value=2), \
-                mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", "")}, clear=True), \
+                mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}, clear=True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 module.main()
@@ -880,7 +883,7 @@ class RealScriptsTest(Rig):
         state = make_state(tasks={}, needs=[], budget_usd=1.0)  # no readable cost: nothing starts by itself
         state["coordinator"] = {"seen": [], "outbox": [], "timers": [], "seq": 0, "config": CONFIG}
         self.save(state)
-        env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off")
+        env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off", HOME=str(self.tmp / "home"))
         env.pop("FLOWY_RESULT", None)
         r = subprocess.run([sys.executable, "-I", str(BIN / "flowy-state"), str(self.fdir), "stage", "decomposition"],
                            capture_output=True, text=True, timeout=60, env=env)
@@ -891,7 +894,7 @@ class RealScriptsTest(Rig):
         self.assertEqual(len(list((self.fdir / "outcome").glob("sc-*.json"))), 1)
 
     def run_state(self, *args):
-        env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off")
+        env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off", HOME=str(self.tmp / "home"))
         env.pop("FLOWY_RESULT", None)
         return subprocess.run([sys.executable, "-I", str(BIN / "flowy-state"), str(self.fdir), *args],
                               capture_output=True, text=True, timeout=60, env=env)

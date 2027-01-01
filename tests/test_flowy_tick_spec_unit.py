@@ -31,6 +31,28 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
         fake.start()
         self.addCleanup(fake.stop)
 
+    def test_ensure_worktree_runs_task_step_without_action_env(self):
+        mod = self.spec_module
+        fdir = self.ws / "features" / "f"
+        env = {**os.environ, "FLOWY_RESULT": "/r", "FLOWY_AGENT_SESSION": "s", "AGTERM_SESSION_ID": "a"}
+        done = subprocess.CompletedProcess([], 0, f"{fdir}/w\n/wt/path\n", "fetch failed: x; continuing\nmore\n")
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(mod.subprocess, "run", autospec=True, return_value=done) as run:
+            result = mod.ensure_worktree(fdir, "3")
+        self.assertEqual(result, ("/wt/path", "fetch failed: x; continuing"))
+        self.assertEqual(run.call_args.args[0], [*mod.script_argv(mod.HERE / "flowy-task-step"), "worktree",
+                                                 "--task-dir", str(fdir / "tasks" / "3"), "--continue"])
+        seen = run.call_args.kwargs
+        for key in ("FLOWY_RESULT", "FLOWY_AGENT_SESSION", "AGTERM_SESSION_ID"):
+            self.assertNotIn(key, seen["env"])
+        self.assertTrue(seen["timeout"])
+        blocked = subprocess.CompletedProcess([], 1, "WORKTREE-BLOCKED task 3: its work was not shipped\n", "")
+        with patch.object(mod.subprocess, "run", autospec=True, return_value=blocked):
+            with self.assertRaises(ValueError) as caught:
+                mod.ensure_worktree(fdir, "3")
+        self.assertIn("task 3: its work was not shipped", str(caught.exception))
+        self.assertNotIn("WORKTREE-BLOCKED", str(caught.exception))
+
     def roles(self, models, extra=(), second=SECOND):
         agents = {role: {"provider": "claude", "model": model} for role, model in models.items()}
         for entry in (second, *extra):

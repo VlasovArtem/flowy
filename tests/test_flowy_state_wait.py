@@ -19,6 +19,7 @@ import sys
 from tests.fakes import FakeClock
 from tests.helpers import BIN
 from tests.state_inproc import run_state
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_waiters  # noqa: E402
@@ -38,6 +39,9 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = pathlib.Path(self._tmp.name)
+        patcher = unittest.mock.patch.dict(os.environ, {"HOME": str(self.dir / "home")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def st(self, *args, env=None):
         e = dict(os.environ)
@@ -57,10 +61,10 @@ class Base(unittest.TestCase):
         self.ok("init", "--title", "Demo")
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def write_state(self, st):
-        (self.dir / "state.json").write_text(json.dumps(st))
+        write_state(self.dir, st)
 
     def need(self, nid):
         return next(n for n in self.state()["needs"] if n["id"] == nid)
@@ -129,7 +133,7 @@ class WaitTest(Base):
         self.ok("need", "q1", "which?")
         self.ok("answer", "q1", "blue")
         good = self.state()
-        (self.dir / "state.json").write_text("{not json")
+        (self.dir / "state.json").write_text("{not json")  # raw-state-ok
         self.assertEqual(self.wait_in_process("q1", lambda: self.write_state(good)), "blue\n")
 
     def test_wait_missing_state_file(self):
@@ -158,7 +162,7 @@ class WaitTest(Base):
     def test_wait_bad_state(self):
         self.init()
         self.ok("need", "q1", "which?")
-        (self.dir / "state.json").write_text("{not json")
+        (self.dir / "state.json").write_text("{not json")  # raw-state-ok
         r = self.st("wait", "q1", "--timeout", "1")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("state.json unreadable", r.stderr)
@@ -371,14 +375,14 @@ class WaitAnyTest(Base):
         r2["payload"] = {"text": "change it"}
         q1 = self.polled("q1", "blue", task="2", to="S1")  # as `need --task 2` stores it
         self.seed([q1], [r1, r2], {"2": {"stage": "implementation", "runner": "tick"}})
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         expected = [{"kind": "answer", "id": "q1", "task": 2, "answer": "blue"},
                     {"kind": "request", "id": "r1", "request": r1},
                     {"kind": "request", "id": "r2", "request": r2}]
         for _ in range(2):
             code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness")
             self.assertEqual((code, self.items(out)), (0, expected))
-        self.assertEqual((self.dir / "state.json").read_bytes(), before, "wait --any writes nothing")
+        self.assertEqual((self.dir / "state.json").read_bytes(), before, "wait --any writes nothing")  # raw-state-ok
         self.ok("done", "q1")
         self.ok("request-done", "r1")
         code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness")
@@ -427,7 +431,7 @@ class WaitAnyTest(Base):
                 during.extend(flowy_waiters.waiters(self.dir))
                 self.clock.advance(8 * 3600)
                 self.seed([self.polled("n1", "blue", answered=ago(0))])
-                states.append((self.dir / "state.json").read_bytes())
+                states.append((self.dir / "state.json").read_bytes())  # raw-state-ok
         code, out, _ = self.run_unlimited(on_sleep=on_sleep)
         self.assertEqual((code, self.ids(out)), (0, ["n1"]), self.last_stderr)
         self.assertGreaterEqual(self.clock.now, 8 * 3600)
@@ -435,7 +439,7 @@ class WaitAnyTest(Base):
         self.assertEqual(flowy_waiters.waiters(self.dir), [])
         record = json.loads((self.dir / ".run" / "waiters" / "read-n1.json").read_text())
         self.assertEqual(record["answered"], self.need("n1")["answered"])
-        self.assertEqual((self.dir / "state.json").read_bytes(), states[0], "wait writes nothing to state.json")
+        self.assertEqual((self.dir / "state.json").read_bytes(), states[0], "wait writes nothing to state.json")  # raw-state-ok
 
     def test_wait_any_of_unrelated_session_writes_no_pickup(self):
         st = self.state()

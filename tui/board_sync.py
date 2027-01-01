@@ -153,7 +153,7 @@ def _trigger_pass(st: dict, result: TickResult) -> None:
     """After the sync: start a detached pass when the dry run of `claim-next` has work (picks, requests, needs).
 
     Runs in the sync worker thread. The pass starts tasks, never the board."""
-    if st.get("stage") in HIDDEN_STAGES:
+    if st.get("stage") in HIDDEN_STAGES or st.get("_foreign"):
         return
     name = st["_dir"].name
     if agterm.coordinator_feature(st):  # no dry run, no tick: an input waits in inbox/ and no coordinator runs
@@ -195,6 +195,8 @@ def _sync_queued(fdir) -> bool:
 def _sync_feature(st: dict, path: str, timeout: int, result: TickResult) -> None:
     name = st["_dir"].name
     coordinator = agterm.coordinator_feature(st)
+    if coordinator and st.get("_foreign"):  # the sync would be an input that no coordinator may run
+        return
     if coordinator and _sync_queued(st["_dir"]):  # a dead coordinator would otherwise grow the inbox each pass
         return
     try:

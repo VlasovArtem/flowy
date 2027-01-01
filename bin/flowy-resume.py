@@ -16,11 +16,12 @@ ENGINE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE / "bin"))
 import flowy_accounts  # noqa: E402
 import flowy_agents  # noqa: E402
-from flowy_config import ConfigError, feature_workspace  # noqa: E402
+from flowy_config import ConfigError, feature_workspace, workspace_repo  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_models  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_skills  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 TERMINAL_STAGES = {"released", "done", "completed", "merged", "synced", "archived", "cancelled", "canceled", "closed"}
 READY = "FLOWY_READY"
@@ -41,7 +42,7 @@ def read_linked_context(feature):
 def read_state(feature):
     markdown, state = feature / "state.md", feature / "state.json"
     text = markdown.read_text() if markdown.is_file() else ""
-    data = json.loads(state.read_text()) if state.is_file() else {}
+    data = flowy_statefile.load(feature) if state.is_file() else {}
     if not isinstance(data, dict):
         raise ValueError(f"{state} must contain a JSON object")
     return text, data
@@ -368,6 +369,8 @@ def run_phase(workspace, repo, agents, home, config, handoff, checkpoint, execut
 
 def resume(feature, workspace, repo, agents, home, config, selectors=(None, None, None, None)):
     planning, execution, saved_agent, saved_orch = selectors
+    if (feature / "state.json").exists() and flowy_statefile.is_foreign(feature):
+        raise ValueError(flowy_statefile.adopt_line(feature))
     roster = agents
     run_dir = feature / ".run"
     run_dir.mkdir(exist_ok=True)
@@ -496,7 +499,9 @@ def main():
         text, state = read_state(feature)
         if is_finished(text, state):
             raise ValueError(f"{feature.name} is already finished")
-        repo = pathlib.Path(config["repo"]).expanduser().resolve()
+        repo = workspace_repo(workspace)
+        if repo is None:
+            raise ValueError(f"{workspace / 'flowy.yaml'} has no repo")
         common_dir = git_output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if not common_dir:
             raise ValueError(f"workspace repository is not available at {repo}")

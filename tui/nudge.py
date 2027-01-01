@@ -13,6 +13,7 @@ import time
 import agterm
 import answers
 import flowy_waiters
+import flowy_statefile  # noqa: E402
 
 MIN_AGE = 5  # seconds an answer waits for its waiter before it is nudged
 INTERVAL = 300  # seconds between two nudges of one answer
@@ -93,7 +94,7 @@ def _still_open(st: dict, need: dict) -> bool:
     """Whether state.json still has this very answer (time and generation) open and unread: checked under the lock."""
     fdir = pathlib.Path(st["_dir"])
     try:
-        fresh = json.loads((fdir / "state.json").read_text())
+        fresh = flowy_statefile.load(fdir)
     except (OSError, ValueError, RecursionError):
         return False
     if not isinstance(fresh, dict) or fresh.get("stage") in HIDDEN:

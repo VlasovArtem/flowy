@@ -12,11 +12,13 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_tick_spec  # noqa: E402
 
 ACTION = "t1-a1-9a0c1d2e3f405162.0"
@@ -58,6 +60,11 @@ class CommandsCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        home = pathlib.Path(self._tmp.name) / "home"
+        home.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fdir = pathlib.Path(self._tmp.name) / "f"
         self.fdir.mkdir()
         self.runner, self.lines = FakeRunner(), []
@@ -186,7 +193,7 @@ class BuildLaunchTest(CommandsCase):
 class ExecAgentTest(CommandsCase):
     def write_state(self, kind="check"):
         flow = state(kind)["tasks"]["1"]["flow"]
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": {"attempt": 1, "flow": flow}}}))
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": {"attempt": 1, "flow": flow}}})
         return flow
 
     def test_a_script_kind_gets_its_own_argv_and_cwd_built_inside_the_wrapper(self):
@@ -205,6 +212,39 @@ class ExecAgentTest(CommandsCase):
             flowy_commands.exec_agent(self.fdir, "1", ACTION)
         self.assertNotEqual(stop.exception.code, 0)
         self.assertIn("no worktree recorded", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_prepare_agent_makes_missing_worktree(self):
+        spec = {"argv": ["step", "x"], "cwd": str(self.fdir)}
+        order = mock.Mock()
+        for kind, adopted in (("implement", "2027-01-01T00:00:00Z"), ("branch", "2027-01-01T00:00:00Z"),
+                              ("implement", None)):
+            with self.subTest(kind=kind, adopted=adopted):
+                order.reset_mock()
+                self.write_state(kind)
+                with mock.patch.object(flowy_statefile, "adopted", return_value=adopted), \
+                        mock.patch.object(flowy_tick_spec, "ensure_worktree", order.ensure), \
+                        mock.patch.object(flowy_tick_spec, "build_spec", order.build):
+                    order.build.return_value = spec
+                    order.ensure.return_value = ("/w", None)
+                    flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+                if kind == "implement" and adopted:
+                    self.assertEqual([c[0] for c in order.mock_calls], ["ensure", "build"])
+                    self.assertEqual(order.ensure.call_args.args, (self.fdir, "1"))
+                else:
+                    self.assertEqual([c[0] for c in order.mock_calls], ["build"])
+        self.write_state("implement")
+        with mock.patch.object(flowy_statefile, "adopted", return_value="2027-01-01T00:00:00Z"), \
+                mock.patch.object(flowy_tick_spec, "ensure_worktree", side_effect=ValueError("task 1: not shipped")), \
+                mock.patch.object(flowy_tick_spec, "build_spec", return_value=spec) as build, \
+                mock.patch.object(flowy_commands.os, "chdir") as chdir, \
+                mock.patch.object(flowy_commands.os, "execvpe") as execvpe, \
+                mock.patch("sys.stderr") as err, self.assertRaises(SystemExit) as stop:
+            flowy_commands.exec_agent(self.fdir, "1", ACTION)
+        self.assertNotEqual(stop.exception.code, 0)
+        self.assertIn("task 1: not shipped", "".join(c.args[0] for c in err.write.call_args_list))
+        build.assert_not_called()
+        chdir.assert_not_called()
+        execvpe.assert_not_called()
 
     def test_an_action_that_is_not_open_exits_non_zero(self):
         with self.assertRaises(SystemExit) as stop:
@@ -485,8 +525,8 @@ class PollTest(CommandsCase):
         self.repo.mkdir()
         (self.fdir / "inbox").mkdir()
         self.state_path = self.fdir / "state.json"
-        self.state_path.write_text(json.dumps({"feature": "f", "repo": str(self.repo),
-                                               "tasks": {"3": {"attempt": 2, "pr": 7, "stage": "pr-review"}}}))
+        write_state(self.fdir, {"feature": "f", "repo": str(self.repo),
+                                "tasks": {"3": {"attempt": 2, "pr": 7, "stage": "pr-review"}}})
 
     def inbox(self):
         return sorted(os.listdir(self.fdir / "inbox"))
@@ -545,8 +585,7 @@ class PollTest(CommandsCase):
     def test_a_task_or_repo_that_is_not_there_writes_nothing(self):
         with self.assertRaises(flowy_commands.PollError):
             flowy_commands.poll(self.fdir, "9", 7, FakeGh(), now=NOW)
-        self.state_path.write_text(json.dumps({"feature": "f", "repo": str(self.fdir / "gone"),
-                                               "tasks": {"3": {"attempt": 2}}}))
+        write_state(self.fdir, {"feature": "f", "repo": str(self.fdir / "gone"), "tasks": {"3": {"attempt": 2}}})
         with self.assertRaises(flowy_commands.PollError):
             flowy_commands.poll(self.fdir, "3", 7, FakeGh(), now=NOW)
         self.assertEqual(self.inbox(), [])
@@ -572,9 +611,9 @@ class PollTest(CommandsCase):
 class FeaturePrTest(CommandsCase):
     def setUp(self):
         super().setUp()
-        (self.fdir / "state.json").write_text(json.dumps({
+        write_state(self.fdir, {
             "feature": "f", "branch": "feature/x", "github_repo": "o/r", "stage": "in-progress",
-            "tasks": {"1": {"stage": "merged", "issue": 5}, "2": {"stage": "todo"}}}))
+            "tasks": {"1": {"stage": "merged", "issue": 5}, "2": {"stage": "todo"}}})
 
     def test_the_script_runs_with_the_feature_folder_and_its_last_line_is_kept(self):
         calls = []
@@ -587,14 +626,14 @@ class FeaturePrTest(CommandsCase):
         self.assertGreater(calls[0][1], 0)
 
     def test_nothing_to_do_runs_nothing(self):
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "branch": "b", "github_repo": "o/r",
-                                                          "tasks": {"1": {"stage": "todo"}}}))
+        write_state(self.fdir, {"feature": "f", "branch": "b", "github_repo": "o/r",
+                                                          "tasks": {"1": {"stage": "todo"}}})
         called = []
         self.assertIn("skip", flowy_commands.feature_pr(self.fdir, run=lambda a, t: called.append(a)))
         self.assertEqual(called, [])
 
     def test_a_failure_or_a_timeout_raises_and_changes_no_state(self):
-        before = (self.fdir / "state.json").read_text()
+        before = (self.fdir / "state.json").read_text()  # raw-state-ok
 
         def timed_out(argv, timeout):
             raise subprocess.TimeoutExpired("x", timeout)
@@ -602,8 +641,8 @@ class FeaturePrTest(CommandsCase):
                           ("timeout", timed_out), ("no python", lambda a, t: (_ for _ in ()).throw(OSError("x")))):
             with self.subTest(name), self.assertRaises(flowy_commands.PollError):
                 flowy_commands.feature_pr(self.fdir, run=run)
-        self.assertEqual((self.fdir / "state.json").read_text(), before)
-        self.assertEqual(os.listdir(self.fdir), ["state.json"])
+        self.assertEqual((self.fdir / "state.json").read_text(), before)  # raw-state-ok
+        self.assertEqual(sorted(os.listdir(self.fdir)), ["state.json", "state.local.json"])
 
 
 if __name__ == "__main__":

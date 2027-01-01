@@ -4,11 +4,12 @@ flowy-state <workspace> <feature> <command> ... : the machine-readable state of 
 read by the flowy board TUI. Agents write it only through this script (locked, atomic).
 
   init --title T [--ticket K] [--budget USD|none] [--origin automation]
-                                               create state.json (keeps it if present); records repo
+                                               create state.json (keeps it if present); records repo in state.local.json
   orchestrator [session-id [pane-id]] [--role planner|orchestrator]
                                                record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
                                                records when as top-level orchestrator_since
+  adopt                                        take over a feature committed on another device (a terminal, not in an agent session)
   stage <stage>                                feature stage: todo planning decomposition in-progress
                                                release-ready released closed
                                                (released and closed are not set here: use release / close)
@@ -198,6 +199,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flowy_github import TokenError, _clean_git_env, token_env  # noqa: E402
 import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_statefile  # noqa: E402
+import flowy_paths  # noqa: E402
 import flowy_notify  # noqa: E402
 import flowy_actions  # noqa: E402
 import flowy_answers  # noqa: E402
@@ -231,7 +234,7 @@ KNOWN_COMMANDS = {
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt", "pause",
     "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
-    "approve", "reject", "approval-round",
+    "approve", "reject", "approval-round", "adopt",
 }
 
 
@@ -462,7 +465,7 @@ def wait_need(path, args):
                 if why:
                     fail(why)
             try:
-                st = json.loads(path.read_text())
+                st = flowy_statefile.load(path.parent, repo=False)
             except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
                 st, err = None, e
             if st is not None:
@@ -633,7 +636,7 @@ def wait_any(fdir, path, args):
                 if why:
                     fail(why)
             try:
-                st = json.loads(path.read_text())
+                st = flowy_statefile.load(path.parent, repo=False)
             except (OSError, ValueError, RecursionError) as e:  # a missing or half-written file: retry until the deadline
                 st, err = None, e
             handed_over = False
@@ -679,7 +682,7 @@ def wait_any(fdir, path, args):
                     items = []
                 if items:  # the lookup took time: the state and the ownership may have changed meanwhile
                     try:
-                        fresh = json.loads(path.read_text())
+                        fresh = flowy_statefile.load(path.parent, repo=False)
                     except (OSError, ValueError, RecursionError):
                         fresh = None
                     if unlimited:
@@ -869,7 +872,7 @@ def branch_revision(repo, branch):
 
 def list_events(fdir, st_path, show_all):
     events = flowy_events.read_events(fdir)
-    st = json.loads(st_path.read_text())  # after the log, so it is never older than the events
+    st = flowy_statefile.load(st_path.parent)  # after the log, so it is never older than the events
     resolve = functools.lru_cache(maxsize=None)(functools.partial(branch_revision, st.get("repo")))
     for e in events:
         if scripted(e, st):
@@ -897,6 +900,25 @@ def scripted(e, st):
     return task is not None and "flow" in task and ("action" in e or e.get("type") == "decision")
 
 
+def _port_event(fdir, st, event):
+    """A copy of the event with the paths of data, reason and refused stored as tokens (ADR 0077)."""
+    roots = flowy_paths.feature_roots(fdir, st, event.get("task"))
+    out = dict(event)
+    for k in ("data", "reason", "refused"):
+        if k in out:
+            out[k] = flowy_paths.port_strings(out[k], roots)
+    flowy_events.check_strings(out)  # the stored form must keep both limits too
+    flowy_events.check_size(out)
+    return out
+
+
+def _port_old(fdir, st, old):
+    try:
+        return _port_event(fdir, st, old)
+    except flowy_events.EventError:
+        return old
+
+
 def record_event(fdir, st, raw, check=False, need=None):
     """`event`: the line to print; the caller holds the lock. With check, nothing is appended."""
     try:
@@ -911,10 +933,12 @@ def record_event(fdir, st, raw, check=False, need=None):
             raise flowy_events.EventError("action", "the task has no active flow", "leave the field out")
         return record_action_event(fdir, st, event, check, need)
     flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
-    # a replay is answered before the attempt and closed checks
+    raw_event, event = event, _port_event(fdir, st, event)
+    # a replay is answered before the attempt and closed checks; the log may hold the raw form of an older version
     for old in flowy_events.read_events(fdir):
         if old.get("id") == event["id"]:
-            if flowy_events.payload_key(old) == flowy_events.payload_key(event):
+            if (flowy_events.payload_key(old) == flowy_events.payload_key(raw_event)
+                    or flowy_events.payload_key(_port_old(fdir, st, old)) == flowy_events.payload_key(event)):
                 return f"duplicate {event['id']}"
             raise flowy_events.EventError("id", "already used by another event", "send it with a new id")
     task = open_task(st, event["task"])
@@ -939,6 +963,7 @@ def record_action_event(fdir, st, event, check, need=None):
         raise flowy_events.EventError("type", "claim-next is not accepted", "flow-start starts the flow")
     if event["type"] == "pr-round":
         raise flowy_events.EventError("type", "pr-round is not accepted", "flow-pr-round starts the round")
+    ported = _port_event(fdir, st, event)
     for old in flowy_events.read_events(fdir):  # before the open check: a replay comes after the decision
         if (old.get("type") != "decision" and old.get("task") == event["task"] and old.get("attempt") == attempt
                 and old.get("action") == action and (old.get("type") == "answered") == answered):
@@ -960,6 +985,7 @@ def record_action_event(fdir, st, event, check, need=None):
             raise flowy_events.EventError("action", "not open", "stop: nothing more is expected for it")
         if event["type"] not in (*flowy_flow.RESULTS.get(job.get("kind"), ()), "agent-exited"):
             raise flowy_events.EventError("type", "not a result of this kind of action", "send one of its results")
+    event = ported  # the visual-ok check above compared the raw answer
     expected = flowy_events.action_event_id(event["task"], attempt, action, "answered" if answered else "result")
     if event["id"] != expected:
         raise flowy_events.EventError("id", "not the id of this action", f"send it as {expected}")
@@ -977,7 +1003,7 @@ def refuse_flow(cmd, reason):
 
 def approval_refusal(st):
     """Why a new feature may not start work yet, or None."""
-    if st.get("origin") == "automation" or not st.get("approval_required") or st.get("plan_approval"):
+    if not st.get("approval_required") or st.get("plan_approval"):
         return None
     return "plan approval not recorded: answer the approve-plan need first"
 
@@ -1355,6 +1381,8 @@ def flow_continue(fdir, st, n, done=None):
         refuse(f"task {n} is not registered")
     if task.get("stage") in TERMINAL_TASK:
         refuse(f"task {n} is {task['stage']}")
+    if msg := approval_refusal(st):  # an adopted feature waits for the developer's approval before any new attempt
+        refuse(msg)
     events = flowy_events.read_events(fdir)
     stored = task.get("flow")
     repair_decision_line("flow-continue", fdir, n, stored, events)
@@ -1570,7 +1598,7 @@ def read_cost(fdir):
     root = pathlib.Path(fdir)
     for path in sorted([*root.glob("cost/*.json"), *root.glob("tasks/*/cost/*.json")]):
         try:
-            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):  # statefile-ok: cost file
                 return {"error": f"{path.relative_to(root)} is not an object"}
         except (OSError, ValueError) as e:
             return {"error": f"{path.relative_to(root)}: {flowy_events.one_line(e)}"}
@@ -1596,7 +1624,7 @@ def claim_inputs(fdir, path):
     graph is not read here: it comes from the state under the lock."""
     if not path.exists():
         die("no state.json: run init first")
-    st = json.loads(path.read_text())
+    st = flowy_statefile.load(path.parent)
     tasks = st.get("tasks") or {}
     if st.get("stage") in ("closed", "released") or not any(
             t.get("runner") in (None, "", "tick") for t in tasks.values()):
@@ -1917,7 +1945,7 @@ def sync_feature(fdir, task_id=None, pr_states=None):
     path = fdir / "state.json"
     if not path.exists():
         die("no state.json: run init first")
-    st = json.loads(path.read_text())
+    st = flowy_statefile.load(path.parent)
     if st.get("stage") in ("released", "closed"):
         print("ok")
         return
@@ -1926,6 +1954,7 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         die(f"unknown task {task_id}")
     snap = {n: dict(t) for n, t in tasks.items()}
     target_snap = {task_id: snap[task_id]} if task_id is not None else snap
+    lookup_repo = st.get("repo")  # the repo the lock-free gh lookups below use
     # lock-free facts
     if pr_states is None:
         pr_tasks = [(n, t["pr"]) for n, t in target_snap.items() if t.get("pr") not in (None, "")]
@@ -1965,7 +1994,9 @@ def sync_feature(fdir, task_id=None, pr_states=None):
         lock_exclusive(lock)
         if not path.exists():
             die("no state.json: run init first")
-        st = json.loads(path.read_text())
+        st = flowy_statefile.load(path.parent)
+        if pr_states is None and st.get("repo") != lookup_repo:
+            proposed = {}  # the repo changed since the gh lookup: its observations are for another repo
         before = copy.deepcopy(st)
         dirty = False
         md = fdir / "state.md"
@@ -1998,9 +2029,11 @@ def sync_feature(fdir, task_id=None, pr_states=None):
             dirty = True
         if dirty:
             st["updated"] = now()
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(st, indent=1) + "\n")
-            tmp.replace(path)
+            try:
+                flowy_statefile.save(fdir, st)
+            except flowy_statefile.StateFileError as e:
+                print(f"flowy-state: {e}", file=sys.stderr)
+                sys.exit(1)
         try:
             if md.exists():
                 new_md = render_md(st, old_md)  # from the final state
@@ -2024,7 +2057,7 @@ def sync_feature_pr(fdir):
     if os.environ.get("FLOWY_SYNC_NO_FEATURE_PR"):
         return
     try:
-        if not flowy_feature_pr_state.needs_run(json.loads((fdir / "state.json").read_text())):
+        if not flowy_feature_pr_state.needs_run(flowy_statefile.load(fdir)):
             return
         script = pathlib.Path(__file__).resolve().parent / "flowy-feature-pr"
         # its own process group: a timeout must also end its gh, which holds the pipes open
@@ -2200,7 +2233,7 @@ def check_feature_pr_merged(fdir):
     path = fdir / "state.json"
     if not path.exists():
         return
-    st = json.loads(path.read_text())
+    st = flowy_statefile.load(path.parent)
     pr = st.get("pr")
     if st.get("stage") == "closed":
         return
@@ -2355,7 +2388,7 @@ def run_close(fdir, args):
     if not path.exists():
         die("no state.json: run init first")
     env = functools.cache(lambda: github_env(fdir))  # token_cmd runs once, and only when gh is needed
-    actions, live = plan_close(json.loads(path.read_text()), fdir, task, opts["--delete-branch"], env,
+    actions, live = plan_close(flowy_statefile.load(path.parent), fdir, task, opts["--delete-branch"], env,
                                confirming=not opts["--dry-run"])
     lines = [render_action(a) for a in actions]
     digest = hashlib.sha256("\n".join(lines).encode()).hexdigest()
@@ -2373,7 +2406,7 @@ def run_close(fdir, args):
     _, affected, feature = actions[-1]
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
-        st = json.loads(path.read_text())
+        st = flowy_statefile.load(path.parent)
         for n in affected:
             t = st["tasks"][n]
             t["stage"] = "closed"
@@ -2416,7 +2449,7 @@ def update_state(fdir, fn):
     path = fdir / "state.json"
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
-        st = json.loads(path.read_text())
+        st = flowy_statefile.load(path.parent)
         if fn(st) is False:  # nothing to change
             return
         items = write_state(fdir, st)
@@ -2476,7 +2509,7 @@ def run_cleanup(fdir, args):
     secrets = {os.environ.get(name) for name in ("GH_TOKEN", "GITHUB_TOKEN")}
 
     def plan(auto_pass=False):
-        st = json.loads(path.read_text())
+        st = flowy_statefile.load(path.parent)
         repo = st.get("repo")
         if not repo or not pathlib.Path(repo).expanduser().is_dir():
             die(f"the service repo is missing: {repo}")
@@ -2494,7 +2527,7 @@ def run_cleanup(fdir, args):
                     result, deps = plan(deleting)
                 else:  # nothing is enabled: no repo or GitHub reads that could fail
                     deleting, deps = False, None
-                    result = flowy_cleanup.off_plan(json.loads(path.read_text()), settings)
+                    result = flowy_cleanup.off_plan(flowy_statefile.load(path.parent), settings)
                 for warning in result.warnings:
                     print(f"warning: {warning}", file=sys.stderr)
                 done = []
@@ -2555,10 +2588,11 @@ def write_state(fdir, st):
     Returns the new Inbox items, for the caller to send after it releases the lock."""
     path = fdir / "state.json"
     try:
-        before = json.loads(path.read_text())
+        before = flowy_statefile.load(path.parent, repo=False)
     except (OSError, ValueError):
         before = None
     st["updated"] = now()
+    flowy_paths.port_state(st, fdir)
     md = fdir / "state.md"
     new_md = None
     try:
@@ -2571,9 +2605,11 @@ def write_state(fdir, st):
     except Exception as e:
         print(f"flowy-state: state.md not regenerated: {e}", file=sys.stderr)
         new_md = None
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(st, indent=1) + "\n")
-    tmp.replace(path)
+    try:
+        flowy_statefile.save(fdir, st)
+    except flowy_statefile.StateFileError as e:
+        print(f"flowy-state: {e}", file=sys.stderr)
+        sys.exit(1)
     if new_md is not None:
         try:
             mtmp = md.with_suffix(".md.tmp")
@@ -2695,7 +2731,7 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
 def stored_engine(fdir):
     """The engine stored in state.json, or None (no state, unreadable, or a feature from before the setting)."""
     try:
-        st = json.loads((fdir / "state.json").read_text())
+        st = flowy_statefile.load(fdir)
     except (OSError, ValueError):
         return None
     engine = st.get("engine") if isinstance(st, dict) else None
@@ -2802,7 +2838,7 @@ def wait_outcome(fdir, input_id, limit):
     end = time.monotonic() + limit
     while True:
         try:
-            body = json.loads(path.read_text())
+            body = json.loads(path.read_text())  # statefile-ok: outcome file
             if isinstance(body, dict):
                 return body
         except (OSError, ValueError):
@@ -2847,7 +2883,7 @@ def run_as_input(fdir, cmd, args):
     no state.json)."""
     global PREVIEW
     try:
-        st = json.loads((fdir / "state.json").read_text())
+        st = flowy_statefile.load(fdir)
     except (OSError, ValueError):
         return False  # the usual path reports it
     if (cmd == "needs-plan" or (cmd == "claim-next" and args == ["--dry-run"])
@@ -2893,7 +2929,7 @@ def run_as_input(fdir, cmd, args):
             out = p.out
         finally:
             PREVIEW = False
-        st = json.loads((fdir / "state.json").read_text())
+        st = flowy_statefile.load(fdir)
     import uuid
     event = state_input(fdir.name, "sync" if sync else cmd, [] if sync else args, st, now(), uuid.uuid4().hex)
     return send_input(fdir, cmd, event, out, st, args)
@@ -2993,11 +3029,146 @@ def main():
 ROLE = None  # the --role of this run (orchestrator/coordinator/session)
 
 
+def refuse_foreign_start(fdir, cmd, args):
+    """A foreign feature (committed on another device) starts nothing and keeps no machine value of this device."""
+    if PREVIEW or not flowy_statefile.is_foreign(fdir):
+        return
+    machine = (cmd in ("orchestrator", "coordinator", "session")
+               or (cmd == "task" and any(kv.partition("=")[0] in ("session", "worktree") for kv in args[1:])))
+    if cmd in ("request", "flow-start", "flow-continue", "flow-pr-round") or machine:
+        print(flowy_statefile.adopt_line(fdir), file=sys.stderr)
+        sys.exit(1)
+    if cmd == "claim-next":
+        print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args == ["--dry-run"] else "[]")
+        sys.exit(0)
+
+
+def adopt_summary(fdir, st):
+    """The lines `adopt` prints before it asks: what stays, what closes and what becomes startable."""
+    lines = []
+    pa = st.get("plan_approval")
+    if isinstance(pa, dict):
+        kept = pa.get("approver") == "developer"
+        lines.append(f"approval: {pa.get('approver')} at {pa.get('ts')} "
+                     + ("(kept)" if kept else "(dropped: approve the plan again here)"))
+    else:
+        lines.append("approval: none")
+    opened = [r for r in st.get("requests") or [] if isinstance(r, dict) and r.get("status") == "open"]
+    for r in opened:
+        lines.append(f"request: {r.get('id')} {r.get('kind')} task {(r.get('payload') or {}).get('task')} (closed)")
+    if not opened:
+        lines.append("request: none")
+    tasks = st.get("tasks") or {}
+    active = []
+    for n, t in tasks.items():
+        flow = flowy_events.active_flow(t) if isinstance(t, dict) else None
+        if flow and flow.get("step") != "done":
+            active.append(f"active flow: task {n} at {flow.get('step')}")
+    lines += active or ["active flow: none"]
+    ready = [f"ready: task {n}" for n, t in tasks.items()
+             if isinstance(t, dict) and (t.get("stage") or "todo") == "todo"
+             and all((tasks.get(str(d)) or {}).get("stage") in ("merged", "released") for d in t.get("depends") or [])]
+    lines += ready or ["ready: none"]
+    return lines
+
+
+UNKNOWN_OWNER = ("flowy-state: {name}: git could not tell whether this device owns state.json; "
+                 "nothing was written, try again once git works")
+
+
+def run_adopt(fdir, args):
+    name = fdir.name
+    if args:
+        die("adopt")
+    if not (fdir / "state.json").exists():
+        die("no state.json: run init first")
+    refusal = flowy_away.operator_refusal()
+    if refusal:
+        print(f"flowy-state: adopt: {refusal}", file=sys.stderr)
+        sys.exit(1)
+    if flowy_statefile.status(fdir) == "corrupt":
+        print(f"flowy-state: {flowy_statefile.local_path(fdir)} cannot be read: fix or delete it; nothing was written",
+              file=sys.stderr)
+        sys.exit(1)
+    if flowy_statefile.status(fdir) == "unknown":
+        print(UNKNOWN_OWNER.format(name=name), file=sys.stderr)
+        sys.exit(1)
+    if not flowy_statefile.is_foreign(fdir):
+        print(f"{name}: already taken over on this device")
+        return
+    if coordinator_lock_held(fdir):
+        print("flowy-state: adopt: a coordinator holds the feature: stop it first", file=sys.stderr)
+        sys.exit(1)
+    st = flowy_statefile.load(fdir)
+    shown = adopt_summary(fdir, st)
+    for line in shown:
+        print(line)
+    try:
+        typed = input("Type yes to take it over: ")
+    except (EOFError, KeyboardInterrupt):
+        typed = None
+    if typed != "yes":
+        print("flowy-state: adopt: not confirmed; nothing changed", file=sys.stderr)
+        sys.exit(1)
+    with open(fdir / ".state.lock", "w") as lock:
+        lock_exclusive(lock)
+        cfd = os.open(fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            try:
+                fcntl.flock(cfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("flowy-state: adopt: a coordinator holds the feature: stop it first", file=sys.stderr)
+                sys.exit(1)
+            if flowy_statefile.status(fdir) == "unknown":
+                print(UNKNOWN_OWNER.format(name=name), file=sys.stderr)
+                sys.exit(1)
+            if not flowy_statefile.is_foreign(fdir):
+                print(f"{name}: already taken over on this device")
+                return
+            st = flowy_statefile.load(fdir)
+            if adopt_summary(fdir, st) != shown:
+                print("flowy-state: adopt: the feature changed while you were asked; nothing changed: run adopt again",
+                      file=sys.stderr)
+                sys.exit(1)
+            before = set(st)
+            for r in st.get("requests") or []:
+                if isinstance(r, dict) and r.get("status") == "open":
+                    flowy_schedule.end_request(r, closed="adopted on another device: request it again here")
+            pa = st.get("plan_approval")
+            if isinstance(pa, dict) and pa.get("approver") != "developer":
+                st.pop("plan_approval", None)
+                pa = None
+            if not isinstance(pa, dict) and (st.get("origin") == "automation" or "plan_approval" in before):
+                st["approval_required"] = True
+                st["needs"] = [n for n in st.get("needs") or [] if n.get("id") != "approve-plan"]
+                st["needs"].append({"id": "approve-plan", "text": "approve the plan again: the feature was adopted "
+                                    "from another device", "task": None, "since": now()})
+                add_plan_author(st)
+            try:
+                flowy_statefile.save(fdir, st, durable=stored_engine(fdir) == COORDINATOR, adopting=True)
+                flowy_statefile.adopt(fdir)
+            except flowy_statefile.StateFileError as e:
+                print(f"flowy-state: {e}", file=sys.stderr)
+                sys.exit(1)
+        finally:
+            os.close(cfd)
+    print(f"adopted: {name}")
+
+
 def dispatch(fdir, cmd, args):
     if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
+    if (cmd not in READ_ONLY_COMMANDS and flowy_statefile.local_path(fdir).exists()
+            and flowy_statefile.status(fdir) == "corrupt"):
+        print(f"flowy-state: {flowy_statefile.local_path(fdir)} cannot be read: fix or delete it; nothing was written",
+              file=sys.stderr)
+        sys.exit(1)
+    if cmd == "adopt":  # never an inbox input
+        run_adopt(fdir, args)
+        return
+    refuse_foreign_start(fdir, cmd, args)
     if cmd == "init" and "--origin" in args:  # before the coordinator dispatch: an existing feature is refused too
         oi = args.index("--origin")
         if oi + 1 < len(args) and args[oi + 1] == "automation":
@@ -3005,6 +3176,14 @@ def dispatch(fdir, cmd, args):
     if cmd in ("approve", "reject", "approval-round") and stored_engine(fdir) == COORDINATOR:
         print(f"flowy-state: {cmd}: not available for a feature with engine coordinator: the developer approves the plan",
               file=sys.stderr)
+        sys.exit(1)
+    if (not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR
+            and flowy_statefile.is_foreign(fdir)):
+        if flowy_statefile.status(fdir) == "unknown":  # adopting would drop the values git could not place
+            print(f"flowy-state: {fdir.name}: git could not tell whether this device owns state.json; "
+                  "nothing was written, try again once git works", file=sys.stderr)
+        else:
+            print(flowy_statefile.adopt_line(fdir), file=sys.stderr)
         sys.exit(1)
     if not PREVIEW and cmd not in READ_ONLY_COMMANDS and stored_engine(fdir) == COORDINATOR and run_as_input(fdir, cmd, args):
         return
@@ -3026,7 +3205,7 @@ def dispatch(fdir, cmd, args):
             die('check-msg "<message>"')
         if not path.exists():
             die("no state.json: run init first")
-        trusted, out = check_message(json.loads(path.read_text()), args[0])
+        trusted, out = check_message(flowy_statefile.load(path.parent), args[0])
         print(out)
         sys.exit(0 if trusted else 1)
     if cmd == "wait":  # read-only, polls without the lock
@@ -3078,7 +3257,7 @@ def dispatch(fdir, cmd, args):
         check_feature_pr_merged(fdir)  # gh runs without the lock
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
-        st = json.loads(path.read_text()) if path.exists() else None
+        st = flowy_statefile.load(path.parent) if path.exists() else None
         out = "ok"
         line = None  # a decision line, appended after the state write
         before_approval = (st or {}).get("plan_approval")

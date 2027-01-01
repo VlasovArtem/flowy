@@ -21,6 +21,7 @@ from tests.fakes import FakeClock
 from tests.helpers import BIN, ROOT, write_exec
 from tests.state_inproc import run_state
 from tests.test_board_screens import notes, open_feature, screen_name, settle, state_result, static_text, workspaces
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -46,6 +47,9 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = pathlib.Path(tmp.name).resolve()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.root / "home")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         self.F = self.root / "features" / FEATURE
         self.F.mkdir(parents=True)
         self.popens, self.runs = [], []
@@ -55,7 +59,7 @@ class Case(unittest.TestCase):
                  "tasks": {"1": dict(TASK)}, **extra}
         if engine:
             state["engine"] = engine
-        (self.F / "state.json").write_text(json.dumps(state, indent=1) + "\n")
+        write_state(self.F, state)
         return {**state, "_dir": self.F, "_ws": "alpha", "feature": FEATURE}
 
     def full_feature(self):
@@ -64,10 +68,10 @@ class Case(unittest.TestCase):
         st = self.feature(needs=[{"id": "q-1-1", "text": "which?", "task": "1", "since": "2026-12-27T10:00:00",
                                   "kind": "question", "reply": "board"}],
                           coordinator={"seen": [], "outbox": [], "timers": [], "seq": 0, "config": config, "cap": 2})
-        state = json.loads((self.F / "state.json").read_text())
+        state = read_state(self.F)
         state["tasks"] = {"1": {"stage": "failed", "attempt": 1, "title": "one"},
                           "2": {"stage": "todo", "attempt": 0, "title": "two"}}
-        (self.F / "state.json").write_text(json.dumps(state, indent=1) + "\n")
+        write_state(self.F, state)
         return st
 
     def popen(self, args, **kwargs):
@@ -312,7 +316,7 @@ class NoStateWriteTest(Case):
 
     def test_answer_request_and_task_note_become_inputs(self):
         st = self.full_feature()
-        before = (self.F / "state.json").read_bytes()
+        before = (self.F / "state.json").read_bytes()  # raw-state-ok
         # (command, exit code): 124 = queued as an input, no coordinator answered; 1 = refused before any input
         for args, code in ((("answer", "q-1-1", "--", "yes"), 124),
                            (("request", "start-task", json.dumps({"task": 2})), 124),
@@ -322,7 +326,7 @@ class NoStateWriteTest(Case):
                 made = len(list((self.F / "inbox").glob("*.json"))) if (self.F / "inbox").is_dir() else 0
                 done = self.run_state(*args)
                 self.assertEqual(done.returncode, code, done.stderr)
-                self.assertEqual((self.F / "state.json").read_bytes(), before)
+                self.assertEqual((self.F / "state.json").read_bytes(), before)  # raw-state-ok
                 now = len(list((self.F / "inbox").glob("*.json")))
                 self.assertEqual(now, made + (1 if code == 124 else 0))
                 if code == 1:
@@ -331,11 +335,11 @@ class NoStateWriteTest(Case):
 
     def test_close_is_refused_and_writes_nothing(self):
         self.feature()
-        before = (self.F / "state.json").read_bytes()
+        before = (self.F / "state.json").read_bytes()  # raw-state-ok
         done = self.run_state("close")
         self.assertEqual(done.returncode, 1)
         self.assertIn("coordinator", done.stderr)
-        self.assertEqual((self.F / "state.json").read_bytes(), before)
+        self.assertEqual((self.F / "state.json").read_bytes(), before)  # raw-state-ok
 
 
 class NoWriteAttemptTest(Case):
@@ -483,7 +487,6 @@ class CoordinatorScreenTest(BoardCase):
 WRITERS = {
     "bin/flowy-state": "every command of model and tick features, under its lock; a coordinator feature is refused "
                        "or turned into an input first (run_as_input), `init` creates the file",
-    "bin/flowy_store.py": "the coordinator's durable save",
     "bin/flowy-coordinator": "the coordinator itself (through flowy_store); it exits for a feature with another engine",
     "bin/flowy_version.py": "the version-check state of the install, not a feature's state.json",
 }

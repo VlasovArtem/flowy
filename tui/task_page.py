@@ -30,6 +30,7 @@ import re  # noqa: E402
 import headless  # noqa: E402,F401
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
+import flowy_statefile  # noqa: E402
 from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
 from screens.answer import AnswerForm, record_answer  # noqa: E402,F401
 from screens.close import failure, run_state  # noqa: E402,F401
@@ -166,7 +167,7 @@ def pause_task(st: dict, n: int) -> tuple[str, str]:
 def _open_retry(st: dict, n: int) -> str:
     """The id of an open `retry` request of task n in the current state.json, else ""."""
     try:
-        state = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(pathlib.Path(st["_dir"]))
     except (OSError, ValueError, KeyError, TypeError):
         return ""
     for r in state.get("requests") or [] if isinstance(state, dict) else []:

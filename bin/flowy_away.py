@@ -20,6 +20,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_config  # noqa: E402
 import flowy_cost_readers  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost_baseline", "leader",
           "rules_added", "approvals")
@@ -429,7 +430,7 @@ def _approval_lines(g):
             elif item.get("plan_sha"):
                 changed = flowy_approval.plan_sha(folder) != item["plan_sha"]
             else:
-                st = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+                st = flowy_statefile.load(folder)
                 changed = flowy_approval.plan_changed(folder, st)
         except Exception:
             pass
@@ -437,6 +438,16 @@ def _approval_lines(g):
             line += " (plan changed since approval)"
         out.append(line)
     return out
+
+
+def operator_refusal():
+    """Why this process is not the developer at a terminal (no terminal, or inside an agent session), else None."""
+    if not sys.stdin.isatty():
+        return "needs the developer at a terminal (stdin is not one)"
+    for var in sorted(os.environ):
+        if var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "FLOWY_TASK_DIR") or var.startswith("CODEX_"):
+            return f"refused inside an agent session ({var} is set)"
+    return None
 
 
 def cmd_on(a):
@@ -449,11 +460,9 @@ def cmd_on(a):
     scopes = [s for s, on in (("approve-plans", a.approve_plans), ("merge", a.merge)) if on]
     if not scopes:
         return _err("name at least one scope: --approve-plans or --merge")
-    if not sys.stdin.isatty():
-        return _err("needs the developer at a terminal (stdin is not one)")
-    for var in sorted(os.environ):
-        if var in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "FLOWY_TASK_DIR") or var.startswith("CODEX_"):
-            return _err(f"refused inside an agent session ({var} is set)")
+    refusal = operator_refusal()
+    if refusal:
+        return _err(refusal)
     try:
         sweep()
     except Exception as e:

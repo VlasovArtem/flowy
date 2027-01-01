@@ -14,6 +14,7 @@ import warnings
 from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, write_exec
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_cleanup  # noqa: E402
@@ -156,10 +157,13 @@ class CleanupCase(unittest.TestCase):
         alternates.write_text(str(self.repo / ".git" / "objects") + "\n")
         self.configure()
         self.xdg = root / "xdg"  # a developer's real global settings never reach the tests
-        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
+        self.home = root / "home"  # one device for the fixture and the engine
+        self.home.mkdir(exist_ok=True)
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg), "HOME": str(self.home)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.env["XDG_CONFIG_HOME"] = str(self.xdg)
+        self.env["HOME"] = str(self.home)
         self.tasks = {}
         self.feature_pr = None  # the number of the feature PR, as `pr` in state.json
         self.gh_cfg = {"default_branch": self.base, "origin": str(self.origin), "prs": {}, "open": [],
@@ -290,7 +294,7 @@ class CleanupCase(unittest.TestCase):
     def save(self):
         (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
         (self.fake / "ws.json").write_text(json.dumps(self.ws_values))
-        (self.fdir / "state.json").write_text(json.dumps(self.state()))
+        write_state(self.fdir, self.state())
 
     def worktree_path(self, n):
         """The expected path of task `n`'s worktree."""
@@ -326,9 +330,9 @@ class CleanupCase(unittest.TestCase):
 
         def update_state(fn):
             path = self.fdir / "state.json"
-            st = json.loads(path.read_text())
+            st = read_state(self.fdir)
             fn(st)
-            path.write_text(json.dumps(st))
+            write_state(self.fdir, st)
 
         return flowy_cleanup.Deps(gh, git, None, update_state)
 
@@ -386,13 +390,13 @@ class CleanupCase(unittest.TestCase):
         (self.fake / "gh.json").write_text(json.dumps(self.gh_cfg))
         fdir = self.ws / "features" / name
         fdir.mkdir(parents=True)
-        (fdir / "state.json").write_text(json.dumps({
+        write_state(fdir, {
             "feature": name, "stage": stage, "repo": str(self.repo), "github_repo": REPO, "branch": epic,
-            "tasks": {"1": {"stage": task_stage, "branch": branch, "pr": str(pr)}}}))
+            "tasks": {"1": {"stage": task_stage, "branch": branch, "pr": str(pr)}}})
         return fdir
 
     def read_state(self, fdir=None):
-        return json.loads(((fdir or self.fdir) / "state.json").read_text())
+        return read_state((fdir or self.fdir))
 
     def cli(self, *args, fdir=None, save=True):
         """`flowy-state <fdir> cleanup`; `save=False` keeps what an earlier run wrote to state.json."""

@@ -24,6 +24,7 @@ from tests.helpers import BIN, copy_tree
 from tests.state_inproc import run_state
 from tests.test_flowy_route import ELIGIBLE_PLAN, with_fact
 from tests.test_flowy_state_close import FAKE_GH
+from tests.state_helper import read_local, read_shared, read_state, write_state
 
 SCRIPT = str(BIN / "flowy-state")
 sys.path.insert(0, str(BIN))
@@ -32,6 +33,8 @@ import flowy_approval  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_labels  # noqa: E402
 import flowy_route  # noqa: E402
+import flowy_statefile  # noqa: E402
+import flowy_store  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 
 MD = """# State: demo
@@ -101,7 +104,7 @@ class StateBase(unittest.TestCase):
             self.fail("flowy-state blocked on the lock")
 
     def state(self):
-        return json.loads((self.dir / "state.json").read_text())
+        return read_state(self.dir)
 
     def init(self, md=None):
         if md is not None:
@@ -172,7 +175,7 @@ class StateBase(unittest.TestCase):
         st = self.state()
         st["stage"] = stage
         st["tasks"] = {str(n): {"stage": s, "updated": "2026-01-01T00:00:00"} for n, s in enumerate(stages, 1)}
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def release_with_feature_pr(self, pr, state=None, branch=None):
         """`release` of a releasable feature with the recorded feature PR `pr`, against a fake gh; returns
@@ -185,14 +188,14 @@ class StateBase(unittest.TestCase):
             st["pr"] = pr
         if branch:
             st["branch"] = branch
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         fake = self.dir / "fake"
         fake.mkdir()
         gh = fake / "gh"
         gh.write_text(FAKE_GH)
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
         (fake / "gh.json").write_text(json.dumps({"pr": {str(pr): state} if state else {}}))
-        self.before = (self.dir / "state.json").read_bytes()
+        self.before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         r = self.st_real("release", env={"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)})
         log = fake / "gh.log"
         return r, [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
@@ -205,7 +208,7 @@ class StateBase(unittest.TestCase):
         return r
 
     def raw_state(self):
-        return (self.dir / "state.json").read_bytes()
+        return (self.dir / "state.json").read_bytes()  # raw-state-ok
 
     def refused(self, code, *args, env=None):
         """Run a command that must exit with `code` and leave state.json untouched."""
@@ -223,6 +226,41 @@ class StateBase(unittest.TestCase):
 
 
 class StateTest(StateBase):
+    def test_records_store_portable_paths(self):
+        home = os.environ["HOME"]
+        wt = f"{home}/wt/f-1"
+        self.init(MD)
+        self.assertEqual(self.st("task", "1", "stage=todo", f"worktree={wt}").returncode, 0)
+        st = read_state(self.dir)
+        st["tasks"]["1"]["attempt"] = 1
+        write_state(self.dir, st)
+        r = self.st("task", "1", "stage=blocked", f"note=cannot open {wt}/a.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.st("need", "n1", f"read {self.dir}/0_plan.md", "--task", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.st("request", "revise-plan", json.dumps({"text": f"see {home}/notes/x and /opt/y"}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        e = {"v": "1.0", "id": "e-1", "feature": self.dir.name, "task": "1", "attempt": 1, "type": "blocked",
+             "producer": {"role": "coordinator", "session": "headless"}, "ts": "2026-12-18T10:00:00",
+             "data": {"text": f"fails in {wt}/b.py"}}
+        r = self.st("event", json.dumps(e))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok e-1"), r.stderr)
+        r = self.st("event", json.dumps(e))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "duplicate e-1"), r.stderr)
+
+        state = read_state(self.dir)
+        self.assertEqual(state["tasks"]["1"]["note"], "cannot open $WORKTREE/a.py")
+        self.assertEqual(state["tasks"]["1"]["worktree"], wt)
+        self.assertEqual([n["text"] for n in state["needs"]], [f"read $FEATURES/{self.dir.name}/0_plan.md"])
+        self.assertEqual([q["payload"]["text"] for q in state["requests"]], ["see ~/notes/x and /opt/y"])
+        _, rows = self.md_rows()
+        self.assertIn("cannot open $WORKTREE/a.py", rows[0])
+        event = json.loads((self.dir / "events.jsonl").read_text().splitlines()[0])
+        self.assertEqual(event["data"]["text"], "fails in $WORKTREE/b.py")
+        self.assertEqual(len((self.dir / "events.jsonl").read_text().splitlines()), 1)
+        for name in ("state.json", "state.md", "events.jsonl"):
+            self.assertNotIn(home, (self.dir / name).read_text(), name)
+
     def test_expired_grant_swept_at_entry(self):
         self.init()
         home = self.dir / "home"
@@ -338,11 +376,11 @@ class StateTest(StateBase):
             with self.subTest(stage=stage):
                 st = self.state()
                 st["stage"] = stage
-                (self.dir / "state.json").write_text(json.dumps(st))
-                before = (self.dir / "state.json").read_text()
+                write_state(self.dir, st)
+                before = (self.dir / "state.json").read_text()  # raw-state-ok
                 r = self.st("stall-branch", "b")
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual((self.dir / "state.json").read_text(), before)
+                self.assertEqual((self.dir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_phase_command(self):
         self.init(MD)
@@ -398,12 +436,12 @@ class StateTest(StateBase):
 
     def test_invalid_inputs_exit_2(self):
         self.init()
-        before = (self.dir / "state.json").read_text()
+        before = (self.dir / "state.json").read_text()  # raw-state-ok
         for args in (("task", "1", "stage=bad"), ("task", "1", "colour=red"), ("phase", "bad"), ("bogus",)):
             r = self.st(*args)
             self.assertEqual(r.returncode, 2, args)
             self.assertIn("flowy-state:", r.stderr)
-            self.assertEqual((self.dir / "state.json").read_text(), before, args)
+            self.assertEqual((self.dir / "state.json").read_text(), before, args)  # raw-state-ok
         r = self.st("task", "1", "stage=todo", fdir=self.dir / "missing")
         self.assertEqual(r.returncode, 2)
         self.assertIn("flowy-state:", r.stderr)
@@ -627,7 +665,7 @@ class StateTest(StateBase):
         r_show = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
         self.assertEqual(r_show.returncode, 0, r_show.stderr)
         st_ws = json.loads(r_show.stdout)
-        st_ref = json.loads((ref / "state.json").read_text())
+        st_ref = read_state(ref)
         self.assertEqual(st_ws["stage"], st_ref["stage"])
         self.assertEqual(st_ws["phase"], st_ref["phase"])
         self.assertEqual(st_ws["tasks"]["1"]["stage"], st_ref["tasks"]["1"]["stage"])
@@ -669,6 +707,119 @@ class StateTest(StateBase):
                 self.assertIn("flowy-state: no feature folder", r.stderr)
                 if needle:
                     self.assertIn(needle, r.stderr)
+
+
+    # -- state.local.json (task 4 of 869)
+
+    MACHINE = ("repo", "orchestrator", "orchestrator_since")
+
+    def assert_no_machine_keys(self, raw):
+        for key in self.MACHINE:
+            self.assertNotIn(key, raw)
+        for t in (raw.get("tasks") or {}).values():
+            self.assertNotIn("session", t)
+            self.assertNotIn("worktree", t)
+        for n in raw.get("needs") or []:
+            self.assertNotIn("to", n)
+
+    def test_no_machine_keys_in_shared_state(self):
+        self.init()
+        self.approve()
+        for args in (("orchestrator", "S1", "P1"), ("task", "1", "stage=todo", "session=T1", "worktree=/w/1"),
+                     ("need", "q1", "ask", "--reply", "board", "--to", "S2:P2"), ("sync",)):
+            r = self.st(*args)
+            self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+        st = self.state()
+        st["plan_authors"] = ["A"]
+        st["away_review"] = {"open": False, "rounds": []}
+        write_state(self.dir, st)
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        raw = read_shared(self.dir)
+        self.assert_no_machine_keys(raw)
+        self.assertEqual(raw["plan_authors"], ["A"])
+        self.assertIn("away_review", raw)
+        local = read_local(self.dir)
+        device = pathlib.Path(os.environ["HOME"], ".config", "flowy", "device-id").read_text().strip()
+        self.assertRegex(device, r"^[0-9a-f]{32}$")
+        self.assertEqual((local["dir"], local["device"]), (os.path.realpath(self.dir), device))
+        self.assertEqual(local["orchestrator"]["session"], "S1")
+        self.assertTrue(local["orchestrator_since"])
+        self.assertEqual(local["tasks"]["1"], {"session": "T1", "worktree": "/w/1"})
+        self.assertEqual(local["needs"]["q1"]["to"], "S2:P2")
+        shown = self.st("show")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("T1", shown.stdout)
+        self.assertIn("S2:P2", shown.stdout)
+
+    def foreign_state(self, local=None):
+        """A feature committed on another device: machine keys in state.json, no (or another device's) local file."""
+        raw = {"feature": "demo", "stage": "in-progress", "github_repo": "o/r", "repo": "/other/home/x",
+               "orchestrator": {"session": "OS", "pane": "OP"}, "orchestrator_since": "2026-01-01T00:00:00",
+               "tasks": {"1": {"stage": "todo", "session": "TS", "worktree": "/other/w/1"}},
+               "needs": [{"id": "q1", "text": "t", "to": "A:B", "reply": "board", "options": [], "task": None,
+                          "created": "2026-01-01T00:00:00"}]}
+        (self.dir / "state.json").write_text(json.dumps(raw, indent=1) + "\n")  # raw-state-ok
+        if local is not None:
+            (self.dir / "state.local.json").write_text(local)
+        return raw
+
+    def test_still_foreign_after_ordinary_writes(self):
+        for label, local in (("no local file", None),
+                             ("another device", json.dumps({"dir": "/elsewhere", "device": "other"}))):
+            with self.subTest(label):
+                self.foreign_state(local)
+                path = self.dir / "state.local.json"
+                before = path.read_bytes() if local else None
+                shown = self.st("show")
+                self.assertEqual(shown.returncode, 0, shown.stderr)
+                for text in ("TS", "/other/w/1", "OS", "A:B"):
+                    self.assertNotIn(text, shown.stdout)
+                for args in (("answer", "q1", "yes"), ("need", "q2", "x"), ("sync",), ("init", "--title", "X")):
+                    r = self.st(*args)
+                    self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+                    self.assertEqual(path.read_bytes() if path.exists() else None, before, args)
+                raw = read_shared(self.dir)
+                self.assert_no_machine_keys(raw)
+                answered = next(n for n in raw["needs"] if n["id"] == "q1")
+                self.assertIn("yes", json.dumps(answered))
+                path.unlink(missing_ok=True)
+
+    def test_corrupt_local_file_refuses_writes(self):
+        self.init()
+        local = self.dir / "state.local.json"
+        local.write_text("{bad")
+        errors = []
+        for _ in range(2):
+            r = self.st("show")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            errors.append(r.stderr)
+        warned = [l for e in errors for l in e.splitlines() if "state.local.json" in l]
+        self.assertEqual(len(warned), 1, errors)
+        self.assertIsNone(json.loads(self.st("show").stdout).get("orchestrator"))
+        for args in (("stage", "in-progress"), ("need", "q1", "t")):
+            r = self.refused(1, *args)
+            self.assertIn("state.local.json", r.stderr)
+        self.assertEqual(local.read_text(), "{bad")
+
+    def test_foreign_coordinator_feature_refuses_writes(self):
+        raw = {"feature": "demo", "stage": "planning", "engine": "coordinator", "tasks": {}, "needs": [],
+               "coordinator": {"seen": [], "outbox": [], "timers": [], "seq": 0}}
+        (self.dir / "state.json").write_text(json.dumps(raw, indent=1) + "\n")  # raw-state-ok
+        before = self.raw_state()
+        line = flowy_statefile.adopt_line(self.dir)
+        self.assertIn("flowy-state", line)
+        self.assertIn("adopt", line)
+        r = self.st("stage", "in-progress")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(line, r.stderr)
+        self.assertFalse((self.dir / "inbox").exists() and list((self.dir / "inbox").iterdir()))
+        self.assertEqual(self.st("show").returncode, 0)
+        with self.assertRaises(flowy_store.StoreError) as ctx:
+            flowy_store.save(self.dir, dict(raw, stage="in-progress"))
+        self.assertIn(line, str(ctx.exception))
+        self.assertEqual(self.raw_state(), before)
+        self.assertFalse((self.dir / "state.local.json").exists())
 
 
 @unittest.skipUnless(shutil.which("yq"), "yq is required")
@@ -732,9 +883,11 @@ class SessionRoleNameTest(StateBase):
         rig.setUp()
         self.addCleanup(rig._tmp.cleanup)
         rig.save()
+        home = str(rig.tmp / "home")  # the engine runs under this HOME: its device id must match the fixture's
+        write_state(rig.fdir, inputs.make_state(), home=home)
         calls.clear()
         with mock.patch.object(flowy_names, "rename_current") as rename:
-            code, out, err, _ = rig.call(rig.fdir, "orchestrator", "--role", "orchestrator", env=self.ENV,
+            code, out, err, _ = rig.call(rig.fdir, "orchestrator", "--role", "orchestrator", env=dict(self.ENV, HOME=home),
                                          play=rig.answer(rig.fdir))
         self.assertEqual(code, 0, err)
         self.assertEqual([c.args[0] for c in rename.call_args_list], [f"{inputs.FEATURE}#orchestrator"])
@@ -819,11 +972,11 @@ class FeaturePrStateTest(feature_pr.FeaturePrFixture, unittest.TestCase):
         self.assertEqual(self.state().get("pr_issues"), "10,11,12")
 
     def assert_release_refused(self, message):
-        before = (self.fdir / "state.json").read_bytes()
+        before = (self.fdir / "state.json").read_bytes()  # raw-state-ok
         r = self.run_state("release")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn(message, r.stdout + r.stderr)
-        self.assertEqual((self.fdir / "state.json").read_bytes(), before)
+        self.assertEqual((self.fdir / "state.json").read_bytes(), before)  # raw-state-ok
 
     def assert_released(self):
         r = self.run_state("release")
@@ -883,7 +1036,7 @@ class ApprovalGuardTest(StateBase):
         self.assert_iso(rec["ts"])
         st = self.state()
         del st["plan_approval"]
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         rec = self.record("approve-plan", "reviewed r.json")
         self.assertEqual((rec["need"], rec["answer"]), ("approve-plan", "reviewed r.json"))
         self.assert_iso(rec["ts"])
@@ -930,7 +1083,7 @@ class ApprovalGuardTest(StateBase):
         st = self.state()
         st.pop("approval_required")
         st["origin"] = "automation"
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         self.ok("stage", "in-progress")
         self.assertEqual(self.state()["stage"], "in-progress")
 
@@ -939,7 +1092,7 @@ class ApprovalGuardTest(StateBase):
         st = self.state()
         self.assertIs(st.get("approval_required"), True)  # new features are guarded; old ones are not
         st.pop("approval_required")
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
         self.ok("stage", "in-progress")
         self.assertEqual(self.state()["stage"], "in-progress")
 
@@ -999,7 +1152,7 @@ class ApprovalGuardTest(StateBase):
     def edit(self, fn):
         st = self.state()
         fn(st)
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def open_round(self, token="t1", session="appr", expect=0):
         r = self.st("approval-round", "open", "--token-hash", hashlib.sha256(token.encode()).hexdigest(),
@@ -1472,7 +1625,7 @@ class ApprovalMarksTest(StateBase):
     def edit(self, fn):
         st = self.state()
         fn(st)
-        (self.dir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.dir, st)
 
     def test_mark_helpers(self):
         line = "Plan approved by opus, not by a human"
@@ -1767,6 +1920,88 @@ class DecisionLogTest(StateBase):
         self.assertEqual(self.state()["plan_approval"]["approver"], "developer")
         self.assertIn("answers.jsonl", r.stderr)
         self.assertTrue((self.dir / "answers.jsonl").is_dir())
+
+
+class WorkspaceRepoTest(StateBase):
+    """A reader of a feature in a registered workspace gets the repo of the workspace, not the one in state.json."""
+
+    def test_show_uses_workspace_repo(self):
+        fdir, env, _ = self._setup_workspace("myws", "feat")
+        ws = fdir.parent.parent
+        a, b = self.dir / "a", self.dir / "b"
+        a.mkdir()
+        b.mkdir()
+        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {a}\n")
+        (ws / "flowy.local.yaml").write_text(f"repo: {b}\n")
+        (fdir / "state.md").write_text(MD)
+        r = self._run_raw("myws", "feat", "init", "--title", "Demo", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = read_state(fdir)
+        st["repo"] = "/old/x"
+        write_state(fdir, st)
+        r = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["repo"], str(b.resolve()))
+        (ws / "flowy.local.yaml").unlink()
+        r = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["repo"], str(a.resolve()))
+
+
+def git(cwd, *args):
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                       env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                GIT_COMMITTER_EMAIL="t@t"))
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+class LocalFileTest(StateBase):
+    """The real flowy-state process on an old state.json of this device (AC-4)."""
+
+    def test_old_state_of_this_device_migrates_on_write(self):
+        fdir, env, _ = self._setup_workspace("myws", "feat")
+        ws = fdir.parent.parent
+        repo = self.dir / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+        wt = self.dir / "wt"
+        git(repo, "worktree", "add", "-q", "-b", "side", str(wt))
+        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {repo}\n")
+        old = {"feature": "feat", "stage": "in-progress", "repo": str(wt),
+               "orchestrator": {"session": "OS", "pane": "OP"}, "orchestrator_since": "2026-01-01T00:00:00",
+               "tasks": {"1": {"stage": "todo", "session": "TS", "worktree": "/some/wt"}},
+               "needs": [{"id": "q1", "text": "t", "to": "A:B", "reply": "board", "options": [], "task": None,
+                          "created": "2026-01-01T00:00:00"}]}
+        (fdir / "state.json").write_text(json.dumps(old, indent=1) + "\n")  # raw-state-ok
+        (fdir / ".run").mkdir()
+        (fdir / ".run" / "sessions.jsonl").write_text("{}\n")
+        (fdir / "state.md").write_text(MD)
+
+        def show():
+            r = self._run_raw("myws", "feat", "show", env=env, cwd=str(self.dir))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            st = json.loads(r.stdout)
+            return st["tasks"]["1"].get("session"), st["tasks"]["1"].get("worktree"), st["needs"][0].get("to")
+
+        first = show()
+        self.assertEqual(first, ("TS", "/some/wt", "A:B"))
+        r = self._run_raw("myws", "feat", "task", "1", "stage=todo", env=env, cwd=str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(show(), first)
+        raw = read_shared(fdir)
+        for key in ("repo", "orchestrator", "orchestrator_since"):
+            self.assertNotIn(key, raw)
+        self.assertNotIn("session", raw["tasks"]["1"])
+        self.assertNotIn("worktree", raw["tasks"]["1"])
+        self.assertNotIn("to", raw["needs"][0])
+        local = read_local(fdir)
+        self.assertEqual(local["tasks"]["1"], {"session": "TS", "worktree": "/some/wt"})
+        self.assertEqual(local["needs"]["q1"]["to"], "A:B")
+        self.assertEqual(local["orchestrator"]["session"], "OS")
+        self.assertEqual(local["dir"], os.path.realpath(fdir))
+        self.assertRegex(local["device"], r"^[0-9a-f]{32}$")
 
 
 if __name__ == "__main__":

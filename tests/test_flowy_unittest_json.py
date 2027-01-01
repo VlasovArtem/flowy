@@ -10,6 +10,7 @@ import textwrap
 import unittest
 
 from tests.helpers import BIN, copy_tree
+from tests.state_helper import write_state
 
 RUNNER = BIN / "flowy-unittest-json"
 
@@ -104,8 +105,7 @@ class RedHarness(RunnerBase):
         (self.repo / "a.txt").write_text("a\n")
         self.git("add", "a.txt")
         self.git("commit", "-q", "-m", "init")
-        (self.feature / "state.json").write_text(
-            json.dumps({"repo": str(self.repo), "tasks": {"1": {"stage": "implementation"}}}))
+        write_state(self.feature, {"repo": str(self.repo), "tasks": {"1": {"stage": "implementation"}}})
         runner = shlex.quote(str(self.home / "bin" / "flowy-unittest-json"))
         (self.ws / "flowy.yaml").write_text(json.dumps({
             "repo": str(self.repo),

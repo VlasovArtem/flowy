@@ -14,6 +14,9 @@ import sys
 import time
 from dataclasses import dataclass
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_statefile  # noqa: E402
+
 STAGES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
 LABELS = {"plan": "Plan", "implementation": "Implementation", "validate": "Validate", "review": "Review",
           "fix": "Fix", "pr-review": "PR review", "pr-fixes": "PR fixes", "merged": "Merged"}
@@ -88,7 +91,7 @@ def load(fdir, n):
     path = fdir / "state.json"
     state, error = {}, ""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = flowy_statefile.load(fdir)
         if isinstance(data, dict):
             state = data
         else:
@@ -572,7 +575,7 @@ def active_stage(view):
 
 def _read_lines(path):
     try:
-        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()  # statefile-ok: any text file
     except OSError:
         return None
 

@@ -48,6 +48,7 @@ import flowy_inbox  # noqa: E402
 import flowy_step  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 import flowy_store  # noqa: E402
+import flowy_statefile  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
 
 POINTS = ("stepped", "saved", "deleted", "ran", "done")  # the points of one turn, for the crash tests
@@ -74,6 +75,8 @@ def busy(state, stuck=()):
     """Something is still going on: an action is open or a timer is set. `stuck` are timers that `step` refused:
     they stay in the state, but waiting for them would never end."""
     timers = [t for t in (state.get("coordinator") or {}).get("timers") or [] if t.get("id") not in stuck]
+    if flowy_step.held(state):  # the open actions wait for the plan approval: the loop does not wait with them
+        return any(t.get("kind") != "action-timeout" for t in timers)
     return bool(timers) or next(open_actions(state), None) is not None
 
 
@@ -127,6 +130,9 @@ class Loop:
 
     # -- the loop
     def run(self):
+        if flowy_statefile.is_foreign(self.fdir):
+            print(f"flowy-coordinator: {flowy_statefile.adopt_line(self.fdir)}", file=sys.stderr)
+            return 1
         if not self.lock():
             return 0  # another coordinator runs this feature
         try:
@@ -238,6 +244,10 @@ class Loop:
         box = (state.get("coordinator") or {}).get("outbox") or []
         if not box:
             return
+        if flowy_step.held(state):  # nothing starts or is published before the plan approval: those commands wait saved
+            box = [c for c in box if c.get("type") not in flowy_step.HELD]
+            if not box:
+                return
         done = flowy_commands.run_all(box, self.ctx, state)
         self.point("ran")
         self.save(flowy_step.outbox_done(state, done))

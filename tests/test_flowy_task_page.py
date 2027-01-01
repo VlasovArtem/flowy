@@ -12,6 +12,7 @@ from unittest import mock
 
 from tests.board_case import BoardCase
 from tests.helpers import BIN, ROOT, register_workspace
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 sys.path.insert(0, str(BIN))
@@ -112,7 +113,7 @@ class TaskPageTest(BoardCase):
         if pr:
             task["pr"] = pr
         needs = [{"id": "q-1-1", "task": 1, "text": need}] if need else []
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": needs}))
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": task}, "needs": needs})
 
     def action(self, i, kind, started, text, attempt=1):
         aid = f"t{attempt}-a{attempt}-{i:016x}.0" if attempt != 1 else f"t1-a1-{i:016x}.0"
@@ -219,9 +220,9 @@ class TaskPageTest(BoardCase):
         self.finish(1, {"type": "checks-failed", "data": {"failed": ["unit"]}})
         self.action(2, "check", 200, "SECOND-PASS\n")
         self.finish(2, {"type": "checks-passed", "data": {"result": "ok"}})
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         state["tasks"]["1"].update(issue=99, branch="feature/x", base="main-b", attempt=1)
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
         async with self.page().run_test(size=(120, 40)) as pilot:
             app = pilot.app
             await self.settle(pilot)
@@ -289,10 +290,10 @@ class TaskPageTest(BoardCase):
         self.finish(1, {"type": "checks-failed", "data": {"failed": ["unit"]}})
         self.action(2, "check", 200, "a2\n", attempt=2)
         self.finish(2, {"type": "checks-passed", "data": {"result": "ok"}}, attempt=2)
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         state["tasks"]["1"]["attempt"] = 2
         state["tasks"]["1"]["flow"] = {"attempt": 2, "step": "check", "open": []}
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
         async with self.page().run_test(size=(120, 40)) as pilot:
             app = pilot.app
             await self.settle(pilot)
@@ -417,9 +418,9 @@ class TaskPageTest(BoardCase):
         import datetime
         self.two_stages()
         started = (datetime.datetime.now() - datetime.timedelta(minutes=14, seconds=30)).isoformat(timespec="seconds")
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": {
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": {
             "stage": "implementation", "attempt": 1, "run": {"attempt": 1, "started": started},
-            "flow": {"attempt": 1, "step": "check", "open": []}}}, "needs": []}))
+            "flow": {"attempt": 1, "step": "check", "open": []}}}, "needs": []})
         for width in (70, 120):
             with self.subTest(width=width):
                 async with self.page().run_test(size=(width, 40)) as pilot:
@@ -442,9 +443,9 @@ class TaskPageTest(BoardCase):
         (self.task / "cost" / "s0.json").write_text(json.dumps(
             {"step": "implement", "session_id": "s0", "models": {"m": {"input": 10, "output": 5, "usd": 1.0}}}))
         started = (datetime.datetime.now() - datetime.timedelta(minutes=14, seconds=30)).isoformat(timespec="seconds")
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": {
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": {
             "stage": "implementation", "attempt": 1, "run": {"attempt": 1, "started": started},
-            "flow": {"attempt": 1, "step": "implement", "open": []}}}, "needs": []}))
+            "flow": {"attempt": 1, "step": "implement", "open": []}}}, "needs": []})
         for width in (79, 80):
             with self.subTest(width=width):
                 async with self.page().run_test(size=(width, 40)) as pilot:
@@ -521,9 +522,9 @@ class TaskPageTest(BoardCase):
                 "options": ["postgres", "sqlite"], "since": "2026-01-02T03:04:05Z"}
         if answer:
             need["answer"] = answer
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         state["needs"] = [need]
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
 
     async def test_need_panel_shown_and_cleared(self):
         self.two_stages()
@@ -696,7 +697,7 @@ class TaskPageTest(BoardCase):
                 self.assertIn(f"plan line {i}", source)
 
     def state_of(self, task, needs=()):
-        (self.fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": list(needs)}))
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": task}, "needs": list(needs)})
 
     async def test_plan_rendered_as_markdown(self):
         plan = self.task / "0_plan.md"
@@ -980,7 +981,7 @@ class TaskPageTest(BoardCase):
     # -- actions: answer a scheduler question, open the PR (AC-4, AC-5, AC-6, AC-13)
     def set_state(self, stage=None, pr=None, repo=None, needs=None):
         """Change state.json by hand (the page itself never writes it)."""
-        state = json.loads((self.fdir / "state.json").read_text())
+        state = read_state(self.fdir)
         task = state["tasks"]["1"]
         if stage:
             task["stage"] = stage
@@ -990,7 +991,7 @@ class TaskPageTest(BoardCase):
             state["github_repo"] = repo
         if needs is not None:
             state["needs"] = needs
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
 
     def tick_need(self, nid="tq-1-2", **extra):
         return {"id": nid, "task": 1, "kind": "question", "text": "use the cache?", "options": ["yes", "no"],
@@ -1262,7 +1263,7 @@ class TaskPageTest(BoardCase):
         (fdir / "tasks" / "1" / ".run" / "actions").mkdir(parents=True)
         (fdir / "tasks" / "1" / ".run" / "specs").mkdir()
         task = {"stage": "pr-review", "attempt": 1, "pr": 9, "flow": {"attempt": 1, "step": "done", "open": []}}
-        (fdir / "state.json").write_text(json.dumps({"feature": "f", "tasks": {"1": task}, "needs": []}))
+        write_state(fdir, {"feature": "f", "tasks": {"1": task}, "needs": []})
         (ws / "flowy.yaml").write_text("github:\n  repo: w/r\n")
         threads = []
 
@@ -1347,9 +1348,8 @@ class ControlCallsTest(unittest.TestCase):
         self.write_state([])
 
     def write_state(self, requests):
-        (self.fdir / "state.json").write_text(json.dumps(
-            {"feature": "feat", "tasks": {"1": {"stage": "blocked", "attempt": 1}}, "needs": [],
-             "requests": requests}))
+        write_state(self.fdir, {"feature": "feat", "tasks": {"1": {"stage": "blocked", "attempt": 1}}, "needs": [],
+             "requests": requests})
 
     def done(self, code, out="", err=""):
         return subprocess.CompletedProcess([], code, out, err), ""

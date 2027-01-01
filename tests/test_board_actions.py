@@ -1,6 +1,7 @@
 """The board's close dialog and release confirmation (tui/screens). Needs textual; skipped without it."""
 import contextlib
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ from tests.helpers import write
 from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, choose, highlight, notes, open_feature,
                                       open_task, plan_need, rendered, screen_name, settle, state_result, until,
                                       workspaces)
+from tests.state_helper import read_state, state_path, write_state
 
 if board is not None:
     from rich.table import Table
@@ -429,9 +431,9 @@ class ActionsTest(BoardCase):
                 self.assertEqual(button(app, "Close").label.plain, "Close feature and 2 tasks ⌃s")
                 self.assertNotIn("task 2 · open thing", dialog_text(app))
                 path = root / "alpha/features/feat/state.json"
-                state = json.loads(path.read_text(encoding="utf-8"))
+                state = read_state(root / "alpha/features/feat")
                 state["tasks"]["2"]["stage"] = "merged"
-                path.write_text(json.dumps(state), encoding="utf-8")
+                write_state(root / "alpha/features/feat", state)
                 await click_close(pilot, "dup")
                 self.assertEqual(button(app, "Close").label.plain, "Close feature and 1 tasks ⌃s")
                 self.assertIn("task 2 · open thing (merged)", dialog_text(app))
@@ -822,9 +824,9 @@ class ActionsTest(BoardCase):
                 await choose_writer(pilot, ORCHESTRATOR)
                 await fill_add(pilot)
                 path = root / "alpha/features/feat/state.json"
-                data = json.loads(path.read_text())
+                data = read_state(root / "alpha/features/feat")
                 data["stage"] = "closed"
-                path.write_text(json.dumps(data))
+                write_state(root / "alpha/features/feat", data)
                 await press(pilot, "ctrl+s")
                 self.assertEqual(screen_name(app), "ChangePlanDialog")
                 self.assert_note(app, "feature is closed: its plan cannot change", "warning")
@@ -849,7 +851,7 @@ class ActionsTest(BoardCase):
                 await fill_revise(pilot)
                 await press(pilot, "ctrl+s")
             self.assertEqual(plan_files(fdir), before)
-            state = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+            state = read_state(fdir)
             self.assertEqual([(r["id"], r["kind"]) for r in state.get("requests", [])],
                              [("r1", "add-task"), ("r2", "revise-plan")])
             self.assertNotIn("Show linked", (fdir / ".run/request-r1.md").read_text(encoding="utf-8"))
@@ -1062,13 +1064,58 @@ class ActionsTest(BoardCase):
             webrev.assert_not_called()
 
 
+class ForeignSpawnTest(unittest.TestCase):
+    """spawn_orchestrator, plan_request and spawn_pr_fixer start nothing in a foreign feature (AC-8 a)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fdir = pathlib.Path(self.tmp.name) / "feat"
+        self.fdir.mkdir()
+        state_path(self.fdir).write_text("{}")
+        self.st = {"feature": "feat", "_dir": self.fdir, "_ws": "ws", "repo": self.tmp.name,
+                   "tasks": {"1": {"pr": 5}}}
+
+    def foreign(self, value):
+        p = mock.patch.object(agterm.flowy_statefile, "is_foreign", autospec=True, return_value=value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_spawn_orchestrator_refuses_foreign_feature(self):
+        self.foreign(True)
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", "spawned"))
+        got = agterm.spawn_orchestrator("ws", self.st, self.fdir / "brief.md", run=run)
+        self.assertEqual(got, (None, agterm.flowy_statefile.adopt_line(self.fdir)))
+        run.assert_not_called()
+
+    def test_plan_request_and_pr_fixer_refuse_foreign_feature(self):
+        self.foreign(True)
+        line = agterm.flowy_statefile.adopt_line(self.fdir)
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", "spawned"))
+        self.assertEqual(agterm.plan_request(self.st, "r1", run=run), (None, line))
+        self.assertEqual(agterm.spawn_pr_fixer("ws", self.st, "1", run=run), (None, line))
+        run.assert_not_called()
+        self.assertEqual(sorted(p.name for p in self.fdir.rglob("*")), ["state.json"])
+
+    def test_adopted_feature_still_spawns(self):
+        self.foreign(False)
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+        agterm.spawn_orchestrator("ws", self.st, self.fdir / "brief.md", run=run)
+        run.assert_called()
+
+
 class SendIfLiveTest(unittest.TestCase):
     """agterm.send_if_live: the orchestrator state.json records, only while it is live, and never a new one."""
+
+    def setUp(self):
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the reader
+        home.start()
+        self.addCleanup(home.stop)
 
     def send(self, orchestrator, live, complete=True, delivered=True):
         with tempfile.TemporaryDirectory() as tmp:
             fdir = pathlib.Path(tmp)
-            write(fdir, "state.json", json.dumps({"feature": "feat", "orchestrator": orchestrator}))
+            write_state(fdir, {"feature": "feat", "orchestrator": orchestrator})
             st = {"feature": "feat", "_dir": fdir, "_ws": "alpha",
                   "orchestrator": {"session": "OLD-1", "pane": None}}
             found = {sid: {"id": sid, "status": "active", "window": None, "foreground": fg, "commandWait": wait}

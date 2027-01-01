@@ -13,6 +13,7 @@ import argparse, datetime, functools, json, os, pathlib, re, shutil, subprocess,
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flowy_scope  # noqa: E402
+import flowy_paths  # noqa: E402
 
 CHECKS = ("lint", "build", "unit", "integration")
 
@@ -93,7 +94,8 @@ def now():
 def start(task_dir, step, scope, command, packages):
     result_path(task_dir, step, scope).unlink(missing_ok=True)  # first: a run that dies leaves no old pass
     run = uuid.uuid4().hex
-    write_result(task_dir, {"task": task_id(task_dir), "step": step, "scope": scope, "command": command,
+    write_result(task_dir, {"task": task_id(task_dir), "step": step, "scope": scope,
+                            "command": flowy_paths.to_portable(command, flowy_paths.task_roots(task_dir)),
                             "packages": packages, "tree_before": tree_id(os.getcwd(), scope_paths(task_dir)),
                             "time": now(), "run": run})
     return run
@@ -172,7 +174,7 @@ def step_reason(task_dir, tree, working_tree, step, command):
         return "unreadable result"
     if record.get("task") != task_id(task_dir):
         return "other task"
-    if str(recorded).rstrip("\n") != str(command).rstrip("\n"):
+    if not flowy_paths.same_command(str(recorded), str(command), flowy_paths.task_roots(task_dir)):
         return "command changed"
     if "exit" not in record or "tree_after" not in record:
         return "not finished"

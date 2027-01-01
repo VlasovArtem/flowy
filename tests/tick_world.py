@@ -20,6 +20,7 @@ from unittest import mock
 from tests.helpers import BIN, use_wsroot
 from tests.state_inproc import run_state
 from tests.test_flowy_task_worktree import PLAN
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
@@ -80,9 +81,8 @@ class World:
         (self.task / "0_plan.md").write_text(PLAN)
         self.worktree = self.t / "wt"
         self.worktree.mkdir()
-        (self.feature / "state.json").write_text(json.dumps(
-            {"feature": "demo", "stage": "in-progress", "repo": str(self.worktree), "needs": [], "requests": [],
-             "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}}))
+        write_state(self.feature, {"feature": "demo", "stage": "in-progress", "repo": str(self.worktree), "needs": [], "requests": [],
+             "tasks": {"3": {"stage": "implementation", "worktree": str(self.worktree)}}}, home=self.t)
         self.case = case
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.t), "FLOWY_TEST": "1", "FLOWY_WS": "ws",
                     "FLOWY_TICK_FAKE": "fake-agent", "FLOWY_RUNTIME": "harness", "FLOWY_NOTIFY": "off",
@@ -90,6 +90,8 @@ class World:
         self.queue, self.live, self.table = [], set(), {}
         self.specs, self.log, self.released, self.hooks, self.gh = [], [], set(), {}, {}
         self.coordinators = set()
+        self.log_calls = []  # ("task-step", argv), ("state", argv), ("action", argv) in call order
+        self.task_steps, self.continue_answer = [], None  # the `flowy-task-step worktree --continue` calls and their answer
         self.pids = itertools.count(1000)
         self.configure()
         if flow:
@@ -120,7 +122,7 @@ class World:
         for key in ("flow", "attempt", "handled", "runner", "plan_hash"):
             state["tasks"]["3"].pop(key, None)
         state["tasks"]["3"]["stage"] = "todo"
-        (self.feature / "state.json").write_text(json.dumps(state))
+        write_state(self.feature, state, home=self.t)
         (self.feature / "events.jsonl").unlink(missing_ok=True)
 
     def release(self, n=None):
@@ -144,6 +146,14 @@ class World:
             fields.append(f"pr={pr}")
         self.state("task", str(n), *fields)
 
+    def adopt_without_worktree(self):
+        """The feature is adopted on this device and task 3 has no worktree recorded here."""
+        import flowy_statefile
+        local = json.loads(flowy_statefile.local_path(self.feature).read_text())
+        local["adopted"] = "2027-01-01T00:00:00Z"
+        local["tasks"]["3"].pop("worktree", None)
+        flowy_statefile.local_path(self.feature).write_text(json.dumps(local, indent=1) + "\n")
+
     def alone(self):
         """Task 3 of the fixture is out of the way, as tests.tick_case does: tests add their own tasks."""
         self.state("task", "3", "stage=merged")
@@ -154,6 +164,7 @@ class World:
         argv = [str(a) for a in argv]
         name = pathlib.Path(argv[0]).name
         if name == "flowy-state":
+            self.log_calls.append(("state", argv))
             env = kwargs.get("env")
             with mock.patch.object(flowy_schedule_inputs, "_warned", False):  # a process of its own warns again
                 try:
@@ -164,6 +175,14 @@ class World:
             return done(argv, r.returncode, r.stdout, r.stderr)
         if name == "flowy":
             return self.flowy(argv)
+        if (name == "flowy-task-step" or any(a.endswith("flowy-task-step") for a in argv[:2])) and "worktree" in argv and "--continue" in argv:
+            self.task_steps.append(argv)
+            self.log_calls.append(("task-step", argv))
+            if self.continue_answer is not None:
+                return done(argv, *self.continue_answer)
+            n = pathlib.Path(argv[argv.index("--task-dir") + 1]).name
+            self.state("task", n, f"worktree={self.worktree}")  # as the real step records it
+            return done(argv, 0, f"{self.worktree}\n")
         if name == "yq":
             return self.yq(argv)
         if name == "gh":
@@ -182,6 +201,7 @@ class World:
         if name == "flowy-action" and argv[1] == "recover":
             return done(argv)
         if name == "flowy-action" and argv[1] == "run":
+            self.log_calls.append(("action", argv))
             return self.agent(argv)
         raise AssertionError(f"unexpected subprocess call: {argv}")
 
@@ -365,7 +385,7 @@ class World:
     # -- observations
 
     def read(self):
-        return json.loads((self.feature / "state.json").read_text())
+        return read_state(self.feature, home=self.t)
 
     def task_state(self, n=3):
         return self.read()["tasks"][str(n)]
@@ -399,14 +419,14 @@ class World:
     def set_task(self, **fields):
         state = self.read()
         state["tasks"]["3"].update(fields)
-        (self.feature / "state.json").write_text(json.dumps(state))
+        write_state(self.feature, state, home=self.t)
 
     def events(self, kind=None):
         return [r for r in flowy_events.read_events(self.feature) if kind is None or r["type"] == kind]
 
     def snapshot(self):
         log = self.feature / "events.jsonl"
-        return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""
+        return (self.feature / "state.json").read_bytes(), log.read_bytes() if log.exists() else b""  # raw-state-ok
 
     def claims(self):
         return sorted(str(p) for p in (self.task / ".run" / "actions").glob("*/claim.json"))

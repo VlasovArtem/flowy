@@ -25,7 +25,7 @@ class TickSessionCloseTest(SessionBase, unittest.TestCase):
         self.layout("tui")
         self.start("agterm")
         record = self.parent_record()
-        original = (self.feature / "state.json").read_text()
+        original = (self.feature / "state.json").read_text()  # raw-state-ok
         listed = lambda: [r["id"] for r in self.tree()]  # noqa: E731
         with self.subTest("blocked with an open need"):
             self.state("need", "q1", "what now?")
@@ -39,7 +39,7 @@ class TickSessionCloseTest(SessionBase, unittest.TestCase):
             self.assertEqual(self.closes_of_parent(), [], self.tick_log())
             self.assertIn(record["id"], listed())
         with self.subTest("a retry reuses the parent"):
-            (self.feature / "state.json").write_text(original)
+            (self.feature / "state.json").write_text(original)  # raw-state-ok
             self.state("flow-continue", "3")
             self.tick()
             self.ended("blocked")

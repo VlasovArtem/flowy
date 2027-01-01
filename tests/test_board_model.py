@@ -1,5 +1,6 @@
 """tui/board_model.py (pure, no Textual or rich needed) and the flowy-state allowlist of tui/agterm.py."""
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -9,10 +10,12 @@ import unittest
 from unittest import mock
 
 from tests.helpers import ROOT, write
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_model  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_waiters  # noqa: E402
 
 TAG = re.compile(r"\[[a-zA-Z@/#]")
@@ -75,10 +78,10 @@ class ModelTest(unittest.TestCase):
                 (state("gone", "released"), None),
                 (state("dropped", "closed"), None),
             ):
-                write(root, f"a/features/{st['feature']}/state.json", json.dumps(st))
+                write_state(root / f"a/features/{st['feature']}", st)
                 if usd is not None:
                     write(root, f"a/features/{st['feature']}/cost/x.json", json.dumps({"usd": usd}))
-            write(root, "b/features/asks/state.json", json.dumps(state("asks", "todo")))
+            write_state(root / "b/features/asks", state("asks", "todo"))
             calls = []
 
             def yq(path, expr):
@@ -89,7 +92,7 @@ class ModelTest(unittest.TestCase):
                     return "github"
                 if "github" in expr:
                     return "owner/a"
-                return "/src/a" if expr.startswith(".repo") else ""
+                return ""
 
             with mock.patch.object(board_model, "WORKSPACES", root), mock.patch.object(board_model, "_yq", yq):
                 got = {w["name"]: w for w in board_model.load_workspaces()}
@@ -100,7 +103,8 @@ class ModelTest(unittest.TestCase):
                              (root / "a", "github", "owner/a", "/src/a"))
             self.assertEqual([st["_github_repo"] for st in a["features"]], ["owner/a"] * len(a["features"]))
             self.assertTrue(a["features"], "the repo fallback needs a feature to attach to")
-            self.assertEqual((b["tracker"], b["github_repo"], b["repo"]), ("none", "", ""))
+            self.assertEqual((b["tracker"], b["github_repo"], b["repo"]), ("none", "", "/src/b"))
+            self.assertFalse([c for c in calls if c[1].startswith(".repo")], "the repo is not read through yq")
             self.assertEqual(len(calls), len(set(calls)), "each yq key is read once per workspace")
             # no workspace prefix on feature names; the owning workspace is recorded instead
             self.assertEqual([f["feature"] for f in b["features"]], ["asks"])
@@ -114,6 +118,46 @@ class ModelTest(unittest.TestCase):
             self.assertEqual(counts["inbox"], 5)  # two needs and one failed, one blocked, one stalled task
             empty = board_model.workspace_counts([])
             self.assertEqual([empty[k] for k in ("blocked", "processing", "open", "ready", "cost", "inbox")], [0] * 6)
+
+    def test_foreign_feature_reads_without_sessions(self):
+        """A feature committed on another device (machine keys, no local file) reads as not taken over."""
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
+            root = pathlib.Path(tmp)
+            write(root, "a/flowy.yaml", "repo: /src/a\n")
+            raw = state("asks", "in-progress", needs=[{**need(1), "to": "SX:PX"}], tasks=["todo", "failed"])
+            raw["orchestrator"] = {"session": "OS", "pane": "OP"}
+            raw["orchestrator_since"] = "2026-01-01T00:00:00"
+            for t in raw["tasks"].values():
+                t.update(session="TS", worktree="/other/w")
+            fdir = root / "a/features/asks"
+            fdir.mkdir(parents=True)
+            (fdir / "state.json").write_text(json.dumps(raw), encoding="utf-8")  # raw-state-ok
+            plain = state("asks", "in-progress", needs=[need(1)], tasks=["todo", "failed"])
+            write_state(root / "a/features/plain", dict(plain, feature="plain"))
+            with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(board_model, "WORKSPACES", root):
+                feats = {st["feature"]: st for st in board_model.load_features(root / "a")}
+            self.assertEqual(set(feats), {"asks", "plain"})
+            st = feats["asks"]
+            self.assertIsNone(board_model.orchestrator_session(st))
+            item = {"st": st, "need": st["needs"][0], "task": None}
+            self.assertIsNone(board_model.asker(item))
+            self.assertIsNone(board_model.asker({"st": st, "need": None, "task": "2"}))
+            self.assertEqual(board_model.workspace_counts([st]), board_model.workspace_counts([feats["plain"]]))
+
+    def test_foreign_feature_shows_not_taken_over(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
+            root = pathlib.Path(tmp)
+            write(root, "a/flowy.yaml", "repo: /src/a\n")
+            with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(board_model, "WORKSPACES", root):
+                for name in ("mine", "theirs"):
+                    write_state(root / "a/features" / name, state(name, "in-progress", tasks=["todo"]), home=home)
+                (root / "a/features/theirs/state.local.json").unlink()
+                self.assertTrue(flowy_statefile.is_foreign(root / "a/features/theirs"))
+                self.assertFalse(flowy_statefile.is_foreign(root / "a/features/mine"))
+                feats = {st["feature"]: st for st in board_model.load_features(root / "a")}
+            self.assertEqual((feats["mine"].get("_foreign"), feats["theirs"].get("_foreign")), (False, True))
+            self.assertEqual((board_model.foreign_label(feats["mine"]), board_model.foreign_label(feats["theirs"])),
+                             ("", "not taken over"))
 
     def test_budget_line(self):
         def feature(stage, cost, budget=None):

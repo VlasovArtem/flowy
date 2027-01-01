@@ -1,6 +1,7 @@
 """The board's Workspaces and Workspace screens (tui/screens). Needs textual; skipped without it."""
 import contextlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -15,6 +16,7 @@ from rich.cells import cell_len
 
 from tests.board_case import BoardCase, write_workspaces
 from tests.helpers import ROOT, write
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -66,7 +68,8 @@ def need(text="a question", task=None):
 @contextlib.contextmanager
 def workspaces(spec, agterm_fn=empty_agterm):
     """spec: {workspace: {feature: state fields}}, written to a temp dir the model reads."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, \
+            mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")}):  # one device for fixture and reader
         root = pathlib.Path(tmp)
         write_workspaces(root, spec)
         with mock.patch.object(board_model, "WORKSPACES", root), \
@@ -233,9 +236,9 @@ def input_value(app, selector):
 
 def edit_state(fdir, change):
     path = pathlib.Path(fdir) / "state.json"
-    state = json.loads(path.read_text(encoding="utf-8"))
+    state = read_state(pathlib.Path(fdir))
     change(state)
-    path.write_text(json.dumps(state), encoding="utf-8")
+    write_state(pathlib.Path(fdir), state)
 
 
 async def refresh(pilot):
@@ -337,6 +340,37 @@ class InboxTest(BoardCase):
                 table(pilot.app).move_cursor(row=table(pilot.app).get_row_index("n:feat:q2"))
                 await settle(pilot)
                 self.assertIn(f"not delivered: {EVIL}", static_text(pilot.app))
+
+    async def test_inbox_board_need_without_to_is_recorded_not_sent(self):
+        open_need = {k: v for k, v in board_need("q1", options=["Soft", "Hard"]).items() if k != "to"}
+        done = {k: v for k, v in board_need("q2", answer="Hard").items() if k != "to"}
+        with workspaces({"alpha": {"feat": {"needs": [open_need, done]}}}) as root, sending(has=False) as sent, \
+                mock.patch.object(agterm, "revive", return_value=(False, "")) as revive:
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                app = pilot.app
+                await open_row(pilot, "n:feat:q1")
+                await settle(pilot)
+                self.assertNotIn("answer in session", static_text(app))
+                choose(app, "Soft")
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                await settle(pilot)
+                self.assertEqual([c.args for c in sent.state.call_args_list],
+                                 [(root / "alpha/features/feat", "answer", "q1", "--", "Soft")])
+                sent.deliver.assert_not_called()
+                revive.assert_called_once()
+                await pilot.press("escape")
+                await highlight(pilot, "n:feat:q2")
+                await settle(pilot)
+                shown = static_text(app)
+                self.assertIn("answered: Hard", shown)
+                self.assertNotIn("answer in session", shown)
+                app.clear_notifications()
+                await pilot.press("enter")
+                await settle(pilot)
+                await self.assert_note(pilot, "already answered")
+                sent.deliver.assert_not_called()
 
     async def test_inbox_non_board_need_display_only(self):
         legacy = {"id": "q1", "text": "legacy question", "task": None}
@@ -751,7 +785,7 @@ class InboxTest(BoardCase):
 
     # ---------- plan review ----------
     @contextlib.contextmanager
-    def plan_feature(self, results, has=True):
+    def plan_feature(self, results, has=True, need=None):
         """A feature with a plan and an ADR draft; webrev answers per file name from `results`."""
         calls = []
 
@@ -760,7 +794,7 @@ class InboxTest(BoardCase):
             calls.append((name, threading.current_thread()))
             return results[name]
 
-        spec = {"alpha": {"feat": {"needs": [plan_need()]}}}
+        spec = {"alpha": {"feat": {"needs": [need or plan_need()]}}}
         with workspaces(spec) as root, sending(has=has) as sent, mock.patch.object(agterm, "webrev", webrev):
             write(root, "alpha/features/feat/1_plan.md", "plan")
             write(root, "alpha/features/feat/adr/0016-x.md", "adr")
@@ -835,6 +869,26 @@ class InboxTest(BoardCase):
                 await self.assert_note(pilot, "needs agterm")
                 self.assertEqual(calls, [])
                 sent.state.assert_not_called()
+
+
+    async def test_plan_review_without_to_is_recorded_without_agterm(self):
+        """A foreign approve-plan need (no `to`, no poll) is reviewed and recorded on any runtime; nothing is sent."""
+        results = {"1_plan.md": (0, ""), "0016-x.md": (0, "")}
+        need = {k: v for k, v in plan_need().items() if k != "to"}
+        with self.plan_feature(results, has=False, need=need) as (fdir, sent, calls), \
+                mock.patch.object(agterm, "revive", return_value=(False, "")):
+            async with board.Board().run_test(size=(160, 50)) as pilot:
+                await open_inbox(pilot)
+                self.assertNotIn("needs agterm", region_text(pilot.app, table(pilot.app).region))
+                pilot.app.clear_notifications()
+                await open_row(pilot, "n:feat:approve-plan")
+                await settle(pilot)
+                self.assertNotIn("needs agterm", notes(pilot.app))
+                self.assertEqual([c[0] for c in calls], ["1_plan.md", "0016-x.md"])
+                self.assertTrue((fdir / "reviews/plan-1.json").exists())
+                self.assertEqual(sent.state.call_args.args,
+                                 (fdir, "answer", "approve-plan", "--", "reviewed reviews/plan-1.json"))
+                sent.deliver.assert_not_called()
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -1454,9 +1508,9 @@ class ScreensTest(BoardCase):
             state = root / "alpha/features/feat/state.json"
 
             def set_stage(stage):
-                st = json.loads(state.read_text())
+                st = read_state(root / "alpha/features/feat")
                 st["tasks"]["1"]["stage"] = stage
-                state.write_text(json.dumps(st))
+                write_state(root / "alpha/features/feat", st)
 
             async with board.Board().run_test(size=(160, 40)) as pilot:
                 await open_feature(pilot)

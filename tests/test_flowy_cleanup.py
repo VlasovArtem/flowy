@@ -19,6 +19,7 @@ from unittest import mock
 from tests.helpers import BIN
 from tests.state_inproc import load_script
 from tests.cleanup_case import AGENT_VARS, ALL_ON, SCRIPT, CleanupCase, flowy_cleanup
+from tests.state_helper import read_state, write_state
 import flowy_config  # noqa: E402  (bin/ is on sys.path after the import above)
 
 DISPOSABLE = ["__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv",
@@ -214,13 +215,13 @@ class CliTest(CleanupCase):
         self.merged_task(1)
         self.configure(cleanup=ALL_ON)
         self.save()
-        before = (self.refs(), (self.fdir / "state.json").read_text())
+        before = (self.refs(), (self.fdir / "state.json").read_text())  # raw-state-ok
         r = self.cli("--dry-run")
         self.assertEqual(0, r.returncode, r.stderr)
         lines = r.stdout.splitlines()
         self.assertRegex(lines[-1], r"^hash [0-9a-f]{64}$")
         self.assertTrue(any("delete" in l and "feature/F/1" in l for l in lines), r.stdout)
-        self.assertEqual(before, (self.refs(), (self.fdir / "state.json").read_text()))
+        self.assertEqual(before, (self.refs(), (self.fdir / "state.json").read_text()))  # raw-state-ok
         r = self.cli()
         self.assertEqual(2, r.returncode)
         self.assertIn("--dry-run", r.stderr)
@@ -286,7 +287,7 @@ class CliTest(CleanupCase):
         self.save()
         outside = self.tmp / "elsewhere" / "F"
         outside.mkdir(parents=True)
-        shutil.copy(self.fdir / "state.json", outside / "state.json")
+        write_state(outside, read_state(self.fdir), home=self.home)  # the same feature, kept on this device
         r = self.cli("--dry-run", fdir=outside)
         self.assertEqual(2, r.returncode, r.stdout)
         self.assertIn("workspace", r.stderr)
@@ -470,7 +471,7 @@ class ExecuteCliTest(ExecuteCase):
             r = subprocess.run([SCRIPT, str(self.fdir), "task", "1", "note=x"], cwd=self.tmp, env=self.env,
                                capture_output=True, text=True, timeout=20)
             self.assertEqual(0, r.returncode, r.stderr)
-            self.assertEqual("x", json.loads((self.fdir / "state.json").read_text())["tasks"]["1"]["note"])
+            self.assertEqual("x", read_state(self.fdir)["tasks"]["1"]["note"])
             r = subprocess.run(command, cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=20)
             self.assertEqual(2, r.returncode, r.stdout + r.stderr)
             self.assertIn("feature is busy", r.stderr)
@@ -483,6 +484,20 @@ class ExecuteCliTest(ExecuteCase):
 
 
 class ExecuteTest(ExecuteCase):
+    def test_log_stores_portable_paths(self):
+        self.merged_task(1)
+        wt = self.worktree(1)
+        self.save()
+        log = flowy_cleanup.open_log(self.fdir, auto=True)
+        item = flowy_cleanup.Item(task="1", kind="worktree", target=str(wt), sha=None, action="delete")
+        log(item, "failed", error=f"cannot remove {wt}/x")
+        log = flowy_cleanup.open_log(self.fdir, auto=True)  # the next run reads the block back
+        log(item, "failed", error=f"cannot remove {wt}/x")
+        log(flowy_cleanup.Item(task="1", kind="worktree", target="/opt/z", sha=None, action="delete"), "failed")
+        lines = self.log_lines()
+        self.assertEqual([(e["target"], e["error"]) for e in lines],
+                         [("$WORKTREE", "cannot remove $WORKTREE/x"), ("/opt/z", "")])
+
     def test_log_line_per_action_with_sha_redacted(self):
         deleted = self.merged_task(1)
         kept = self.merged_task(2)
@@ -847,7 +862,7 @@ class WorktreeTest(ExecuteCase):
         return flowy_cleanup.execute(self.fdir, planned, deps, flowy_cleanup.open_log(self.fdir))
 
     def recorded(self, n):
-        return json.loads((self.fdir / "state.json").read_text())["tasks"][str(n)].get("worktree")
+        return read_state(self.fdir)["tasks"][str(n)].get("worktree")
 
     def write_pid(self, n, pid):
         run = self.fdir / "tasks" / str(n) / ".run"
@@ -1058,7 +1073,7 @@ class WorktreeTest(ExecuteCase):
         self.merged_task(2)
         deps = self.deps()
         planned = self.plan(deps=deps)
-        (self.fdir / "state.json").write_text("{")
+        (self.fdir / "state.json").write_text("{")  # raw-state-ok
         planned.items = [i for i in planned.items if i.kind != "remote_branch"
                          and (i.task, i.kind) != ("1", "local_branch")]
         results = {(r.item.task, r.item.kind): r.result for r in self.run_plan(planned, deps)}
@@ -1268,7 +1283,7 @@ class StatusTest(StatusCase):
         self.assertTrue(record["fingerprint"])
         self.assertLessEqual({"status", "reason", "fingerprint", "items"}, set(record))
         st["updated"] = "2000-01-01T00:00:00Z"
-        (self.fdir / "state.json").write_text(json.dumps(st))
+        write_state(self.fdir, st)
         self.refresh()
         self.assertEqual(st, self.read_state())
         self.assertEqual(({"1": "off", "2": "off", "3": None, "4": None}, "off"),
@@ -1462,7 +1477,7 @@ class AutoTest(StatusCase):
         self.merged_task(1)
         self.save()
         st = self.read_state()
-        (self.fdir / "state.json").write_text(json.dumps(dict(st, repo=str(self.tmp / "missing"))))
+        write_state(self.fdir, dict(st, repo=str(self.tmp / "missing")))
         for cleanup, args in ((None, ("--status",)), ({"auto": True}, ("--auto",))):
             self.configure(cleanup=cleanup)
             r = self.cli(*args, save=False)
@@ -1578,14 +1593,14 @@ class AutoTest(StatusCase):
         self.merged_task(1)
         self.configure(cleanup={**ALL_ON, "auto": True})
         self.save()
-        before = (self.refs(), (self.fdir / "state.json").read_text())
+        before = (self.refs(), (self.fdir / "state.json").read_text())  # raw-state-ok
         for marker in AGENT_VARS:
             with self.subTest(marker), mock.patch.dict(self.env, {marker: "1"}):
                 r = self.auto_cli()
                 self.assertEqual(2, r.returncode, r.stdout + r.stderr)
                 self.assertIn("agent session", r.stderr)
                 self.assertIn(marker, r.stderr)
-                self.assertEqual(before, (self.refs(), (self.fdir / "state.json").read_text()))
+                self.assertEqual(before, (self.refs(), (self.fdir / "state.json").read_text()))  # raw-state-ok
                 self.assertFalse((self.fdir / "cleanup.log").exists())
 
 

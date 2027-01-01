@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN
+from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -205,6 +206,9 @@ class ExecCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.root / "home")})  # one device for the fixture and the wrapper
+        home.start()
+        self.addCleanup(home.stop)
         self.fdir = self.root / "feat"
         self.inbox = self.fdir / "inbox"
         self.folder = flowy_actions.action_dir(self.fdir, "1", ACTION)
@@ -217,7 +221,7 @@ class ExecCase(unittest.TestCase):
         state = {"feature": "feat", "tasks": {"1": {"attempt": 1, "stage": "implementation", "flow": {
             "attempt": 1, "step": "check", "open": open_list if open_ else []}}}}
         self.fdir.mkdir(parents=True, exist_ok=True)
-        (self.fdir / "state.json").write_text(json.dumps(state))
+        write_state(self.fdir, state)
 
     def reap(self):
         """Stop what a failed test left: the groups of proc.json and the wrappers we started."""

@@ -156,8 +156,63 @@ def declared_name(ypath):
 
 def declared_repo(ypath):
     """(present, value) of the top-level `repo:` of flowy.yaml `ypath`; ConfigError when it cannot be read."""
+    got = _quick_scan(Path(ypath), "repo") if Path(ypath).exists() else (_MISSING, set())
+    if got is not _COMPLEX:
+        return (got[0] is not _MISSING, None if got[0] is _MISSING else got[0])
     data = _snapshot(ypath)[0]
     return ("repo" in data, data.get("repo"))
+
+
+LOCAL_FILE = "flowy.local.yaml"
+
+
+def workspace_repo(ws, root=None, home=None):
+    """The one lookup of a workspace repo (ADR 0071, 0076): `repo` of flowy.local.yaml beside flowy.yaml when set,
+    else `repo` of flowy.yaml; `~` expanded, relative to the workspace dir, resolved. None when no repo is set.
+    ConfigError for an unreadable local file or one with another key; no existence check, no fallback."""
+    if isinstance(ws, Path) or "/" in str(ws):
+        ws_dir = Path(ws)
+    else:
+        ws_dir = workspace_dir(str(ws), root)
+    local = ws_dir / LOCAL_FILE
+    source = local
+    try:
+        got = _quick_scan(local, "repo") if os.path.lexists(local) else (_MISSING, set())
+        if got is _COMPLEX:
+            data = _snapshot(local)[0]
+            got = (data.get("repo"), set(data))
+        for key in sorted(got[1]):
+            if key != "repo":
+                raise ConfigError(f"{local}: unknown key {key!r}; {LOCAL_FILE} holds only repo")
+        value = None if got[0] is _MISSING else got[0]
+        if value is not None and not isinstance(value, str):
+            raise ConfigError(f"{local}: repo must be a path")
+        if value is None or not value.strip():
+            source = ws_dir / "flowy.yaml"
+            value = declared_repo(source)[1]
+            if not isinstance(value, str) or not value.strip():
+                return None
+        value = value.strip()
+        if "\0" in value:
+            raise ConfigError(f"{source}: repo holds a NUL character")
+    except ConfigError as err:
+        err.file = source
+        raise
+    base = Path(home) if home is not None else Path.home()
+    try:
+        if value == "~":
+            path = base
+        elif value.startswith("~/"):
+            path = base / value[2:].lstrip("/")
+        else:
+            path = Path(value)
+            if not path.is_absolute():
+                path = ws_dir / path
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError) as err:
+        bad = ConfigError(f"{source}: cannot resolve repo {value!r}: {err}")
+        bad.file = source
+        raise bad from err
 
 
 def _scan(root=None):
@@ -254,7 +309,12 @@ _QSPECIAL = re.compile(r"(?i)null|~|true|false|yes|no|on|off|y|n|[-+]?[0-9.][0-9
 
 
 def _quick_name(ypath):
-    """`name:` read in-process, only when the whole file is a plain nested mapping that this reader can check line
+    got = _quick_scan(ypath, "name")
+    return got if got is _COMPLEX else got[0]
+
+
+def _quick_scan(ypath, wanted):
+    """(value of `wanted`, set of top-level keys) read in-process, only when the whole file is a plain nested mapping that this reader can check line
     by line (so it accepts what the YAML parser accepts): the value, _MISSING when there is no such key, _COMPLEX
     when anything else is in the file and the yq parser has to decide."""
     try:
@@ -266,7 +326,7 @@ def _quick_name(ypath):
             data = json.loads(text)
         except ValueError:
             return _COMPLEX
-        return data.get("name", _MISSING) if isinstance(data, dict) else _COMPLEX
+        return (data.get(wanted, _MISSING), set(data)) if isinstance(data, dict) else _COMPLEX
     found = _MISSING
     top: set = set()
     stack = [0]
@@ -304,16 +364,16 @@ def _quick_name(ypath):
             if key in top:
                 return _COMPLEX
             top.add(key)
-            if key == "name":
+            if key == wanted:
                 if v is None:
                     return _COMPLEX
                 if v[0] in "\"'":
                     found = v[1:-1]
-                elif _QSPECIAL.fullmatch(v) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._ -]*", v):
+                elif _QSPECIAL.fullmatch(v) or (wanted == "repo" and re.match(r"[-+]?\.?[0-9]", v)) or (wanted == "name" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._ -]*", v)):
                     return _COMPLEX
                 else:
                     found = v
-    return found
+    return found, top
 
 
 def workspaces(root=None) -> dict:
@@ -488,8 +548,16 @@ def registry_main(argv) -> int:
                 print(f"{name}\t{path}")
             for entry, message in registry_problems():
                 print(f"{entry}\t\tbroken: {message}")
+        elif len(args) == 2 and args[0] == "repo":
+            print(workspace_repo(args[1]) or "")
+        elif args == ["repos"]:
+            for name in sorted(workspaces()):
+                try:
+                    print(f"{name}\t{workspace_repo(name) or ''}")
+                except ConfigError as err:
+                    sys.stderr.write(f"flowy: {err}\n")
         else:
-            sys.stderr.write("usage: flowy_config.py registry dir <name> | names | list\n")
+            sys.stderr.write("usage: flowy_config.py registry dir <name> | repo <name> | repos | names | list\n")
             return 2
     except ConfigError as err:
         sys.stderr.write(f"flowy: {err}\n")

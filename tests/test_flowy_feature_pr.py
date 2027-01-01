@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN, copy_tree, write_exec
+from tests.state_helper import read_state, write_state
 
 # data-driven from gh.json: {"view": {n: state}, "list": [n], "fail_create": count, "fail_edit": count,
 # "fail_ready": count,
@@ -128,10 +129,10 @@ class FeaturePrFixture:
         st.update(fields)
         for k in drop:
             del st[k]
-        (self.fdir / "state.json").write_text(json.dumps(st, indent=1) + "\n")
+        write_state(self.fdir, st)
 
     def state(self):
-        return json.loads((self.fdir / "state.json").read_text())
+        return read_state(self.fdir)
 
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GIT_", "FLOWY_", "FAKE_"))}
@@ -379,14 +380,14 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.push_branch()
         self.gh(view={"7": "OPEN"}, body=self.PART_OF_BODY)
         self.write_state(self.partly_merged(2), stage="in-progress", pr=7)
-        before = (self.fdir / "state.json").read_bytes()
+        before = (self.fdir / "state.json").read_bytes()  # raw-state-ok
         r = self.run_pr()
         self.assert_ok(r)
         self.assertIn("FEATURE-PR-OK #7", r.stdout)
         self.assertTrue(r.stdout.strip().endswith("draft"), r.stdout)
         for sub in ("create", "edit", "ready"):
             self.assertEqual(self.calls(sub), [], sub)
-        self.assertEqual((self.fdir / "state.json").read_bytes(), before)
+        self.assertEqual((self.fdir / "state.json").read_bytes(), before)  # raw-state-ok
 
     def closed_and_added(self):
         return {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "closed", "issue": 12},
@@ -615,12 +616,12 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
 
     def test_no_feature_branch_is_noop(self):
         self.write_state(drop=("branch",))
-        before = (self.fdir / "state.json").read_bytes()
+        before = (self.fdir / "state.json").read_bytes()  # raw-state-ok
         r = self.run_pr()
         self.assert_ok(r)
         self.assertIn("FEATURE-PR-SKIP", r.stdout)
         self.assertEqual(self.calls(), [])
-        self.assertEqual((self.fdir / "state.json").read_bytes(), before)
+        self.assertEqual((self.fdir / "state.json").read_bytes(), before)  # raw-state-ok
 
 
 if __name__ == "__main__":

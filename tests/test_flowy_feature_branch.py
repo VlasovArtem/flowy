@@ -7,6 +7,7 @@ import unittest
 from tests.helpers import BIN, ROOT
 from tests.test_flowy_task_step import (BRANCH, DEPENDENCY, HAS_YQ, REAL_GIT, GitFixtureMixin, git, plan_text,
                                         write_executable)
+from tests.state_helper import read_state, write_state
 
 EPIC = "epic/demo"
 # these set up their own task count; every other test gets the three tasks a feature branch needs
@@ -51,7 +52,7 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
         return r.stdout.strip() or None
 
     def feature_state(self):
-        return json.loads((self.feature / "state.json").read_text())
+        return read_state(self.feature, home=self.root)
 
     def feature_cmd(self, *args):
         r = subprocess.run([str(BIN / "flowy-state"), str(self.feature), "feature", *args], cwd=self.repo,
@@ -129,9 +130,9 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
                 self.register("3", *others)
                 if started:
                     path = self.feature / "state.json"
-                    st = json.loads(path.read_text())
+                    st = read_state(self.feature, home=self.root)
                     st["tasks"][started]["stage"] = "implementation"
-                    path.write_text(json.dumps(st))
+                    write_state(self.feature, st, home=self.root)
                 self.assert_branch_ok(self.run_branch(), EPIC)
                 self.assertIsNotNone(self.origin_ref(EPIC))
                 self.assertEqual(self.origin_ref(EPIC), self.origin_ref("main"))
@@ -161,10 +162,10 @@ class FeatureBranchTest(GitFixtureMixin, unittest.TestCase):
                 self.register("3", *tasks)
                 if closed:  # `task` refuses stage=closed, only `close` sets it
                     path = self.feature / "state.json"
-                    st = json.loads(path.read_text())
+                    st = read_state(self.feature, home=self.root)
                     for n in closed:
                         st["tasks"][n]["stage"] = "closed"
-                    path.write_text(json.dumps(st))
+                    write_state(self.feature, st, home=self.root)
                 self.assert_branch_ok(self.run_branch(), "main")
                 self.assertEqual(self.task_state()["base"], "main")
                 self.assertIsNone(self.origin_ref(EPIC))

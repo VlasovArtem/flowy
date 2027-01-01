@@ -15,6 +15,7 @@ from tests import test_board_screens as screens
 from tests import test_flowy_tick as tick_tests
 from tests.board_case import BoardCase
 from tests.helpers import ROOT, write
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -74,7 +75,7 @@ def processes(tick_error=None):
 
 
 def stored(fdir, i=0):
-    return json.loads((fdir / "state.json").read_text(encoding="utf-8"))["needs"][i]
+    return read_state(fdir)["needs"][i]
 
 
 def preview(app):
@@ -203,8 +204,8 @@ class PollTest(BoardCase):
     def test_concurrent_answers_one_winner(self):
         with tempfile.TemporaryDirectory() as tmp:
             fdir = pathlib.Path(tmp) / "features" / "feat"
-            write(fdir, "state.json", json.dumps({"feature": "feat", "stage": "todo", "tasks": {},
-                                                  "needs": [polled()]}))
+            write_state(fdir, {"feature": "feat", "stage": "todo", "tasks": {},
+                                                  "needs": [polled()]})
             env = {k: v for k, v in os.environ.items() if k != "FLOWY_RESULT"}
             running = {text: subprocess.Popen([STATE, str(fdir), "answer", "tq-1-1", "--", text], env=env,
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -284,7 +285,7 @@ class PollTest(BoardCase):
             fdir = pathlib.Path(tmp)
             st = {"feature": "feat", "repo": tmp, "tasks": {}, "needs": [polled("q1", to=screens.ADDR)],
                   "orchestrator": None}
-            write(fdir, "state.json", json.dumps(st))
+            write_state(fdir, st)
             run = deliver_tests.FakeRun()
             sent = agterm.deliver({**st, "_dir": fdir, "_ws": "alpha"}, "ANSWER q1: Soft", need_id="q1",
                                   to=screens.ADDR, brief_kind="answer", brief_ref="q1", live={}, complete=True,

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from tests.helpers import ROOT
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
@@ -69,10 +70,10 @@ class FakeRun:
             rc, err = self.register_rc, "lock busy"
         elif argv[0] == STATE and argv[2] == "orchestrator":
             path = pathlib.Path(argv[1]) / "state.json"
-            st = json.loads(path.read_text())
+            st = read_state(pathlib.Path(argv[1]))
             st["orchestrator"] = {"session": argv[3], "pane": None}
             st["orchestrator_since"] = ago(0)
-            path.write_text(json.dumps(st))
+            write_state(pathlib.Path(argv[1]), st)
         return subprocess.CompletedProcess(argv, rc, out, err)
 
     def argvs(self, script=None):
@@ -94,6 +95,9 @@ class DeliverTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        home = mock.patch.dict(os.environ, {"HOME": tempfile.mkdtemp(prefix="flowy-home-")})  # one device for the fixture and the engine
+        home.start()
+        self.addCleanup(home.stop)
         base = pathlib.Path(tmp.name)
         self.repo = base / "repo"
         self.fdir = base / "features" / "feat"
@@ -108,7 +112,7 @@ class DeliverTest(unittest.TestCase):
               "orchestrator": {"session": orchestrator, "pane": pane} if orchestrator else None}
         if since is not None:
             st["orchestrator_since"] = ago(since)
-        (self.fdir / "state.json").write_text(json.dumps(st))
+        write_state(self.fdir, st)
         return {**st, "_dir": self.fdir, "_ws": "wsx"}
 
     def deliver(self, st, run, live, text=TEXT, need_id="q1", to="S1:p1", kind="answer", ref="q1",
@@ -295,7 +299,7 @@ class DeliverTest(unittest.TestCase):
         self.assertEqual(run.argvs(), [self.state_argv("orchestrator", "NEW-SID"),
                                        [MSG, "send", "NEW-SID:left", TEXT],
                                        self.state_argv("answer", "q1", "--sent")])
-        record = json.loads((self.fdir / "state.json").read_text())
+        record = read_state(self.fdir)
         self.assertEqual(record["orchestrator"]["session"], "NEW-SID")
         self.assertNotIn(str(self.fdir), agterm._spawned)
         run = FakeRun()
@@ -316,7 +320,7 @@ class DeliverTest(unittest.TestCase):
         self.assertTrue(self.deliver(old, FakeRun(register_rc=2), {}, to=None))
         st = self.state("S9")
         st["orchestrator_since"] = old["orchestrator_since"]
-        (self.fdir / "state.json").write_text(json.dumps({k: v for k, v in st.items() if k[0] != "_"}))
+        write_state(self.fdir, {k: v for k, v in st.items() if k[0] != "_"})
         run = FakeRun()
         self.assertTrue(self.deliver(st, run, snapshot("S9", "NEW-SID"), to=None))
         self.assertEqual(run.argvs(), [[MSG, "send", "S9:left", TEXT], self.state_argv("answer", "q1", "--sent")])
@@ -379,8 +383,8 @@ class DeliverTest(unittest.TestCase):
     def test_plan_request_spawns(self):
         st = self.state("S0", since=10)
         st["requests"] = [{"id": "r1", "kind": "add-task"}, {"id": "r2", "kind": "add-task"}]
-        (self.fdir / "state.json").write_text(json.dumps({k: v for k, v in st.items() if not k.startswith("_")}))
-        before = (self.fdir / "state.json").read_text()
+        write_state(self.fdir, {k: v for k, v in st.items() if not k.startswith("_")})
+        before = (self.fdir / "state.json").read_text()  # raw-state-ok
         run = FakeRun()
         self.assertEqual(agterm.plan_request(st, "r1", run=run), ("NEW-SID", ""))
         brief = self.run_dir / "plan-r1.md"
@@ -399,7 +403,7 @@ class DeliverTest(unittest.TestCase):
         marker = self.run_dir / "plan-r1.session"
         self.assertEqual(marker.read_text().strip(), "NEW-SID")
         self.assert_private(marker)
-        self.assertEqual((self.fdir / "state.json").read_text(), before, "the request stays open")
+        self.assertEqual((self.fdir / "state.json").read_text(), before, "the request stays open")  # raw-state-ok
         self.assertFalse(agterm._spawned, "the plan-only session is never remembered as the orchestrator")
 
     def test_plan_request_failures(self):
@@ -410,14 +414,14 @@ class DeliverTest(unittest.TestCase):
                 st = self.state()
                 if not repo:
                     st["repo"] = ""
-                before = (self.fdir / "state.json").read_text()
+                before = (self.fdir / "state.json").read_text()  # raw-state-ok
                 run = FakeRun(**kwargs)
                 sid, error = agterm.plan_request(st, "r1", run=run)
                 self.assertIsNone(sid)
                 self.assertIn(shown, error)
                 self.assertEqual([a for a in run.argvs() if a[0] != SPAWN], [])
                 self.assertFalse((self.run_dir / "plan-r1.session").exists())
-                self.assertEqual((self.fdir / "state.json").read_text(), before, "the request stays open")
+                self.assertEqual((self.fdir / "state.json").read_text(), before, "the request stays open")  # raw-state-ok
 
     def marker(self, rid, text, age=0):
         path = self.run_dir / f"plan-{rid}.session"

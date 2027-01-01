@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE))
 import flowy_design, flowy_events, flowy_flow, flowy_evidence, flowy_github, flowy_red, flowy_schedule_inputs, flowy_scope, flowy_tick_report  # noqa: E401,E402
 from flowy_launch import script_argv
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 NO_CHECKS_LIMIT = 600
@@ -219,7 +220,7 @@ class Step:
         self.plan = self.plan_bytes.decode("utf-8")
         self.front = flowy_tick_report.frontmatter(self.plan)
         self.n = self.front.get("task") or self.task_dir.name
-        self.state = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.state = flowy_statefile.load(self.feature_dir)
         self.task = (self.state.get("tasks") or {}).get(self.n) or {}
         self.flow = self.task.get("flow") or {}
         self.name = name

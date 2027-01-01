@@ -79,6 +79,8 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0073](0073-away-mode-grant.md) | Accept AI plan approval only under a developer-started, expiring away grant | Accepted | structure |
 | [0074](0074-rule-based-routing-of-plan-approvals.md) | Route plan approvals by fixed rules and log every decision | Accepted | structure |
 | [0075](0075-fill-a-missing-reviewer-and-gate-heavy-ships.md) | Report a missing reviewer, fill its lenses once, and gate a heavy ship on it | Accepted | structure |
+| [0076](0076-shared-and-local-feature-data.md) | Keep machine values of a feature in state.local.json and resolve the repo at read time | Accepted | structure |
+| [0077](0077-portable-paths-in-records.md) | Write paths in shared records as tokens or ~ | Accepted | structure |
 
 ## Cost levers, by expected effect
 

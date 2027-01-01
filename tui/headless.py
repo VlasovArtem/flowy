@@ -19,6 +19,7 @@ sys.path.append(str(ROOT / "bin"))
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 DEAD = "exited without status, see coordinator.log"
 CLOSED_NOTE_RE = re.compile(r"PR #\S+ closed unmerged")  # the note `flowy-state sync` writes
@@ -85,7 +86,7 @@ def _resolve(st: dict, n: int, feature_dir: pathlib.Path) -> tuple[str, str, str
         plan = {}
     task = (st.get("tasks") or {}).get(str(n)) or {}
     try:  # the start gate may have filled the base after st was loaded
-        state = json.loads((feature_dir / "state.json").read_text(encoding="utf-8"))
+        state = flowy_statefile.load(feature_dir)
         base = ((state.get("tasks") or {}).get(str(n)) or {}).get("base")
     except (OSError, ValueError):
         base = None
@@ -212,7 +213,7 @@ def _launch(st: dict, n: int, feature_dir: pathlib.Path, task_dir: pathlib.Path,
 def _state(st: dict, strict: bool = False) -> dict | None:
     """state.json as it is now; st's own when it cannot be read (None when `strict`)."""
     try:
-        return json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
+        return flowy_statefile.load(pathlib.Path(st["_dir"]))
     except (OSError, ValueError):
         return None if strict else st
 
@@ -361,6 +362,8 @@ def start_headless(st: dict, n: int, rid: str, payload: dict) -> tuple[bool, str
     A tick task goes to `start_tick` instead.
 
     Blocks: call from a thread worker. Sets no stage; the coordinator's branch step does."""
+    if st.get("_foreign"):
+        return False, flowy_statefile.adopt_line(pathlib.Path(st["_dir"]))
     feature_dir = pathlib.Path(st["_dir"]).resolve()
     task_dir = feature_dir / "tasks" / str(n)
     try:

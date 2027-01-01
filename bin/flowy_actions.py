@@ -6,6 +6,7 @@ import contextlib, fcntl, functools, json, math, os, pathlib, re, shlex, signal,
 
 import flowy_events
 import flowy_flow
+import flowy_statefile  # noqa: E402
 
 MAX_RESULT = 16384
 
@@ -53,18 +54,20 @@ def state_lock(fdir):
 
 def read_task(fdir, n):
     try:
-        return json.loads((fdir / "state.json").read_text())["tasks"].get(n)
+        return flowy_statefile.load(fdir)["tasks"].get(n)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ActionError(f"cannot read state.json of {fdir}: {exc}") from None
 
 
 def claim(fdir, n, action_id, name=None):
-    """Claim an open action. Returns "NOT-OPEN", "ALREADY-CLAIMED" or the claim: a dict with the locked
+    """Claim an open action. Returns "NOT-OPEN", "ALREADY-CLAIMED", the adopt line of a foreign feature or the claim: a dict with the locked
     descriptor `fd` (hold it for the life of the process; it is not inherited), `folder`, `action`, `attempt`
     and `spawn`. The id is compared with the open actions before a path is built from it."""
     if not (fdir / "state.json").is_file():
         raise ActionError(f"no state.json in {fdir}")
     with state_lock(fdir):
+        if flowy_statefile.is_foreign(fdir):  # checked under the lock, before any claim file exists
+            return flowy_statefile.adopt_line(fdir)
         task = read_task(fdir, n)
         if not isinstance(task, dict):
             raise ActionError(f"task {n} is not registered")

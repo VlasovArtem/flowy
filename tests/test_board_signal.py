@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from tests.test_board_screens import agterm, board, empty_agterm, need, settle, workspaces
+from tests.state_helper import read_state, write_state
 
 
 class Recorder:
@@ -40,9 +41,9 @@ def session(me):
 
 def set_needs(root, needs):
     path = root / "alpha/features/f/state.json"
-    state = json.loads(path.read_text())
+    state = read_state(root / "alpha/features/f")
     state["needs"] = needs
-    path.write_text(json.dumps(state))
+    write_state(root / "alpha/features/f", state)
 
 
 async def refresh(pilot):

@@ -254,7 +254,7 @@ class RecoverTest(events.EventCase):
         p.wait()
 
     def state_bytes(self):
-        return (self.dir / "state.json").read_bytes()
+        return (self.dir / "state.json").read_bytes()  # raw-state-ok
 
     def log_bytes(self):
         path = self.dir / "events.jsonl"

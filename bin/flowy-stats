@@ -20,7 +20,9 @@ if __name__ == "__main__":
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(BIN), str(BIN.parent / "tui")]
 import flowy_agents  # noqa: E402
+import flowy_config  # noqa: E402
 from flowy_cleanup import Blocked, _expected_path, _yq, process_cwds  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 TYPES = ("feature", "fix", "bugfix", "unknown")
 CLEANUP = ("off", "pending", "done", "blocked")
@@ -79,7 +81,7 @@ def _cost(fdir):
 def _tasks(fdir):
     """{task: record} of a feature, None when state.json cannot be read; a feature without one has its folders."""
     try:
-        tasks = json.loads((fdir / "state.json").read_text(encoding="utf-8")).get("tasks") or {}
+        tasks = flowy_statefile.load(fdir).get("tasks") or {}
         return {str(n): t if isinstance(t, dict) else {} for n, t in tasks.items()}
     except FileNotFoundError:
         try:
@@ -145,11 +147,11 @@ def _ram(ws_dir, worktrees, board_pid):
         return ram
     roots = [ws_dir, *worktrees]
     try:
-        repo = _yq(ws_dir / "flowy.yaml", "-r", '.repo // ""').strip()
-    except Blocked:
+        repo = flowy_config.workspace_repo(ws_dir)
+    except flowy_config.ConfigError:
         return ram
-    if repo:
-        roots.append(pathlib.Path(repo).expanduser().resolve())
+    if repo is not None:
+        roots.append(repo)
     inside = {pid for pid, cwd in cwds if any(pathlib.Path(cwd).resolve().is_relative_to(r) for r in roots)}
     agents = [rss for pid, rss, comm in rows
               if pid in inside and pid != board_pid and os.path.basename(comm).split(" ")[0] in AGENTS]  # "claude bg-spare"

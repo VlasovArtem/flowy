@@ -157,19 +157,19 @@ class NotesTest(Base):
 
     def test_notes_default_from_is_acked_downgrade(self):
         self.files("0.2.0\n", CL(sec("0.3.0", ["a"]), sec("0.2.0", ["b"]), sec("0.1.0", ["c"])))
-        write(self.home, ".config/flowy/state.json", json.dumps({"acked": "0.3.0"}))
+        write(self.home, ".config/flowy/state.json", json.dumps({"acked": "0.3.0"}))  # raw-state-ok
         code, out, _ = self.call("upgrade-notes")
         self.assertEqual((code, out), (0, "nothing to do (acknowledged 0.3.0 is newer than installed 0.2.0)\n"))
         self.assertFails(["upgrade-notes", "--from", "0.3.0", "--to", "0.2.0"], "--from")
 
     def test_notes_default_from_is_acked(self):
         self.files("0.3.0\n", CL(sec("0.3.0", ["a"]), sec("0.2.0", ["b"]), sec("0.1.0", ["c"])))
-        write(self.home, ".config/flowy/state.json", json.dumps({"acked": "0.1.0"}))
+        write(self.home, ".config/flowy/state.json", json.dumps({"acked": "0.1.0"}))  # raw-state-ok
         self.assertEqual(self.call("upgrade-notes")[1].splitlines(), ["0.2.0:", "  - b", "0.3.0:", "  - a"])
 
     def test_notes_corrupt_state_is_ignored(self):
         self.files("0.3.0\n", CL(sec("0.3.0", ["a"])))
-        write(self.home, ".config/flowy/state.json", "{nope")
+        write(self.home, ".config/flowy/state.json", "{nope")  # raw-state-ok
         self.assertEqual(self.call("upgrade-notes")[:2], (0, "nothing to do\n"))
 
 

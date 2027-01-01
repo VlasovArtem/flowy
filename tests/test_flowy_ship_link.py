@@ -14,6 +14,7 @@ from unittest import mock
 
 from tests.helpers import BIN, write_exec
 from tests.test_flowy_evidence import BRANCH, ROWS, GateFixture
+from tests.state_helper import read_state
 
 REAL_GIT = shutil.which("git")
 UNIT = 'test "$(cat unit.txt)" = ok'
@@ -172,7 +173,7 @@ class ShipLinkTest(GateFixture, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def task_state(self):
-        return json.loads((self.feature / "state.json").read_text())["tasks"]["1"]
+        return read_state(self.feature)["tasks"]["1"]
 
     def link(self, parent=PARENT, task=TASK):
         self.state("link", "repo=o/r", *([f"issue={parent}"] if parent else []))
@@ -401,7 +402,7 @@ esac
 
     def test_no_github_repo_unchanged(self):
         self.state("task", "1", f"issue={TASK}")
-        self.assertNotIn("github_repo", json.loads((self.feature / "state.json").read_text()))
+        self.assertNotIn("github_repo", read_state(self.feature))
 
         body = self.shipped_body("x")
 

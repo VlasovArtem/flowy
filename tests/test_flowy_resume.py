@@ -7,10 +7,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from tests.helpers import copy_tree, ROOT, write_exec
+from tests.state_helper import write_state
 
 
 FAKE_AGENT = r"""#!/usr/bin/env python3
@@ -50,7 +52,7 @@ elif os.environ.get("FLOWY_TEST_PLAN_STATUS"):
         (feature / "tasks/1/0_plan.md").write_text("# Task\n")
         (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
         if os.environ.get("FLOWY_TEST_TWO_TASKS"):
-            (feature / "state.json").write_text(json.dumps(
+            (feature / "state.json").write_text(json.dumps(  # raw-state-ok
                 {"stage": "decomposition", "tasks": {"1": {"stage": "todo"}, "2": {"stage": "todo"}}}))
 if not probe and os.environ.get("FLOWY_TEST_EXIT"):
     sys.exit(int(os.environ["FLOWY_TEST_EXIT"]))
@@ -71,6 +73,25 @@ class FinishedTest(unittest.TestCase):
             with self.subTest(stage=stage, tasks=tasks):
                 data = {"stage": stage, "tasks": {str(n): {"stage": s} for n, s in enumerate(tasks, 1)}}
                 self.assertIs(module.is_finished("Phase: running\n", data), expected)
+
+    def test_foreign_feature_is_refused(self):
+        loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowy_resume", loader))
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home}):
+            feature = Path(tmp) / "features" / "f1"
+            write_state(feature, {"feature": "f1", "stage": "in-progress", "needs": [],
+                                  "tasks": {"1": {"stage": "implementation"}}}, home=home)
+            (feature / "state.local.json").unlink()
+            self.assertTrue(module.flowy_statefile.is_foreign(feature))
+            line = module.flowy_statefile.adopt_line(feature)
+            with mock.patch.object(module, "run_phase", create=True) as run_phase:
+                with self.assertRaises(ValueError) as caught:
+                    module.resume(feature, Path(tmp), Path(tmp), {}, Path(home), {})
+            self.assertEqual(str(caught.exception), line)
+            run_phase.assert_not_called()
+            self.assertFalse((feature / ".run" / "resume-handoff.json").exists())
 
     def test_resume_feature_branch_without_pr_is_not_finished(self):
         loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
@@ -114,10 +135,10 @@ class ResumeBase(unittest.TestCase):
         self.config = self.workspace / "flowy.yaml"
         self.config.write_text(json.dumps({"repo": str(self.repo)}))
         (self.feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
-        (self.feature / "state.json").write_text(json.dumps({
+        write_state(self.feature, {
             "stage": "in-progress",
             "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
-        }))
+        }, home=self.home)  # the engine runs under it
         self.handoff = self.feature / ".run" / "resume-handoff.json"
         self.events = self.root / "events.jsonl"
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -128,7 +149,7 @@ class ResumeBase(unittest.TestCase):
             write_exec(binary, FAKE_AGENT)
             self.env[f"FLOWY_{provider.upper()}_BIN"] = str(binary)
         global_accounts = self.home / ".config" / "flowy" / "accounts.json"
-        global_accounts.parent.mkdir(parents=True)
+        global_accounts.parent.mkdir(parents=True, exist_ok=True)
         global_accounts.write_text(json.dumps({
             "claude": ["default"], "codex": ["default", str(self.backup)], "agy": ["default"],
         }))
@@ -171,10 +192,10 @@ class FlowyResumeTest(ResumeBase):
         feature = outside / "features" / "APP-42_example"
         feature.mkdir()
         (feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
-        (feature / "state.json").write_text(json.dumps({
+        write_state(feature, {
             "stage": "in-progress",
             "tasks": {"1": {"stage": "ai-review", "branch": "feature/APP-42", "session": "old-session"}},
-        }))
+        }, home=self.home)  # the engine runs under it
         (self.engine / "workspaces" / "service.path").write_text(f"{outside}\n")
         other_repo = self.root / "other-service"
         other_repo.mkdir()
@@ -282,7 +303,7 @@ class FlowyResumeTest(ResumeBase):
         self.config.write_text(json.dumps({"repo": str(self.repo), "agents": {
             "orchestrator": {"provider": "codex", "model": "configured-planner"},
         }}))
-        (self.feature / "state.json").write_text('{"stage":"decomposition","tasks":{"1":{"stage":"todo"}}}')
+        (self.feature / "state.json").write_text('{"stage":"decomposition","tasks":{"1":{"stage":"todo"}}}')  # raw-state-ok
         (self.feature / "state.md").write_text("Phase: approved\n\n## Next\nfinish decomposing tasks\n")
         self.env["FLOWY_TEST_PLAN_STATUS"] = "draft"
         result = self.flowy("resume", self.feature.name, "--agent=codex_1")

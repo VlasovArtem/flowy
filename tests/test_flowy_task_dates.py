@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from tests.board_case import BoardCase
 from tests.helpers import BIN
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN.parent / "tui"))
 from board_model import format_time, parse_time  # noqa: E402
@@ -33,15 +34,14 @@ class TaskDatesTest(unittest.TestCase):
         self.dir.mkdir(parents=True)
         (ws / "flowy.yaml").write_text("name: myws\n")
         old = {"stage": "todo", "title": "old", "updated": OLD}
-        (self.dir / "state.json").write_text(json.dumps(
-            {"feature": "feat", "stage": "in-progress", "tasks": {"2": old}, "needs": []}))
+        write_state(self.dir, {"feature": "feat", "stage": "in-progress", "tasks": {"2": old}, "needs": []})
 
     def st(self, *args):
         env = {k: v for k, v in os.environ.items() if k != "FLOWY_WS"}
         return subprocess.run([SCRIPT, str(self.dir), *args], capture_output=True, text=True, env=env, timeout=20)
 
     def task(self, n):
-        return json.loads((self.dir / "state.json").read_text())["tasks"][n]
+        return read_state(self.dir)["tasks"][n]
 
     def ok(self, *args):
         r = self.st(*args)
@@ -57,9 +57,9 @@ class TaskDatesTest(unittest.TestCase):
         self.assertTrue(before <= datetime.fromisoformat(first["created"]) <= after, first["created"])
 
         # backdate both, so a rewrite of `created` is seen even within the same second
-        state = json.loads((self.dir / "state.json").read_text())
+        state = read_state(self.dir)
         state["tasks"]["1"].update(created=OLD, updated=OLD)
-        (self.dir / "state.json").write_text(json.dumps(state))
+        write_state(self.dir, state)
         self.ok("task", "1", "title=renamed")
         self.assertEqual(self.task("1")["created"], OLD)
         self.assertNotEqual(self.task("1")["updated"], OLD)
@@ -68,12 +68,12 @@ class TaskDatesTest(unittest.TestCase):
         self.assertNotIn("created", self.task("2"))
         self.assertNotEqual(self.task("2")["updated"], OLD)
 
-        raw = (self.dir / "state.json").read_text()
+        raw = (self.dir / "state.json").read_text()  # raw-state-ok
         for n in ("1", "3"):
             r = self.st("task", n, "created=x")
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("unknown task field created", r.stderr)
-        self.assertEqual((self.dir / "state.json").read_text(), raw)
+        self.assertEqual((self.dir / "state.json").read_text(), raw)  # raw-state-ok
 
 
 class TimeFunctionsTest(unittest.TestCase):
@@ -138,9 +138,9 @@ class TaskDatesBoardTest(BoardCase):
 
                 await highlight(pilot, "t:1")
                 path = root / "alpha/features/feat/state.json"
-                state = json.loads(path.read_text())
+                state = read_state(root / "alpha/features/feat")
                 state["tasks"]["1"]["updated"] = "2026-06-07T08:09:10"
-                path.write_text(json.dumps(state))
+                write_state(root / "alpha/features/feat", state)
                 app.action_refresh()
                 await settle(pilot)
                 self.assert_detail(app, "1", "2026-01-02 03:04:05", "2026-06-07 08:09:10")

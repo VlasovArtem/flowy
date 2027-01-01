@@ -20,6 +20,7 @@ from flowy_config import ConfigError, feature_workspace  # noqa: E402
 from flowy_feature_pr_state import SHIPPED, expected_issues, live_tasks  # noqa: E402
 from flowy_github import GitHubError, _clean_git_env, run_flowy_ws, run_gh  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 PR_URL_RE = re.compile(r"/pull/(\d+)\b")
 FLOWY_STATE = pathlib.Path(__file__).resolve().parent / "flowy-state"
@@ -64,7 +65,7 @@ def git_base(ws_name):
 def open_pr(fdir):
     """The result line of a successful run; raises Failed."""
     try:
-        state = json.loads((fdir / "state.json").read_text())
+        state = flowy_statefile.load(fdir)
     except (OSError, ValueError) as e:
         raise Failed(f"cannot read state.json: {e}")
     branch = state.get("branch")
@@ -126,7 +127,7 @@ def open_pr(fdir):
         """Write flowy/feature-complete on the branch head; a failure is ignored. The state is read again so a
         run that started earlier does not publish a stale snapshot over a newer run's status."""
         try:
-            fresh = json.loads((fdir / "state.json").read_text())
+            fresh = flowy_statefile.load(fdir)
             fresh_live = live_tasks(fresh)
             done = bool(fresh_live) and all((t.get("stage") or "todo") in SHIPPED for t in fresh_live)
         except (OSError, ValueError):

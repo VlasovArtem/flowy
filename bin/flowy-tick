@@ -51,6 +51,7 @@ from flowy_actions import ActionError, read_task_session, restart_view, tree_ses
 from flowy_events import one_line  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 CHILDREN = []  # the runners this process started
 MAX_LAUNCHES = 3  # runners started for an action that none of them claimed
@@ -122,7 +123,7 @@ def find_feature(name):
 
 
 def read_state(fdir):
-    return json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+    return flowy_statefile.load(fdir)
 
 
 def state(fdir, *args, env=None):
@@ -263,6 +264,10 @@ def launch(fdir, n):
             return record_failure(fdir, n, task.get("attempt", 0), action,
                                   f"the runner ended {launches} times without claiming the action; see tick.log")
         try:
+            if action.get("kind") != "branch" and flowy_statefile.adopted(fdir):
+                path = task.get("worktree")
+                if not (path and os.path.isdir(os.path.expanduser(path))):
+                    flowy_tick_spec.ensure_worktree(fdir, n)  # before the spec: its cwd is the worktree
             prepare_spec(fdir, n, action, flow)
         except Exception as exc:  # whatever the builder raises, the flow must not stay open
             return record_failure(fdir, n, task.get("attempt", 0), action, exc)
@@ -670,6 +675,8 @@ def apply_needs(fdir):
 def pass_over(fdir, current, n, task, again, failed):
     """One task of a pass; a broken task is added to `failed` and never stops the others."""
     try:
+        if flowy_events.active_flow(task) and current.get("approval_required") and not current.get("plan_approval"):
+            return  # an adopted feature: nothing continues before the developer approves again
         if not flowy_events.active_flow(task):
             drop_needs(fdir, n, question_needs(current, n))
             # a closed task or an old attempt: only its leftover sessions still need a pass
@@ -763,6 +770,16 @@ def tick(fdir, failed=None, sync=False, sync_timeout=SYNC_TIMEOUT):
 def run_action(fdir, n, action_id):
     hook("run")
     spec = fdir / "tasks" / n / ".run" / "specs" / f"{action_id}.json"
+    if flowy_statefile.adopted(fdir):
+        task = read_state(fdir).get("tasks", {}).get(n) or {}
+        action = flowy_events.open_action(task, action_id)
+        if action and action.get("kind") != "branch" \
+                and not (task.get("worktree") and os.path.isdir(os.path.expanduser(task["worktree"]))):
+            try:
+                flowy_tick_spec.ensure_worktree(fdir, n)
+            except ValueError as exc:
+                record_failure(fdir, n, task.get("attempt", 0), action, str(exc))
+                return tick(fdir)
     r = subprocess.run([*script_argv(BIN / "flowy-action"), "run", str(fdir), n, action_id, "--spec", str(spec)],
                        stderr=subprocess.PIPE, text=True)
     sys.stderr.write(r.stderr)
@@ -877,6 +894,8 @@ def check_start(fdir, n, inputs):
     flow = flowy_events.active_flow(task)
     if flow and flow.get("step") not in flowy_events.ENDED_STEPS:
         raise TickError(f"task {n} is already running")
+    if current.get("approval_required") and not current.get("plan_approval"):  # an adopted feature: every start waits
+        raise TickError("plan approval not recorded: answer the approve-plan need first")
     if stage == "todo":
         for dep in dependencies(fdir, current, n):
             if tasks.get(dep, {}).get("stage") not in ("merged", "released"):
@@ -884,7 +903,7 @@ def check_start(fdir, n, inputs):
         for need in current.get("needs", []):
             if need["id"] in ("approve-plan", "plan-ok"):
                 raise TickError(f"the plan waits for approval ({need['id']})")
-        if (current.get("origin") != "automation" and current.get("approval_required")
+        if (current.get("approval_required")
                 and not current.get("plan_approval")):
             raise TickError("plan approval not recorded: answer the approve-plan need first")
         msg = flowy_approval.away_refusal(fdir, current)
@@ -1004,7 +1023,8 @@ def check_pick(fdir, current, n, pick):
         raise TickError("a tick task always uses a worktree")
     task = current["tasks"][n]
     worktree = task.get("worktree")
-    if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)):
+    if task.get("runner") == "tick" and worktree and not os.path.isdir(os.path.expanduser(worktree)) \
+            and not flowy_statefile.adopted(fdir):  # an adopted feature makes it again in continue_worktree
         raise TickError(f"the recorded worktree is missing: {worktree}")
     for delay in (*BUSY_DELAYS, None):  # as state(): the lock is busy for a moment only
         try:
@@ -1021,6 +1041,27 @@ def check_pick(fdir, current, n, pick):
     return text.strip() if isinstance(text, str) else ""
 
 
+def continue_worktree(fdir, n):
+    """Make the worktree of a continued task, or bring a shipped one up to origin; raises TickError when refused."""
+    adopted = bool(flowy_statefile.adopted(fdir))
+    shipped = flowy_events.has_shipped(flowy_events.read_events(fdir), n)
+    if not (adopted or shipped):
+        return
+    task = read_state(fdir).get("tasks", {}).get(n) or {}
+    if task.get("run_in") == "checkout":
+        return
+    path = task.get("worktree")
+    here = bool(path) and os.path.isdir(os.path.expanduser(path))
+    if not ((adopted and not here) or (here and shipped)):
+        return
+    try:
+        _, note = flowy_tick_spec.ensure_worktree(fdir, n)
+    except ValueError as exc:
+        raise TickError(f"task {n}: {exc}") from None
+    if note:
+        task_log(fdir, n, note)
+
+
 def begin_flow(fdir, n, flow, text="", request=False):
     """Under the tick lock, after the checks: start the flow of task n, or continue its stopped `flow`.
 
@@ -1035,6 +1076,7 @@ def begin_flow(fdir, n, flow, text="", request=False):
         raise TickError(f"task {n}: no plan: {exc}") from None
     if flow:
         recover_and_decide(fdir, n)
+        continue_worktree(fdir, n)
     else:
         config = flow_config(fdir, plan.decode(errors="replace"))
     if text:
@@ -1327,6 +1369,12 @@ def take_round(fdir, n, only, escalate):
     task, _ = check_round(fdir, n)
     task_dir = fdir / "tasks" / n
     round_items(task_dir, only, flowy_events.active_flow(task).get("pr"))
+    if flowy_statefile.adopted(fdir) and not (task.get("worktree") and os.path.isdir(os.path.expanduser(task["worktree"]))):
+        try:
+            flowy_tick_spec.ensure_worktree(fdir, n)
+        except ValueError as exc:
+            raise TickError(str(exc)) from None
+        task = read_state(fdir).get("tasks", {}).get(n) or task
     update_worktree(task.get("worktree") and os.path.expanduser(task["worktree"]), task.get("branch"))
     with open(fdir / ".run" / "tick.lock", "a") as lock:
         lock_tick(lock)
@@ -1372,6 +1420,16 @@ def main(argv):
         return 2
     try:
         fdir = find_feature(argv[0])
+        foreign = (fdir / "state.json").exists() and flowy_statefile.is_foreign(fdir)
+        if foreign and argv[1:2] == ["--wait"]:
+            # a wait pass would advance flows: a foreign wait stays observational
+            print(f"flowy-tick: {flowy_statefile.adopt_line(fdir)}", file=sys.stderr)
+            return 0
+        if foreign and len(argv) == 1:
+            print(f"flowy-tick: {flowy_statefile.adopt_line(fdir)}", file=sys.stderr)
+            return 0
+        if foreign:
+            raise TickError(flowy_statefile.adopt_line(fdir))
         if pr_round:
             return start_round(fdir, *pr_round)
         if len(argv) == 2:

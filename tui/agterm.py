@@ -27,6 +27,7 @@ from flowy_cleanup import AGENT_VARS  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_waiters  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 AGTERM = "agtermctl"
 SOCKET = ["--socket", os.environ["AGTERM_SOCKET"]] if os.environ.get("AGTERM_SOCKET") else []
 ME = os.environ.get("AGTERM_SESSION_ID")
@@ -419,6 +420,8 @@ def send_msg(to: str, text: str, *, ws: str, run=subprocess.run) -> bool:
 
 def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subprocess.run) -> tuple[str | None, str]:
     """Start a top-level orchestrator session: (session id, "") or (None, why)."""
+    if why := _foreign_refusal(st):
+        return None, why
     repo = st.get("repo")
     if not repo:
         return None, "the feature has no repo"
@@ -498,11 +501,21 @@ def _planner_running(run_dir: pathlib.Path) -> str | None:
     return None
 
 
+def _foreign_refusal(st: dict) -> str:
+    """The adopt line when the feature was committed on another device (nothing is written or spawned), else ""."""
+    d = st.get("_dir")
+    if d and (pathlib.Path(d) / "state.json").exists() and flowy_statefile.is_foreign(pathlib.Path(d)):
+        return flowy_statefile.adopt_line(pathlib.Path(d))
+    return "adopt the feature first" if st.get("_foreign") else ""
+
+
 def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, str]:
     """Start a plan-only session for request rid: (session id, "") or (None, why).
 
     One runs per feature. It is never recorded as the orchestrator; <F>/.run/plan-<rid>.session ("pending" until the
     spawn returns) tells one to leave the request to it."""
+    if why := _foreign_refusal(st):
+        return None, why
     repo = st.get("repo")
     if not repo:
         return None, "the feature has no repo"
@@ -539,6 +552,8 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
 
 def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
     """Start a top-level /flowy-pr-fixer session for task n: (session id, "") or (None, why)."""
+    if why := _foreign_refusal(st):
+        return None, why
     repo, pr = st.get("repo"), ((st.get("tasks") or {}).get(n) or {}).get("pr")
     if not repo:
         return None, "the feature has no repo"
@@ -583,7 +598,7 @@ def _write_brief(st: dict, text: str, kind: str, ref: str) -> pathlib.Path:
 def _disk_record(fdir: pathlib.Path) -> tuple | None:
     """(orchestrator, orchestrator_since) as state.json has them now; None when it cannot be read."""
     try:
-        now = json.loads((fdir / "state.json").read_text(encoding="utf-8"))
+        now = flowy_statefile.load(fdir)
         return now.get("orchestrator"), now.get("orchestrator_since")
     except (OSError, ValueError, AttributeError):
         return None

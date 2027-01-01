@@ -41,11 +41,13 @@ from flowy_links import YamlLoadError, load_yaml_json, resolve_linked_workspaces
 from flowy_red import kept_tests, planned_tests  # noqa: E402
 from flowy_scope import ac_texts, parse_scope, section, table, visual_checks  # noqa: E402
 import flowy_design  # noqa: E402
+import flowy_paths  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_wscmds  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
+import flowy_statefile  # noqa: E402
 
 AC = re.compile(r"\bAC-\d+\b")
 MAX_TESTS_PER_AC = 2
@@ -485,7 +487,7 @@ def backtest(features_dir, root):
     plans = 0
     for feat in sorted(p for p in features_dir.iterdir() if p.is_dir()):
         try:
-            state = json.loads((feat / "state.json").read_text())
+            state = flowy_statefile.load(feat)
         except (OSError, ValueError):
             state = {}
         tasks = state.get("tasks") if isinstance(state, dict) else None
@@ -538,6 +540,10 @@ def main():
         print(f"FAIL missing {'0_specs.md' if not specs_p.is_file() else '1_plan.md'} in {feat}")
         return 1
     specs, plan = specs_p.read_text(), plan_p.read_text()
+    for rel, body in [("0_specs.md", specs), ("1_plan.md", plan)] + [
+            (f"adr/{q.name}", q.read_text()) for q in sorted(feat.glob("adr/*.md"))]:
+        for line, hp in flowy_paths.home_paths(body):
+            fail(f"{rel}:{line}: home path {hp}: write ~/..., $REPO/... or a repo-relative path")
     spec_acs = sorted(set(AC.findall(section(specs, "Acceptance criteria"))), key=lambda a: int(a[3:]))
     if not spec_acs:
         fail("0_specs.md: no AC-n under '## Acceptance criteria'")
@@ -577,7 +583,7 @@ def main():
         fail("1_plan.md: the 'Depends on' column has a cycle")
 
     state_p = feat / "state.json"
-    feat_state = json.loads(state_p.read_text()) if state_p.is_file() else {}
+    feat_state = flowy_statefile.load(feat) if state_p.is_file() else {}
     task_states = feat_state.get("tasks", {})
     feat_branch = feat_state.get("branch")
 
@@ -602,12 +608,12 @@ def main():
             ws_cfg = load_yaml_json(ws_yaml)
             ws_commands = ws_cfg.get("commands")
             ws_commands = ws_commands if isinstance(ws_commands, dict) else {}
-            ws_repo = ws_cfg.get("repo")
-            if ws_cfg.get("commands") is not None and isinstance(ws_repo, str) and ws_repo:
+            ws_repo = flowy_config.workspace_repo(ws_yaml.parent)
+            if ws_cfg.get("commands") is not None and ws_repo is not None:
                 links = resolve_linked_workspaces(ws_yaml.parent, cfg=ws_cfg) if ws_cfg.get("linked_workspaces") else {"links": []}
                 linked = [l["repo"] for l in links["links"] if l.get("repo")]
                 for level, key, problem, fix in flowy_wscmds.check(
-                        ws_yaml, pathlib.Path(os.path.expanduser(ws_repo)), linked, git_base):
+                        ws_yaml, ws_repo, linked, git_base):
                     (fail if level == "FAIL" else warn)(f"{key}: {problem}" + (f" - {fix}" if fix else ""))
         except (YamlLoadError, OSError, AttributeError, flowy_config.ConfigError) as err:
             warn(f"workspace commands not checked: {err}")
@@ -665,6 +671,8 @@ def main():
                     fail(f"task {n}: {path} matches a routing path list but `## Paths` of 1_plan.md has no such entry: "
                          "add it and approve the plan again (step 3.5)")
         if is_open:
+            for line, hp in flowy_paths.home_paths(text):
+                fail(f"task {n}: tasks/{n}/0_plan.md:{line}: home path {hp}: write ~/..., $REPO/... or a repo-relative path")
             msg = visual_config_finding(n, fm, feat_state, design)
             if msg:
                 fail(msg)

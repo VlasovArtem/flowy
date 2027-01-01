@@ -3,8 +3,10 @@
 LoopTest and its siblings drive the loop in-process on a real feature folder, with a fake clock, a fake sleep and a fake
 wrapper (the runner): no process, no real sleep. RealCoordinatorTest starts the real script with scripted agents:
 few cases, each a few seconds at most (AC-8)."""
+import contextlib
 import fcntl
 import hashlib
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -28,6 +30,7 @@ import flowy_actions  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
 import flowy_store  # noqa: E402
 
@@ -330,6 +333,45 @@ class LoopStartTest(LoopCase):
         self.assertNotIn(a1, rig.world.runs)  # not launched again: it has a claim
         self.assertEqual(state["tasks"]["1"]["flow"]["step"], "done")
 
+    def test_start_recovers_and_launches_nothing_before_the_plan_approval(self):
+        rig = self.crashed_after_save()
+        state = rig.state()
+        state["approval_required"] = True
+        state.pop("plan_approval", None)
+        flowy_store.save(rig.fdir, state)
+        a1 = state["tasks"]["1"]["flow"]["open"][0]["id"]
+        # a feature-pr command saved before the adopt is held too: nothing is published before the approval
+        state["coordinator"]["outbox"].append({"id": "recover-feature-pr", "type": "feature-pr", "task": "1"})
+        flowy_store.save(rig.fdir, state)
+        for _ in range(3):  # the loop does not wait for the held action, and its deadline does not run out meanwhile
+            self.assertEqual(rig.loop().run(), 0)
+            rig.clock.t += 60
+        self.assertEqual((rig.world.runs, rig.world.started), ([], []))
+        state = rig.state()
+        self.assertNotEqual(state["tasks"]["1"].get("stage"), "failed")
+        self.assertEqual([a["id"] for a in state["tasks"]["1"]["flow"]["open"]], [a1])
+        self.assertEqual(sorted(c["id"] for c in state["coordinator"]["outbox"] if c["type"] in ("launch", "feature-pr")),
+                         sorted([a1, "recover-feature-pr"]))
+        self.assertFalse([t for t in state["coordinator"].get("timers") or [] if t.get("kind") == "action-timeout"])
+        # the approval: the held launch runs once, with a deadline that starts now
+        state["needs"] = [{"id": "approve-plan", "task": None, "text": "approve 1_plan.md", "kind": "question",
+                           "answer": "reviewed r.json", "since": "2026-12-27T14:00:00"}]
+        state["coordinator"]["outbox"] = [c for c in state["coordinator"]["outbox"] if c["type"] != "feature-pr"]
+        flowy_store.save(rig.fdir, state)
+        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-ok", "type": "state-change", "feature": "f",
+                                               "ts": "2026-12-27T14:00:00", "data": {"op": "done", "id": "approve-plan"}})
+        rig.world.silent.add(a1)  # still running: the loop waits for it
+        approved_at = rig.clock.now()
+        loop = rig.loop()
+        loop.sleep = lambda s: (_ for _ in ()).throw(Crash)  # stop at the first wait
+        with self.assertRaises(Crash):
+            loop.run()
+        self.assertIn("plan_approval", rig.state())
+        self.assertEqual(rig.world.runs, [a1])
+        timers = [t for t in rig.state()["coordinator"]["timers"] if t.get("kind") == "action-timeout"]
+        self.assertEqual([t["action"] for t in timers], [a1])
+        self.assertEqual(timers[0]["due"], (datetime.fromisoformat(approved_at) + timedelta(seconds=30)).isoformat(timespec="seconds"))
+
 
 class LoopLockTest(LoopCase):
     def hold(self, rig):
@@ -537,6 +579,31 @@ class MainTest(LoopCase):
         rig = self.rig()
         with mock.patch.object(C.Loop, "run", side_effect=flowy_inbox.InboxError("bad")):
             self.assertEqual(C.main([str(rig.fdir)]), 1)
+
+    def test_foreign_feature_does_not_start(self):
+        rig = self.rig()
+        kick(rig.fdir)
+        (rig.fdir / "state.local.json").unlink()
+        self.assertTrue(flowy_statefile.is_foreign(rig.fdir))
+        line = flowy_statefile.adopt_line(rig.fdir)
+        before = (rig.fdir / "state.json").read_bytes()
+        inputs = rig.inbox()
+        self.assertEqual(len(inputs), 1)
+        for label, call in (("Loop.run", lambda: rig.loop().run()), ("main", lambda: C.main([str(rig.fdir)]))):
+            with self.subTest(label):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    try:
+                        code = call()
+                    except (flowy_store.StoreError, OSError) as exc:  # a start that reached the store
+                        code = f"raised {exc}"
+                self.assertEqual(code, 1, err.getvalue())
+                self.assertEqual(err.getvalue().count(line), 1, err.getvalue())
+                self.assertEqual(rig.inbox(), inputs)
+                self.assertEqual((rig.fdir / "state.json").read_bytes(), before)
+                self.assertEqual(rig.world.started, [])
+                with open(rig.fdir / "coordinator.lock", "a+") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # not held by a refused run
 
     def test_a_feature_folder_is_found_by_path_and_a_missing_one_is_an_error(self):
         rig = self.rig()

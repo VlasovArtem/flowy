@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import sys
 
 from rich.text import Text
 from textual import work
@@ -12,7 +13,13 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
-import agterm
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+if str(ROOT / "bin") not in sys.path:
+    sys.path.insert(0, str(ROOT / "bin"))
+
+import flowy_statefile  # noqa: E402
+
+import agterm  # noqa: E402
 import plan_requests
 from board_model import format_time
 
@@ -23,7 +30,7 @@ from .confirm import HINT, ButtonRow
 def _fresh(st: dict) -> dict:
     """st updated with the state.json on disk; st itself when it cannot be read."""
     try:
-        disk = json.loads((pathlib.Path(st["_dir"]) / "state.json").read_text(encoding="utf-8"))
+        disk = flowy_statefile.load(pathlib.Path(st["_dir"]))
     except (OSError, ValueError):
         return st
     return {**st, **disk} if isinstance(disk, dict) else st

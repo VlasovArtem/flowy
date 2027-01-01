@@ -8,6 +8,7 @@ import importlib.util
 from unittest.mock import patch
 
 from tests.helpers import use_wsroot, write
+from tests.state_helper import write_state
 
 SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
@@ -104,10 +105,10 @@ class SpecFixture:
         self.roles(ROLES)
         write(self.fdir, "0_specs.md", SPECS)
         self.plan("standard")
-        self.state({"worktree": str(self.worktree)})
         env = patch.dict(os.environ, {"HOME": str(base / "home"), "XDG_CONFIG_HOME": str(base / "config")})
         env.start()
         self.addCleanup(env.stop)
+        self.state({"worktree": str(self.worktree)})
         for name in ("FLOWY_WS", "FLOWY_AGENT", "FLOWY_ORCHESTRATOR_AGENT", "FLOWY_TASK_DIR", "FLOWY_HOME"):
             os.environ.pop(name, None)
         self.spec_module = load("flowy_tick_spec_under_test", self.fh / "bin" / "flowy_tick_spec.py")
@@ -127,7 +128,7 @@ class SpecFixture:
         write(self.task, "0_plan.md", PLAN.format(level=level))
 
     def state(self, task):
-        write(self.fdir, "state.json", json.dumps({"feature": "feat", "tasks": {"1": task}}))
+        write_state(self.fdir, {"feature": "feat", "tasks": {"1": task}})
 
     def event(self, key, kind, data, action="a.0"):
         row = {"v": "1.1", "id": key, "feature": "feat", "task": "1", "attempt": 1, "type": kind,

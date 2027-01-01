@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import BIN, clone_fixture, copy_tree, write
+from tests.state_helper import write_state
 
 BRANCH = "feature/f/1-gate"
 BASE_FILES = {".gitignore": "ignored.log\n", "a.txt": "aaaa\n", "keep.txt": "keep\n", "gone.txt": "gone\n",
@@ -90,8 +91,7 @@ class GateFixture:
 
         for step in ("lint", "build", "unit", "integration"):
             self.script(step, "true\n")
-        (self.feature / "state.json").write_text(
-            json.dumps({"repo": str(self.repo), "tasks": {"1": {"stage": "implementation", "branch": BRANCH}}}))
+        write_state(self.feature, {"repo": str(self.repo), "tasks": {"1": {"stage": "implementation", "branch": BRANCH}}})
         self.plan(ROWS)
         self.write_config({"lint": self.cmd("lint"), "unit": self.unit_cmd()})
 
@@ -269,7 +269,7 @@ class RunTest(GateFixture, unittest.TestCase):
         self.assertEqual(record["task"], "f/1")
         self.assertEqual(record["step"], "unit")
         self.assertEqual(record["scope"], "full")
-        self.assertEqual(record["command"], self.cmd("unit"))
+        self.assertEqual(record["command"], self.cmd("unit").replace(str(self.root), "~"))
         self.assertEqual(record["packages"], [])
         self.assertRegex(record["tree_before"], rf"^{SHA}$")
         self.assertEqual(record["tree_after"], record["tree_before"])
@@ -364,6 +364,20 @@ class RunTest(GateFixture, unittest.TestCase):
 
 
 class GateTest(GateFixture, unittest.TestCase):
+    def test_gate_compares_raw_or_normalized_command(self):
+        live = self.cmd("unit")
+        cases = {"raw": (live, None), "portable": (live.replace(str(self.root), "~"), None),
+                 "another home": (live.replace(str(self.root), str(self.root.parent / "other")), "command changed"),
+                 "another command": (". '~/ctl/lint.sh'", "command changed")}
+        for name, (stored, expected) in cases.items():
+            with self.subTest(name), mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+                record = {"task": "f/1", "step": "unit", "scope": "full", "command": stored, "packages": [],
+                          "tree_before": "t", "tree_after": "t", "exit": 0, "time": "2026-12-18T10:00:00Z"}
+                self.result_path("unit").parent.mkdir(parents=True, exist_ok=True)
+                self.result_path("unit").write_text(json.dumps(record))
+                got = load_evidence().step_reason(self.task, "t", lambda: "t", "unit", live)
+                self.assertEqual(got, expected)
+
     def test_narrowed_pass_does_not_satisfy_gate(self):
         self.write_config({"unit": self.unit_cmd()})
         self.assert_run_passes("unit", "pkg")
@@ -391,7 +405,7 @@ class GateTest(GateFixture, unittest.TestCase):
 
     def test_gate_reasons(self):
         config = {"unit": self.unit_cmd()}
-        state = (self.feature / "state.json").read_bytes()
+        state = (self.feature / "state.json").read_bytes()  # raw-state-ok
 
         def passed():
             self.assert_run_passes("unit")
@@ -437,7 +451,7 @@ class GateTest(GateFixture, unittest.TestCase):
                     self.assertEqual(code, 1, f"{lines} {err}")
                     self.assertEqual(lines[0], "GATE-BLOCKED unit")
                     self.assertRegex(lines[1], r"^unit: other code \([0-9a-f]{7}, now [0-9a-f]{7}\) \(run: ")
-                self.assertEqual((self.feature / "state.json").read_bytes(), state)
+                self.assertEqual((self.feature / "state.json").read_bytes(), state)  # raw-state-ok
 
     def test_only_configured_and_matching_steps_required(self):
         self.write_config({"lint": self.cmd("lint"),

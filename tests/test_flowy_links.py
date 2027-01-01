@@ -136,6 +136,30 @@ class LinkedWorkspacesResolveTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             self.assertEqual(json.loads(proc.stdout), expected)
 
+    def test_link_target_uses_local_repo_override(self):
+        flowy_links = _load_flowy_links()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            _, ws_root = _make_isolated_flowy_home(home)
+            owner_repo = home / "repos" / "owner"
+            owner_repo.mkdir(parents=True)
+            alpha_repo = home / "repos" / "alpha"
+            alpha_repo.mkdir(parents=True)
+            _write_yaml_json(ws_root / "owner" / "flowy.yaml",
+                             {"repo": str(owner_repo), "linked_workspaces": [{"workspace": "alpha"}]})
+            _write_yaml_json(ws_root / "alpha" / "flowy.yaml", {"repo": "~/repos/old"})
+            local = ws_root / "alpha" / "flowy.local.yaml"
+            local.write_text("repo: ~/repos/alpha\n")
+            with patch.object(flowy_links, "validate_git_repo", autospec=True, return_value="a" * 40):
+                result = flowy_links.resolve_linked_workspaces(ws_root / "owner", ws_root=ws_root, home=home)
+                self.assertEqual([], result["diagnostics"])
+                self.assertEqual([str(alpha_repo)], [link["repo"] for link in result["links"]])
+                local.write_text("x: 1\n")
+                result = flowy_links.resolve_linked_workspaces(ws_root / "owner", ws_root=ws_root, home=home)
+            self.assertEqual([], result["links"])
+            self.assertEqual(["invalid_repo"], [d["kind"] for d in result["diagnostics"]])
+            self.assertIn(str(local), result["diagnostics"][0]["message"])
+
     def test_absent_or_empty_links_single_repo_unchanged(self):
         flowy_links = _load_flowy_links()
         with tempfile.TemporaryDirectory() as directory:

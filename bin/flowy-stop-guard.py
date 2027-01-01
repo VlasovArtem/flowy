@@ -35,9 +35,11 @@ def bound_dir(path):
     return found
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_statefile  # noqa: E402
+
 try:
     if os.path.exists(os.path.expanduser("~/.config/flowy/away.json")):
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import flowy_away
         flowy_away.sweep()
 except Exception as e:
@@ -53,8 +55,7 @@ try:
     if not os.path.isabs(d):
         d = os.path.join(h.get("cwd") or os.getcwd(), d)
     d = d.rstrip("/") or d
-    with open(os.path.join(d, "state.json"), encoding="utf-8") as fh:
-        st = json.load(fh)
+    st = flowy_statefile.load(d, repo=False)
     me = (os.environ.get("AGTERM_SESSION_ID") or "").lower()
     polled = []
     for n in (st.get("needs") if isinstance(st, dict) else None) or []:

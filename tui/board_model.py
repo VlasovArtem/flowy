@@ -18,6 +18,7 @@ if str(ROOT / "bin") not in sys.path:
 import agterm  # noqa: E402
 import answers  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_waiters  # noqa: E402
 POLLED_ID_RE = re.compile(r"tq-[0-9]+-[0-9]+")  # as in bin/flowy-state
 
@@ -79,6 +80,14 @@ def feature_cost(d: pathlib.Path) -> float:
     return total
 
 
+def _repo_text(ws: pathlib.Path) -> str:
+    """The workspace repo (flowy.local.yaml over flowy.yaml); empty when unset or unreadable: the board never fails on it."""
+    try:
+        return str(flowy_config.workspace_repo(ws) or "")
+    except flowy_config.ConfigError:
+        return ""
+
+
 def load_workspaces() -> list[dict]:
     """Every workspace with a flowy.yaml, with its settings and features."""
     out = []
@@ -91,7 +100,7 @@ def load_workspaces() -> list[dict]:
         out.append({"name": ws_name, "dir": ws,
                     "tracker": _yq(config, '.trackers[0].type // "none"') or "none",
                     "github_repo": github_repo,
-                    "repo": _yq(config, '.repo // ""'),
+                    "repo": _repo_text(ws),
                     "linked": [n for n in _yq(config, ".linked_workspaces[].workspace").splitlines()
                                if n not in ("", "null")],
                     "features": features})
@@ -109,7 +118,7 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
         sj, sm = d / "state.json", d / "state.md"
         if sj.exists():
             try:
-                st = json.loads(sj.read_text())
+                st = flowy_statefile.load(d)
             except ValueError:
                 st = {"feature": d.name, "stage": "?", "tasks": {}, "needs": [], "note": "state.json unreadable"}
         elif sm.exists():  # older feature without state.json: show its phase line only
@@ -121,6 +130,7 @@ def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
             if POLLED_ID_RE.fullmatch(str(need.get("id"))):  # polled however it was raised (AC-7)
                 need.update(reply="board", poll=True)
         st["_dir"] = d
+        st["_foreign"] = bool(sj.exists() and flowy_statefile.is_foreign(d))
         ws = d.parent.parent
         if ws not in names:
             try:
@@ -148,6 +158,11 @@ def open_needs(st: dict) -> list[dict]:
     """The feature's needs, without those of closed tasks (the board hides them)."""
     tasks = st.get("tasks") or {}
     return [n for n in st.get("needs") or [] if (tasks.get(str(n.get("task"))) or {}).get("stage") != "closed"]
+
+
+def foreign_label(st: dict) -> str:
+    """"not taken over" for a feature committed on another device, else "" (flowy-state <F> adopt takes it over)."""
+    return "not taken over" if st.get("_foreign") else ""
 
 
 def feature_group(st: dict) -> str:

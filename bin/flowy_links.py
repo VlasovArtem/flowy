@@ -311,8 +311,12 @@ def resolve_linked_workspaces(
             )
             continue
 
-        repo_raw = target_cfg.get("repo")
-        if not isinstance(repo_raw, str) or not repo_raw.strip():
+        try:
+            repo_path = flowy_config.workspace_repo(target_dir, home=home_path)
+        except flowy_config.ConfigError as err:
+            diagnostics.append(_diag("invalid_repo", idx, name, str(err), f"fix {target_dir / flowy_config.LOCAL_FILE}"))
+            continue
+        if repo_path is None:
             diagnostics.append(
                 _diag(
                     "invalid_repo",
@@ -324,7 +328,6 @@ def resolve_linked_workspaces(
             )
             continue
 
-        repo_path = expand_path(repo_raw.strip(), home_path)
         if not repo_path.is_dir():
             diagnostics.append(
                 _diag(

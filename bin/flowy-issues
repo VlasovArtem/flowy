@@ -16,6 +16,7 @@ from flowy_launch import script_argv  # noqa: E402
 from flowy_approval import ai_approver  # noqa: E402,F401
 import flowy_labels  # noqa: E402
 from flowy_labels import apply_label  # noqa: E402,F401
+import flowy_statefile  # noqa: E402
 
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)\b")
@@ -180,7 +181,7 @@ def load_state(fdir):
     if not state_path.exists():
         die(f"missing {state_path}")
     try:
-        return json.loads(state_path.read_text())
+        return flowy_statefile.load(fdir)
     except json.JSONDecodeError as exc:
         die(f"invalid JSON in {state_path}: {exc}")
 

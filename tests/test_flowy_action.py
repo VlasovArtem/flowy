@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tests import test_flowy_flow_state as flow_state
 from tests.helpers import BIN, ROOT, write, write_exec
 from tests.test_flowy_events import BRANCH, REPO_NAME, EventCase
+from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
@@ -207,9 +208,7 @@ class ActionTest(EventCase):
         with state_lock(self.dir):
             st = self.state()
             change(st["tasks"])
-            tmp = self.dir / "state.json.test"
-            tmp.write_text(json.dumps(st))
-            os.replace(tmp, self.dir / "state.json")
+            write_state(self.dir, st)
 
     def adir(self, n, aid, fdir=None):
         return (fdir or self.dir) / "tasks" / n / ".run" / "actions" / aid
@@ -566,6 +565,7 @@ class ActionTest(EventCase):
         claude, openai = self.new_task("1"), self.new_task("2")
         odd = self.tmp / "it's a dir" / "feat"
         shutil.copytree(self.dir, odd)
+        write_state(odd, read_state(self.dir), home=self.env["HOME"])  # the copy is a feature of this device
         self.dir = odd
         marker = self.path("X")
         text = (f"Do the BRANCH job. $(touch {marker}) `touch {marker}` $(touch X) \"double\" 'single' "
@@ -1035,6 +1035,7 @@ class ActionTest(EventCase):
         for case in "abc":  # one lock per feature copy, so the cases run together
             dirs[case] = self.tmp / case / "feat"
             shutil.copytree(self.dir, dirs[case])
+            write_state(dirs[case], read_state(self.dir), home=self.env["HOME"])  # a copy of this device
         env = {"FLOWY_STATE_LOCK_TIMEOUT": "1"}
         res = ["result", result("branch-ready", {"note": "n"})]
 

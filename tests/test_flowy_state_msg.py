@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from tests.state_inproc import run_state
+from tests.state_helper import read_state, write_state
 
 
 class CheckMsgTest(unittest.TestCase):
@@ -24,9 +25,9 @@ class CheckMsgTest(unittest.TestCase):
 
     def check(self, msg):
         """Runs check-msg and asserts it never writes state.json."""
-        before = (self.dir / "state.json").read_bytes()
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
         r = self.st("check-msg", msg)
-        self.assertEqual((self.dir / "state.json").read_bytes(), before, f"check-msg {msg!r} wrote state.json")
+        self.assertEqual((self.dir / "state.json").read_bytes(), before, f"check-msg {msg!r} wrote state.json")  # raw-state-ok
         return r
 
     def trusted(self, msg):
@@ -78,7 +79,7 @@ class CheckMsgTest(unittest.TestCase):
         self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2})), "r1")
         self.ok("request-done", "r1")
         self.assertEqual(self.ok("request", "start-task", json.dumps({"task": 2, "force": True})), "r2")
-        reqs = json.loads((self.dir / "state.json").read_text())["requests"]
+        reqs = read_state(self.dir)["requests"]
         self.assertEqual(len(reqs), 2)
         self.assertEqual(reqs[0]["kind"], "start-task")
         self.assertEqual([r["status"] for r in reqs], ["done", "open"])
@@ -93,7 +94,7 @@ class CheckMsgTest(unittest.TestCase):
             with self.subTest(payload=payload):
                 r = self.st("request", "start-task", payload)
                 self.assertEqual(r.returncode, 2, f"{payload}: {r.stdout}{r.stderr}")
-                state = json.loads((self.dir / "state.json").read_text())
+                state = read_state(self.dir)
                 self.assertEqual(state.get("requests", []), [])
 
     def test_check_msg_start_maps_kind(self):
@@ -120,9 +121,9 @@ class CheckMsgTest(unittest.TestCase):
         self.ok("task", "2", "stage=todo")
         self.ok("task", "3", "stage=todo")
         path = self.dir / "state.json"
-        state = json.loads(path.read_text())
+        state = read_state(self.dir)
         state["tasks"]["2"]["stage"] = "closed"  # `close` needs gh; only the stored stage matters here
-        path.write_text(json.dumps(state))
+        write_state(self.dir, state)
         self.trusted("CLOSED 2")
         self.rejected("CLOSED 3")
         self.rejected("CLOSED 9")

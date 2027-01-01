@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from tests.helpers import write_exec
+from tests.state_helper import write_state
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMPLETION_SCRIPT = ROOT / "completions" / "_flowy-state"
@@ -101,13 +102,13 @@ class FlowyStateCompletionTest(unittest.TestCase):
             fdir = root / "features"
             (fdir / "123_demo").mkdir(parents=True)
             (fdir / "456_other").mkdir(parents=True)
-            (fdir / "123_demo" / "state.json").write_text(json.dumps({
+            write_state(fdir / "123_demo", {
                 "feature": "123_demo",
                 "tasks": {
                     "1": {"status": "done"},
                     "2": {"status": "in_progress"},
                 },
-            }))
+            })
 
             write_exec(
                 bindir / "flowy",
@@ -168,13 +169,13 @@ exit 1
             home = pathlib.Path(d)
             with_state = home / "feat_with_state"
             with_state.mkdir()
-            (with_state / "state.json").write_text(json.dumps({
+            write_state(with_state, {
                 "feature": "feat_with_state",
                 "tasks": {
                     "1": {"status": "done"},
                     "2": {"status": "pending"},
                 },
-            }))
+            })
             no_state = home / "feat_no_state"
             no_state.mkdir()
 
@@ -260,7 +261,7 @@ exit 1
             # (d) state.json contains invalid JSON
             bad_feat = root / "bad_feat"
             bad_feat.mkdir()
-            (bad_feat / "state.json").write_text("{not valid json")
+            (bad_feat / "state.json").write_text("{not valid json")  # raw-state-ok
             r_bad_dir = self._run_completion(["flowy-state", str(bad_feat), ""], 3, env=self._base_env(home=root))
             self.assertEqual(r_bad_dir.stderr, "")
             self.assertNotIn("traceback", r_bad_dir.stdout.lower())

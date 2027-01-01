@@ -13,6 +13,7 @@ import time
 import unittest
 
 from tests.helpers import BIN, copy_tree, fake_calls, fake_cli
+from tests.state_helper import read_state, write_state
 from tests.test_flowy_events import REPO_NAME, EventCase
 
 URL = f"https://github.com/{REPO_NAME}/pull/12"
@@ -105,6 +106,7 @@ class TestReport(ReportCase):
         self.patch_task("1", pr=URL)
         other = self.tmp / "copy" / "feat"
         shutil.copytree(self.dir, other)
+        write_state(other, read_state(self.dir), home=self.env["HOME"])  # the copy is a feature of this device too
         first = self.reported("done", "--note", "all green")
         second = self.reported("done", "--note", "all green", orch=ORCH, task_dir=other / "tasks" / "1")
         self.assertEqual(first, second)

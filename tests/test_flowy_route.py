@@ -11,6 +11,7 @@ from tests.helpers import BIN
 
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
+from tests.state_helper import write_state
 import flowy_route  # noqa: E402
 from flowy_links import YamlLoadError  # noqa: E402
 
@@ -88,7 +89,10 @@ class RouteFixture:
         patch = mock.patch.object(flowy_route, "load_yaml_json", side_effect=fake_yq)
         patch.start()
         self.addCleanup(patch.stop)
-        (self.F / "state.json").write_text('{"repo": "%s"}\n' % self.repo)
+        env = mock.patch.dict(os.environ, {"HOME": str(base / "home")})
+        env.start()
+        self.addCleanup(env.stop)
+        write_state(self.F, {"repo": str(self.repo)})
 
     def plan(self, text):
         (self.F / "1_plan.md").write_text(text)

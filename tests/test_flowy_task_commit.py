@@ -6,6 +6,7 @@ import unittest
 
 from tests import test_flowy_task_step as ts
 from tests.helpers import BIN, copy_tree, write
+from tests.state_helper import read_state, write_state
 
 FORBIDDEN = {"clean", "stash", "reset", "checkout", "restore"}
 ARGS = ("--type", "test", "--scope", "x", "--ticket", "3", "--summary", "s")
@@ -50,9 +51,9 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
         self.git("switch", "-q", "-c", ts.BRANCH, "--track", "origin/main")
         self.git("remote", "set-head", "origin", "main")
         path = self.feature / "state.json"
-        state = json.loads(path.read_text())
+        state = read_state(self.feature, home=self.root)
         state["tasks"]["3"].update(stage="implementation", branch=ts.BRANCH, base="main", note="")
-        path.write_text(json.dumps(state, indent=2))
+        write_state(self.feature, state, home=self.root)
 
     def run_commit(self, repo=None):
         return self.step("commit", "--task-dir", str(self.task), "--repo", str(repo or self.repo), *ARGS)
@@ -264,9 +265,9 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
             with self.subTest(case.__name__):
                 self.fresh()
                 repo = case()
-                state, old = (self.feature / "state.json").read_bytes(), self.head()
+                state, old = (self.feature / "state.json").read_bytes(), self.head()  # raw-state-ok
                 self.assert_blocked(self.run_commit(repo))
-                self.assertEqual((self.feature / "state.json").read_bytes(), state)
+                self.assertEqual((self.feature / "state.json").read_bytes(), state)  # raw-state-ok
                 self.assertEqual(self.head(), old)
 
     def test_hook_failure_restores_index(self):
@@ -525,12 +526,12 @@ class TaskCommitTest(ts.GitFixtureMixin, unittest.TestCase):
         self.start({"new.py": "new"})
         self.write("new.py")
         ts.TaskStepTest._close_task(self)
-        state, before = (self.feature / "state.json").read_bytes(), self.snapshot()
+        state, before = (self.feature / "state.json").read_bytes(), self.snapshot()  # raw-state-ok
         code, out, err = self.run_commit()
         self.assertEqual((code, out), (1, ""), err)
         self.assertIn("task 3 is closed", err)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual((self.feature / "state.json").read_bytes(), state)
+        self.assertEqual((self.feature / "state.json").read_bytes(), state)  # raw-state-ok
 
     def test_commit_runs_without_terminal(self):
         self.start({"new.py": "new"})

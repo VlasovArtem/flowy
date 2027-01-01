@@ -2,9 +2,17 @@
 
 **Unreleased**
 
+- Feature folders can be shared through git and continued on another device: machine values live in the ignored state.local.json, the repo path can be overridden per device in flowy.local.yaml, shared records store $REPO-style tokens, and a pulled feature starts nothing until flowy-state <feature> adopt (docs/config.md, Shared and local files; ADR 0076, ADR 0077).
+- A workspace's `flowy.local.yaml` can override `repo` for one device; all readers resolve the repo through `flowy_config.workspace_repo` (#869).
+- `flowy-state <F> adopt` takes over a feature committed on another device; until then the tick, the coordinator, the board, requests, `flowy-task-step` and `flowy resume` start nothing in it (#869).
 - The opt-in `coordinator` engine (`engine: coordinator` in a feature's state; #731) is first used for 921; the report is in `docs/measurements/720-coordinator-pilot.md`.
 - `revmux` review: a missing reviewer is reported (`degraded`), its lenses rerun once on `review.revmux.fallback_model`, a Claude usage limit pauses the round, and a heavy ship needs `flowy-task-step accept-review`.
 - `flowy-feature`: the planning and running steps are in `planning.md` and `running.md` beside `SKILL.md`; a session loads only the phase it needs.
+- New and updated workspaces ignore the local files of feature folders (state.local.json, flowy.local.yaml, .run/, inbox/, outcome/, visual/, locks and temporary files); flowy doctor fails on a local file that is tracked or not ignored.
+
+### Upgrade
+
+- Run `flowy workspace update <name>` for each workspace: it adds the missing ignore lines to its .gitignore. Untrack a local file that `flowy doctor` names with `git rm --cached <path>`.
 
 ## 0.18.0 - 2026-12-30
 

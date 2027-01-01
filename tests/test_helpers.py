@@ -1,5 +1,7 @@
 """The shared fixtures of tests/helpers.py: scripts by hard link and copies of a fixture folder."""
 import contextlib
+import json
+import re
 import hashlib
 import os
 import pathlib
@@ -12,6 +14,10 @@ from unittest import mock
 
 from tests import helpers
 from tests.helpers import clone_fixture, copy_tree, write, write_exec
+from tests.state_helper import read_state, state_path, write_state
+
+sys.path.insert(0, str(helpers.BIN))
+import flowy_statefile  # noqa: E402
 
 
 class HelpersTest(unittest.TestCase):
@@ -130,3 +136,49 @@ class HelpersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateHelperTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name).resolve()
+
+    def test_read_and_write_state_round_trip(self):
+        data = {"feature": "f", "tasks": {"1": {"stage": "todo", "session": "s", "worktree": "/w"}},
+                "needs": [{"id": "n", "to": "x"}], "repo": "/r"}
+        write_state(self.tmp, data)
+        self.assertEqual(read_state(self.tmp), data)
+        self.assertEqual(state_path(self.tmp), self.tmp / "state.json")
+        text = (self.tmp / "state.json").read_text(encoding="utf-8")  # raw-state-ok
+        self.assertEqual(text, json.dumps(flowy_statefile.strip(data), indent=1) + "\n")
+        local = json.loads((self.tmp / "state.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(local["dir"], os.path.realpath(self.tmp))
+        self.assertIsInstance(local["device"], str)
+        self.assertRegex(local["device"], r"^[0-9a-f]{32}$")
+        self.assertEqual((local["repo"], local["tasks"], local["needs"]),
+                         ("/r", {"1": {"session": "s", "worktree": "/w"}}, {"n": {"to": "x"}}))
+        for key in ("repo", "session", "worktree", "to"):
+            self.assertNotIn(f'"{key}"', text)  # the JSON key ('todo' contains 'to')
+        self.assertFalse((self.tmp / "state.json.tmp").exists())
+        other = dict(data, feature="g")
+        write_state(str(self.tmp), other, home=self.tmp)
+        self.assertEqual(read_state(str(self.tmp), home=self.tmp), other)
+        self.assertEqual(state_path(str(self.tmp)), self.tmp / "state.json")
+        with self.assertRaises(FileNotFoundError):
+            read_state(self.tmp / "missing")
+
+    def test_tests_use_state_helper(self):
+        patterns = [re.compile(r"state\.json[\"')]*\)?\.(read_text|write_text)"),
+                    re.compile(r"write\([^,]+,\s*f?[\"'][^\"']*state\.json[\"']"),
+                    re.compile(r"os\.replace\([^)]*state\.json")]
+        found = []
+        for path in sorted(pathlib.Path(__file__).parent.glob("*.py")):
+            if path.name in ("state_helper.py", "test_helpers.py"):
+                continue
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.rstrip().endswith("# raw-state-ok"):
+                    continue
+                if any(p.search(line) for p in patterns):
+                    found.append(f"{path.name}:{n}: {line.strip()}")
+        self.assertEqual(found, [], "tests read and write feature state through tests/state_helper.py")

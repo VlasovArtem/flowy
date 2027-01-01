@@ -10,7 +10,7 @@ import agterm
 from flowy_approval import ai_approver
 import board_links
 from board_links import esc
-from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, open_needs, stage_sections, task_is_stale,
+from board_model import (DEFAULT_STALE_AFTER, LABEL, feature_group, foreign_label, open_needs, stage_sections, task_is_stale,
                          workspace_counts)
 from theme import DIM, GREEN, RED, YELLOW
 
@@ -91,6 +91,8 @@ class WorkspaceScreen(BoardScreen):
             label += f" [{DIM}]{esc(st['title'])}[/]"
         if st.get("legacy"):
             label += f"  [{DIM}](state.md only)[/]"
+        if foreign_label(st):
+            label += f"  [{YELLOW}]({foreign_label(st)})[/]"
         stage = LABEL.get(st.get("stage")) or esc(st.get("stage") or "?")
         threshold = st.get("_stale_after", DEFAULT_STALE_AFTER)
         if any(task_is_stale(t, self.app.live, self.app.live_complete, threshold) for t in tasks.values()):

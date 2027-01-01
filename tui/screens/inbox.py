@@ -45,6 +45,27 @@ def _age(since: str) -> str:
     return f"{seconds}s"
 
 
+def _answerable(item) -> bool:
+    """A board need without `to` (a foreign feature's, or one whose machine values are not here) is only recorded."""
+    need = item.get("need")
+    if item["answerable"]:
+        return True
+    return bool(need) and need.get("reply") == "board" and not need.get("to") and not need.get("poll") \
+        and not need.get("answer")
+
+
+def _recorded_answer(need) -> bool:
+    """An answer that was only recorded (a polled need, or a board need without `to`): nothing is delivered."""
+    return bool(need) and bool(need.get("answer")) and bool(
+        need.get("poll") or (need.get("reply") == "board" and not need.get("to")))
+
+
+def _needs_agterm(item) -> bool:
+    """Whether opening a plan review needs agterm: a board need without `to` is only recorded, so it does not."""
+    need = item.get("need") or {}
+    return item["kind"] == "plan-review" and bool(need.get("to") or need.get("poll"))
+
+
 def _cut(text: str, width: int) -> str:
     """text on one line, shortened to width cells."""
     line = Text(" ".join(text.split()))
@@ -122,7 +143,7 @@ class InboxScreen(BoardScreen):
         where = item["feature"] + (f" #{item['task']}" if item["task"] else "")
         if need:
             name, text, marker = need["id"], need.get("text") or need["id"], item["marker"]
-            if item["kind"] == "plan-review" and item["answerable"] and not agterm.has_agterm(self.ws):
+            if _needs_agterm(item) and _answerable(item) and not agterm.has_agterm(self.ws):
                 marker = "needs agterm"
         else:
             task = item["st"]["tasks"][item["task"]]
@@ -149,7 +170,7 @@ class InboxScreen(BoardScreen):
     def update_panel(self) -> None:
         item = self.current()
         need = item["need"] if item else None
-        asked = bool(need) and item["kind"] == "question" and item["answerable"]
+        asked = bool(need) and item["kind"] == "question" and _answerable(item)
         key = (item["feature"], need["id"], need.get("since")) if asked else None
         if key != self._form_key:
             self._drop_form()
@@ -188,9 +209,9 @@ class InboxScreen(BoardScreen):
             lines += [f"○ {esc(o)}" for o in (tv.VISUAL_ANSWERS if visual else need.get("options") or [])]
             if visual:
                 lines += [esc(x) for x in tv.visual_lines(self._task_dir(item["st"], need))]
-            if need.get("poll") and need.get("answer"):
+            if _recorded_answer(need):
                 lines += ["", f"answered: {esc(need['answer'])}"]
-            elif not item["answerable"]:
+            elif not _answerable(item):
                 lines += ["", "answer in session"]
             elif item["kind"] == "plan-review":
                 lines += ["", "⏎ opens the review"]
@@ -218,8 +239,8 @@ class InboxScreen(BoardScreen):
             self._show_images(st, need)
         if need is None:
             self.app.push_screen(FeatureScreen(st, item["task"]))
-        elif not item["answerable"]:
-            answered = need.get("poll") and need.get("answer")
+        elif not _answerable(item):
+            answered = _recorded_answer(need)
             self.warn("already answered" if answered else "answer in session", "information")
         elif item["kind"] == "question":
             self.update_panel()
@@ -228,7 +249,7 @@ class InboxScreen(BoardScreen):
                 return  # Enter during a send stays put, so Send gets the focus back
             self.add_class("-answering")  # on a narrow terminal the form takes the screen
             self._form.focus_input()
-        elif not agterm.has_agterm(self.ws):
+        elif _needs_agterm(item) and not agterm.has_agterm(self.ws):
             self.warn("needs agterm")
         elif self._reviewing:
             self.warn("a plan review is already open")
@@ -294,7 +315,7 @@ class InboxScreen(BoardScreen):
             if stored is None:
                 self._say(f"answer not recorded: {error}", "error")
                 return
-            if need.get("poll"):
+            if need.get("poll") or not need.get("to"):
                 self._recorded(st, need, stored, before)
                 return
             self._send(st, need, f"ANSWER {need['id']}: {stored}", "answer", need["id"])
@@ -348,7 +369,7 @@ class InboxScreen(BoardScreen):
             if stored is None:
                 self._say(f"review not recorded: {error}", "error")
                 return
-            if need.get("poll"):
+            if need.get("poll") or not need.get("to"):
                 self._recorded(st, need, stored, before)
                 return
             self._send(st, need, f"REVIEW approve-plan reviews/plan-{k}.json", "review", str(k))

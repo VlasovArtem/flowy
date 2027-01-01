@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.helpers import BIN, write, write_exec
+from tests.state_helper import read_state
 
 
 REVMUX_STUB = """#!/usr/bin/env python3
@@ -500,7 +501,7 @@ class FlowyReviewRunTest(unittest.TestCase):
         self.assertEqual(summary.get("outcome"), "paused", summary)
         sent = self.notifications()
         self.assertTrue(any("REVMUX-PAUSED" in n[-1] for n in sent), sent)
-        st = json.loads((self.feature_dir / "state.json").read_text())
+        st = read_state(self.feature_dir)
         needs = [n for n in st["needs"] if n.get("id") == "task-1"]
         self.assertEqual(len(needs), 1, st["needs"])
         self.assertEqual(str(needs[0].get("task")), "1")

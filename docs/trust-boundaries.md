@@ -220,6 +220,8 @@ Never recorded: tokens, environment values, request headers, command arguments, 
 
 `flowy away on --for <time> --budget <usd> --approve-plans [--merge]` is the developer's grant to let an AI approve plans while they are away ([ADR 0073](adr/0073-away-mode-grant.md)). It names scopes, an expiry (at most 72h) and a budget, and adds the allow rules for the away commands to `~/.claude/settings.json` after the developer types `yes` at a terminal; `off` or expiry removes only the rules `on` added. Nothing uses the `merge` scope yet (#873).
 
+A feature folder pulled from another device starts nothing until the developer runs `flowy-state <F> adopt`. It needs a terminal and no agent session (the checks of `flowy away on`) and a typed `yes`, and no coordinator may hold the feature. It lists what it enables first, closes open requests, keeps a developer's plan approval and drops one given by AI (an `approve-plan` need is opened again). An automation feature needs a developer approval after `adopt`.
+
 `flowy-state approve` checks, before it records anything: a named approver that is not `developer`, a valid `approve-plans` grant for the workspace of the feature, a session that did not write the plan, an open unanswered `approve-plan` need, the plan files as reviewed, and the review round (or the leader session and the sha256 of the revision it read). Every `plan_approval` record names its approver.
 
 An AI-approved plan is marked: issue label `plan-ai-approved`, the approver in `state.json` and `reviews/plan-<n>.json`, the line "Plan approved by <who>, not by a human" in the PR body, an `AI` tag on the board and the list of approvals in `flowy away status`.

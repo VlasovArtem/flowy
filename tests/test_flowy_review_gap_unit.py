@@ -131,7 +131,7 @@ class NeedTest(unittest.TestCase):
                 run = mock.create_autospec(subprocess.run)
                 self.assertFalse(gap.raise_need(fdir, 1, text, run=run))
                 run.assert_not_called()
-            (fdir / "state.json").write_text("{}")
+            (fdir / "state.json").write_text("{}")  # raw-state-ok
             with self.subTest("ok"):
                 run = mock.create_autospec(subprocess.run)
                 run.return_value = subprocess.CompletedProcess([], 0, "", "")

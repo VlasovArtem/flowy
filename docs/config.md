@@ -176,6 +176,8 @@ board:
   stale_after: 30m                  # optional; s|m|h|d; the board flags implementation/ai-review tasks with a dead session older than this as stale? (display only); press `u` on the board to open the selected issue/PR URL
 ```
 
+`flowy.local.yaml` beside `flowy.yaml` may hold one key, `repo`, which overrides `repo:` above on this device (a clone in another folder). A missing or empty `repo` there uses `flowy.yaml`; any other key or an unreadable file is a `flowy doctor` FAIL. `~` is expanded and a relative path is read from the workspace folder. Keep the file out of git.
+
 **Fix limit.** `tick.max_fixes` (integer 1 to 10, default 3; anything else makes `flowy tick` refuse to start the flow) is read when a flow starts and stored in the flow config as `max_fixes`; `max_actions` is 40 plus 6 for every unit above 3. N fixes for failed checks allow up to N+1 check rounds: a targeted recheck is part of its fix and does not use up the count, review fixes are not counted, CI fixes are. The flow ends `failed` with `validation limit: <check>: <first failing test and message>` (the test part only when known; `gate` names its failed checks, `ci` is `ci`) when a check still fails after the Nth fix. A check that fails the same after a fix stops earlier ([ADR 0045](adr/0045-stop-when-a-check-fails-the-same-after-a-fix.md)). When a CI fix leaves the commit unchanged, the `ci` step reruns the failed GitHub Actions jobs once per task attempt instead of reporting the same failure again; a second unchanged failure stops the task ([ADR 0055](adr/0055-rerun-failed-ci-jobs-once-on-an-unchanged-head.md)). A changed setting applies to the next flow; a continued flow keeps its stored value.
 
 **CI step.** `tick.ci: false` (bool, default `true`) makes a tick flow go from `ship` straight to `signoff` or `final`, with no `ci` step; use it for a repo without CI. It is read and stored in the flow config as `ci: false` when a flow starts; a continued flow keeps its stored value. An open `ci` step reads the setting when it starts and, with `false`, reports `ci-passed` without asking GitHub. A feature with `engine: coordinator` reads it at `flowy-state init`, like `tick.max_fixes`. An invalid value refuses a new flow; an open `ci` step then prints a warning and watches CI. Local checks and the gate still run before `ship`; nothing remote checks the PR.
@@ -239,6 +241,50 @@ In `commands`, `lint`, `build`, `unit`, `integration` and each matching `generat
 A branch is listed as `delete` only when its PR is merged in `github.repo` from that branch into `epic/<feature>`, `git.base` or a chain of merged task PRs, its tip is in the PR head, and it is not protected (`git.base`, `git.integration`, `main`, the recorded feature branch, the default branch, GitHub protection; the recorded feature branch is protected from task cleanup only and is cleaned itself once its PR is merged into `git.base`), checked out in a worktree that stays, used by an open PR or by an unfinished task, and no agent of its task is running (unknown liveness counts as running). Anything that cannot be checked is `blocked`.
 
 The keys `cleanup.delete_worktree`, `delete_local_branch`, `delete_remote_branch`, `auto` and `interval_minutes` may also be set globally (`flowy config set --global ...`); per key the workspace value wins over the global one over the default. A global `cleanup.auto: true` approves automatic cleanup for every workspace that does not set `cleanup.auto: false`. `cleanup.disposable` stays workspace only. An unreadable global file makes `flowy-state cleanup` exit 1 naming the file; the board shows it as a cleanup warning.
+
+## Shared and local files
+
+A feature folder can be committed and continued on another device (another home directory, another clone path). Shared files hold only portable facts; machine values live in the ignored `state.local.json` ([ADR 0076](adr/0076-shared-and-local-feature-data.md)), and paths in shared records are written as tokens ([ADR 0077](adr/0077-portable-paths-in-records.md)).
+
+| Shared | Local (ignored) |
+|---|---|
+| `0_specs.md`, `1_plan.md`, `adr/`, `tasks/<n>/0_plan.md`, `reviews/` | `state.local.json`, `flowy.local.yaml` |
+| `state.json`, `state.md`, `events.jsonl`, `answers.jsonl`, `findings.jsonl` | `.run/`, `inbox/`, `outcome/` |
+| `result.md`, `review.md`, `log.md`, `pr-body.md`, fixer notes | `validate/logs/`, `visual/` |
+| `validate/results/`, `cost.md`, `cleanup.log` | `cost/*.json`, `*.lock`, `*.tmp` |
+
+The `.gitignore` of a workspace ignores the local files:
+
+```
+**/state.local.json
+flowy.local.yaml
+**/.run/
+**/inbox/
+**/outcome/
+**/validate/logs/
+**/visual/
+**/cost/*.json
+*.lock
+*.tmp
+```
+
+`flowy workspace add` writes it from `examples/workspace.gitignore`; `flowy workspace update <name>` adds the missing lines to the `.gitignore` of an existing workspace. `flowy doctor` fails on a local file that is tracked or not ignored in a workspace that is in a git repo.
+
+`flowy.local.yaml` sits beside `flowy.yaml` and holds only the key `repo:` (`~/...` or absolute). It wins over `repo:` of `flowy.yaml` on this device. Any other key, or an unreadable file, is a `flowy doctor` `FAIL`.
+
+```yaml
+repo: ~/src/my-service
+```
+
+**Path tokens.** Shared records store `$WORKTREE/...` (the task worktree), `$REPO/...` (the service repo), `$FEATURES/...` (the features folder of the workspace), `$FLOWY/...` (the flowy engine) and `~/...` (any other path under the home directory). The longest root wins, only at a path boundary; paths outside these roots (`/tmp`, `/opt`) stay as they are. A token is text to read, not a path to open. A validation result of another device counts when its command is equal raw or after normalization.
+
+**Agent-written notes.** `flowy-portable check <feature>` prints `file:line` of each absolute home path in shared text files and exits 1. `flowy-portable fix <feature>` rewrites them, except in `0_specs.md`, `1_plan.md`, `tasks/*/0_plan.md`, `adr/` and `reviews/`, which it only reports. `flowy-analyze` fails on such a path in specs, ADR drafts and open plans.
+
+**Already committed local files.** Run `git rm --cached <path>` (add `-r` for a folder) for each path `flowy doctor` names, then commit. The files stay on disk.
+
+**Secrets.** Shared logs (`log.md`, `cleanup.log`, `events.jsonl`, `validate/results/`, fixer notes) can contain what a command printed. Scan them before you push, for example `git grep -n -I -E 'token|secret|password|BEGIN [A-Z ]*PRIVATE KEY' -- features/`, and never commit `.env.*` files.
+
+**Second device.** A pulled feature is foreign: it can be read, but nothing starts until `flowy-state <feature> adopt` runs in a terminal (not in an agent session). `adopt` shows the kept approval, open requests, active flows and ready tasks and asks for a typed confirmation; an approval given by AI is dropped. A started task continues only when its last work was shipped. A task continues on a second device only when its `shipped` event was logged by the tick flow (`flowy-tick-step`); a task of a coordinator or model-runner feature must be shipped and finished on the device that ran it.
 
 ## GitHub credentials
 
