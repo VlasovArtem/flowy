@@ -41,7 +41,49 @@ def has_head(text, head):
     return any(l.startswith(head) for l in text.splitlines())
 
 
+def _table_rows(section):
+    rows = []
+    for line in section.splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if cells and not set("".join(cells)) <= set("-: "):
+                rows.append(cells)
+    return rows
+
+
+def _sub(section, head):
+    part = section.split("\n" + head, 1)[1]
+    return part.split("\n### ", 1)[0]
+
+
 class DocsTest(unittest.TestCase):
+    def test_pilot_record_has_the_771_run_with_a_verdict_and_issues(self):
+        import re
+        text = (ROOT / "docs" / "measurements" / "720-coordinator-pilot.md").read_text()
+        self.assertEqual(text.count("\n## #771 run"), 1)
+        section = text.split("\n## #771 run", 1)[1].split("\n## ", 1)[0]
+        for head in ("### What ran", "### Exercises", "### Manual steps",
+                     "### Failed or blocked tasks", "### Open gaps", "### Verdict"):
+            self.assertIn("\n" + head, section)
+        rows = _table_rows(_sub(section, "### Exercises"))[1:]
+        self.assertEqual([r[0].strip("`") for r in rows],
+                         ["kill -9", "wait --any", "PR fix round", "cleanup"])
+        for r in rows:
+            self.assertIn(r[1], ("ran", "did not run"))
+        verdict = _sub(section, "### Verdict")
+        lines = [l.strip() for l in verdict.splitlines()]
+        found = [l for l in lines if l in ("`go`", "`fix`")]
+        self.assertEqual(len(found), 1)
+        if found[0] == "`go`":
+            for r in rows:
+                self.assertEqual(r[1], "ran")
+                self.assertEqual(r[2].strip("` "), "passed")
+        gaps = _table_rows(_sub(section, "### Open gaps"))[1:]
+        for r in gaps:
+            self.assertRegex(r[-1], r"#\d+")
+        self.assertTrue(any("flowy_tick_spec" in l and re.search(r"#\d+", l)
+                            for l in section.splitlines()))
+
     def test_feature_phase_files_hold_their_own_steps(self):
         parts = {n: feature_part(n) for n in ("SKILL.md", "planning.md", "running.md")}
         for n in ("planning.md", "running.md"):
@@ -541,6 +583,38 @@ class DocsTest(unittest.TestCase):
         for word in ("$WORKTREE", "$REPO", "$FEATURES", "$FLOWY", "git rm --cached", "flowy workspace update",
                      "flowy-portable fix", "flowy-state <feature> adopt"):
             self.assertIn(word, section)
+
+    def test_coordinator_docs_name_the_stage_a_commands(self):
+        import re
+
+        usage = (BIN / "flowy-state").read_text()
+        m = re.search(r'"(pr_round)"\?:\{[^}]*"(ci)"\?:bool\}', usage)
+        self.assertIsNotNone(m, "usage text has no pr_round form with a ci key")
+        pr_round, ci_key = m.group(1), m.group(2)
+        self.assertRegex(usage, r"\n\s+close \[--task <n>\]")
+        self.assertRegex(usage, r"\n\s+cleanup --auto")
+
+        def section(text, head):
+            start = text.find(head)
+            if start == -1:
+                return ""
+            end = text.find("\n## ", start + len(head))
+            return text[start:end if end != -1 else len(text)]
+
+        coord = (ROOT / "docs" / "coordinator.md").read_text()
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        sec9 = section(coord, "## 9. Plans, PR rounds, close and cleanup")
+        engine = section(runtime, "## Coordinator engine")
+        self.assertTrue(sec9, "coordinator.md has no section 9")
+        self.assertTrue(engine)
+        for name, text in (("coordinator.md section 9", sec9), ("runtime.md", engine)):
+            for needle in (pr_round, '"%s"' % ci_key, "plan_hash", "0_plan.md", "close --task",
+                           "cleanup --auto", "stop-<n>-a<k>"):
+                self.assertIn(needle, text, "%s lacks %s" % (name, needle))
+        self.assertNotIn("`close`, `cleanup` and the tick commands are refused", engine)
+        self.assertNotIn("a close input is a follow-up", engine)
+        self.assertNotIn("-> a PR round (`task.pr_open", coord)
+
 
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""

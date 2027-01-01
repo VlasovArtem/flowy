@@ -271,7 +271,7 @@ A command never decides. If a command fails, the wrapper or the poller reports t
   `step` calls it for a `result` or `answer` input and adds scheduling (`flowy_schedule.plan`: the cap, dependencies
   that are `merged` or `released`, request order), recovery and timers around it.
 - Briefs, workflow steps, mechanical scripts and the review policy do not change.
-- The `model` and `tick` engines are not touched (AC-6). A feature keeps the engine it started with.
+- The `model` and `tick` engines keep their own paths. A feature keeps the engine it started with.
 - `events.jsonl` stays as the log of accepted 1.1 events; the coordinator appends to it after the save, skipping ids
   already there. It is a record, not the source of truth.
 
@@ -285,17 +285,17 @@ A command never decides. If a command fails, the wrapper or the poller reports t
 
 Fields the pure `step` reads or writes that sections 2-4 did not list. The module docstring of `bin/flowy_step.py` has the rules.
 
-- `state.coordinator.cap` (whole number from 1, default 2): the cap on running tasks. `state.coordinator.cost` (`{total}` or `{error}`): kept by the loop; with `budget_usd` set and no readable cost, automatic starts stop and a `budget` need is raised (as `flowy_schedule.budget_stop`). `state.coordinator.config`: the default flow config for `start-task`; it carries `visual: true` when the workspace has `design.reference`, and `flowy-state <F> init` sends a rebuilt config while no task has a flow.
+- `state.coordinator.cap` (whole number from 1, default 2): the cap on running tasks. `state.coordinator.cost` (`{total}` or `{error}`): kept by the loop; with `budget_usd` set and no readable cost, automatic starts stop and a `budget` need is raised (as `flowy_schedule.budget_stop`). `state.coordinator.config`: the fallback flow config for `start-task`, used only when a task has no plan fact; it carries `visual: true` when the workspace has `design.reference`, and `flowy-state <F> init` sends a rebuilt config while no task has a flow. The flow config of a task comes from its own `tasks/<n>/0_plan.md` (`review` level and its reviewers) at start, retry and PR round (section 9).
 - `state.coordinator.outbox`: `step` appends its commands itself, without duplicate ids, so state and commands are one value. The loop removes confirmed ones with `outbox_done`.
 - `timers`: `action-timeout` entries have id `to-<action>` and an extra `action` field. A due timer stops the action and records `agent-exited {timeout: true}`. `due_inputs(state, now)` builds the `timer` inputs. Nothing creates `wake` timers yet. Input ids over 100 characters are cut to a prefix plus a hash.
 - `now` must be a naive ISO time.
 - `request` records are `r<seq>` with the number of inputs handled including this one (the first is `r1`), and can carry `waiting` and `refused`. `start-task` may carry `config` and `pr_round: {round, only, escalate, ci, id, checks}`.
-- `pr-state`: an observation equal to `task.pr_state` is ignored. Merged -> `merged`; closed -> `failed`; CI failed or unresolved threads start nothing; a round starts on request (`flowy-pr-fixer`, `request start-task` with `pr_round`).
+- `pr-state`: an observation equal to `task.pr_state` is ignored. Merged -> `merged`; closed -> `failed`; otherwise unchanged. An observation never starts a PR round, whatever the CI or the threads say ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)); a round starts on request (section 9).
 - Recovery: `recovery(state, facts)` and `recover(state, facts, now)` take, per open action, `{claim, alive, result, age, code, unproven, pending, capped, recorded, refused}` and give `record`, `stop`, `relaunch` or `leave`.
 - An input that fails for one task blocks that task only (stage `blocked`, a need `stop-<n>-a<attempt>`); a malformed envelope raises `ValueError` and the loop moves it aside.
 - `seen` holds ids only. A repeat of a handled id is a no-op whatever its payload (decided: no payload hash). The `answer` field `k` is ignored.
 - `bin/flowy-exec` (task 5): `flowy-exec run <feature dir> <launch.json|-> [--grace S]` and `flowy-exec stop <action folder>` or `stop <feature dir> <task> <action id>`. The `launch` command also needs `argv` (run without a shell) and optional `cwd` and `grace`; the loop that builds the command adds them. The agent gets `FLOWY_RESULT` and `FLOWY_ACTION` and the wrapper's environment. `proc.json` holds `pid` (= `pgid`), `boot`, `started`, `wrapper`, `wrapper_started`. A result that cannot be delivered, or does not fit the kind, becomes `agent-exited` with `rejected`; a timeout or a stop always reports `agent-exited` with `timeout` or `stopped`. A `stop` marker is written only for a running or not yet started agent and is never removed, so recovery must not relaunch a stopped action.
-- `bin/flowy-coordinator` (task 6, `flowy coordinate <feature>`): the loop never builds an agent spec. The `launch` command it writes (`tasks/<n>/.run/specs/<action>.launch.json`) runs the shim `flowy-coordinator agent <feature dir> <task> <action>` inside `flowy-exec`; the shim builds the spec (`flowy ws`, `yq`, `git`) and execs the script or the agent. A spec that cannot be built exits with code 3 and is reported as `agent-exited`. The agent runs headless; inside agterm `flowy-exec` also shows it in a companion session (task 8, [runtime.md](runtime.md)), and `cleanup` with `what: session` closes the task's sessions in a background helper. `cleanup` with `what: worktree` is only logged: removing worktrees is `flowy-state <F> cleanup`'s (the board's pass), never the coordinator's.
+- `bin/flowy-coordinator` (task 6, `flowy coordinate <feature>`): the loop never builds an agent spec. The `launch` command it writes (`tasks/<n>/.run/specs/<action>.launch.json`) runs the shim `flowy-coordinator agent <feature dir> <task> <action>` inside `flowy-exec`; the shim builds the spec (`flowy ws`, `yq`, `git`) and execs the script or the agent. A spec that cannot be built exits with code 3 and is reported as `agent-exited`. The agent runs headless; inside agterm `flowy-exec` also shows it in a companion session (task 8, [runtime.md](runtime.md)), and `cleanup` with `what: session` closes the task's sessions in a background helper. `cleanup` with `what: worktree` is only logged: the coordinator never removes a worktree. `flowy-state <F> cleanup` removes it in the calling command and sends the result as a `cleanup` input, which only records the status (section 9).
 - The loop exits when no flow has an open action and no timer is set. A task that waits for an answer has no open action, so a starter of section 8 starts the coordinator again. A failing command is logged and counted as run; it never stops the loop. A refused `request`, `answer` or `state-change` input gets `outcome/<id>.json` with `ok: false` and a one-line reason. A refused timer input is written once per process; the timer stays in `state.json`.
 - Test hook: `FLOWY_TEST=1` with `FLOWY_COORDINATOR_AGENT=<script>` replaces the agent only when the script lies inside the feature folder.
 
@@ -328,3 +328,24 @@ When a person is still needed: nothing runs by itself, so a coordinator killed w
 polls; no timer or daemon polls GitHub while nothing runs. A coordinator that crashes on start is started again by each
 later starter; see `coordinator.log` in the feature folder. What the coordinator does not do itself (stop needs,
 `add-task`, `revise-plan`, PR merges into the epic branch) is listed in [runtime.md](runtime.md).
+
+## 9. Plans, PR rounds, close and cleanup
+
+**Task plan.** The flow config of a task comes from its own `tasks/<n>/0_plan.md` (`review` level and its reviewers), not from the feature default, at start, retry and PR round.
+
+- `plan_hash` is stored on the task at start. A plan changed mid-run stops the final step, as on the tick.
+- An approved scope answer adds the `Files` row to `0_plan.md` and stores the new `plan_hash`.
+- The text of a `start-task` request is added to the plan as a developer note, so the implementer gets it.
+- `worktree: false` is refused: `a coordinator task always uses a worktree`.
+- A plan that cannot be read is refused with its error (`task <n>: <error>`); `coordinator.config` is used only when there is no plan fact.
+
+**PR fix round.** A round starts only on request ([ADR 0041](adr/0041-run-pr-fix-rounds-in-the-task-flow.md)); no poll starts one. Request it with `flowy-state <F> request start-task '{"task":n,"pr_round":{"only":[...],"escalate":false}}'`; for a CI-only round add `"ci": true` inside `pr_round`.
+
+- It is refused unless `tasks/<n>/pr/comments.json` is a complete read of this PR and is newer than the last `pr/round-<k>.md` (the `round_items` rules of `bin/flowy_pr_round.py`). With `"ci": true` a complete read with no items is accepted when the PR has a failed check, and the fixer gets the failed checks.
+- Before the fixer, once per round (not again when that round is relaunched), the worktree is brought to the PR branch head and every row of `pr/replies.json` is set to `approved: false` ([ADR 0026](adr/0026-agent-trust-boundaries-and-role-permissions.md)): a reply is posted only with an approval given after the round that wrote it. A missing file is no error; a file that is not a list of objects is.
+- A preparation failure, and an Antigravity PR fix inside agterm, leave the task `blocked` with the reason in its need `stop-<n>-a<k>`.
+- A retry of a shipped task also brings the worktree to the branch head.
+
+**Close and cleanup.** `close`, `close --task <n>` and the `dep-<m>` answer `close task <m>` are run by the calling command, which does the outward actions and refusals of `flowy-state close` (a merged PR is refused, `--expect` is checked). The coordinator gets two inputs. The first (`close-hold`) stops the open actions and holds the scheduling of the closed tasks; no stage changes. The second (`close`) records `closed` after every `gh` call succeeded. A failed `gh` call sends `close-release`, which releases the hold. A rerun finishes a partial or interrupted close and leaves no hold behind.
+
+`cleanup` (also `cleanup --auto` and the board's pass) removes what it removes for a tick feature, with the same refusals ([ADR 0031](adr/0031-safe-and-automatic-feature-cleanup.md)). The agent-session refusal is checked by the calling command before anything is queued. The removal is done by the calling command; the `cleanup` input only records the result. Only the coordinator writes `state.json` ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md)); nobody edits it by hand.
