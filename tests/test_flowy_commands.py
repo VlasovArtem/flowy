@@ -18,6 +18,8 @@ sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_notify  # noqa: E402
+import flowy_step  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_tick_spec  # noqa: E402
 
@@ -317,12 +319,6 @@ class FailureTest(CommandsCase):
 
 
 class NotYetTest(CommandsCase):
-    def test_notify_only_logs(self):
-        flowy_commands.run({"id": "x.c1", "type": "notify", "task": "1", "need": {"id": "q1", "text": "which?"}},
-                           self.ctx, state())
-        self.assertEqual((len(self.lines), self.runner.started), (1, []))
-        self.assertIn("q1", self.lines[0])
-
     def test_cleanup_and_unknown_commands_are_logged_and_done_never_raised(self):
         commands = [{"id": "p.c1", "type": "cleanup", "task": "1", "what": "worktree"},
                     {"id": "p.c2", "type": "teleport", "task": "1"}]
@@ -396,6 +392,77 @@ class BackgroundCommandTest(CommandsCase):
         flowy_commands.run({"id": "i.c0", "type": "poll-pr", "task": "1", "pr": 7}, self.ctx, state())
         self.assertEqual(len(self.lines), 1)
         self.assertIn("no fork", self.lines[0])
+
+    def test_notify_starts_the_detached_helper(self):
+        cmd = {"id": "x.c1", "type": "notify", "task": "1", "need": {"id": "q1", "text": "which?"}}
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_NOTIFY"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            flowy_commands.run(cmd, self.ctx, state())
+        self.assertEqual([s["argv"] for s in self.runner.started],
+                         [HELPER + ["notify", str(self.fdir), "f needs you", "which?"]])
+        self.assertEqual((self.runner.started[0]["cwd"], self.runner.started[0]["log"]),
+                         (str(self.fdir), str(self.fdir / "notify.log")))
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn("q1", self.lines[0])
+        for name, extra, env, bodies in (
+                ("off", {}, {"FLOWY_NOTIFY": "off"}, None),
+                ("bad need", {"need": "oops"}, {}, None),
+                ("no need", {"need": None}, {}, None),
+                ("long text", {"need": {"id": "q2", "text": "x" * 300}}, {}, ["x" * 200])):
+            with self.subTest(name):
+                self.runner.started.clear()
+                self.lines.clear()
+                with mock.patch.dict(os.environ, env, clear=False):
+                    if not env:
+                        os.environ.pop("FLOWY_NOTIFY", None)
+                    cmd2 = {k: v for k, v in dict(cmd, **extra).items() if v is not None}
+                    flowy_commands.run(cmd2, self.ctx, state())
+                self.assertEqual(len(self.lines), 1)
+                self.assertEqual([s["argv"][5] for s in self.runner.started], bodies or [])
+
+    def test_the_notify_helper_sends_once_and_never_fails(self):
+        argv = ["notify", str(self.fdir), "f needs you", "which?"]
+        out = io.StringIO()
+        with mock.patch.object(flowy_notify, "send", autospec=True) as send, contextlib.redirect_stdout(out):
+            self.assertEqual(flowy_commands.main(argv), 0)
+        send.assert_called_once_with(pathlib.Path(self.fdir), [("f needs you", "which?")])
+        for exc in (SystemExit(1), RuntimeError("boom")):
+            with self.subTest(type(exc).__name__):
+                out = io.StringIO()
+                with mock.patch.object(flowy_notify, "send", autospec=True, side_effect=exc), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(flowy_commands.main(argv), 0)
+                self.assertEqual(len(out.getvalue().splitlines()), 1)
+                self.assertTrue(out.getvalue().startswith("notify: not sent: "), out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(flowy_commands.main(["notify", str(self.fdir)]), 2)
+
+    def test_a_need_raised_through_flowy_state_is_notified_once(self):
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_NOTIFY"}
+        config = {"timeout": 30, "max_actions": 50, "checks": ["lint", "unit"], "reviewers": ["a", "b"]}
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "check", "count": 2, "config": config,
+                "open": [{"id": "c.0", "kind": "check", "name": "lint", "status": "started", "timeout": 30},
+                         {"id": "c.1", "kind": "check", "name": "unit", "status": "started", "timeout": 30}]}
+        base = {"feature": "f", "needs": [], "tasks": {"1": {"stage": "implementation", "attempt": 1, "flow": flow}},
+                "coordinator": {"seen": [], "outbox": [], "timers": [], "seq": 0}}
+        need_in = {"v": "coord-1", "id": "sc-1", "type": "state-change", "feature": "f", "ts": NOW,
+                   "data": {"op": "need", "need": {"id": "q9", "text": "pick", "reply": "board"}}}
+        block_in = {"v": "coord-1", "id": "r1", "type": "result", "feature": "f", "task": "1", "attempt": 1,
+                    "ts": NOW, "data": {"action": "c.0", "type": "checks-failed", "data": {"failed": ["unit"]}}}
+        for name, event, body in (("need", need_in, "pick"), ("block", block_in, None)):
+            with self.subTest(name):
+                self.runner.started.clear()
+                new, commands = flowy_step.step(base, event, NOW)
+                with mock.patch.dict(os.environ, env, clear=True):
+                    flowy_commands.run_all(commands, self.ctx, new)
+                helpers = [s["argv"] for s in self.runner.started if len(s["argv"]) > 3 and s["argv"][3] == "notify"]
+                self.assertEqual(len(helpers), 1, self.runner.started)
+                if body:
+                    self.assertEqual(helpers[0][5], body)
+                else:
+                    self.assertEqual(helpers[0][5], new["needs"][0]["text"])
+                    self.assertEqual(new["needs"][0]["id"], "stop-1-a1")
+                    self.assertTrue(helpers[0][5].startswith("task 1 blocked: "))
 
 
 def view(**over):
