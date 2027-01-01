@@ -432,10 +432,12 @@ class Loop:
         while True:
             while self.turn():
                 pass
+            flowy_commands.start_pending_feature_pr(self.ctx)
             state = self.load()
             seen = set((state.get("coordinator") or {}).get("seen") or [])
             due = flowy_step.due_inputs(state, self.clock())
-            if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}) and not self.helpers():
+            if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}) and not self.helpers() \
+                    and self.ctx.pr_pending is None:
                 return
             wrote = False
             for event in due:

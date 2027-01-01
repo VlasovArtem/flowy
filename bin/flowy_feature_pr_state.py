@@ -31,5 +31,8 @@ def needs_run(state: dict) -> bool:
 
 
 def signature(state: dict) -> str:
-    """Stub: a stable string of the task state that decides a feature-pr request (not implemented yet)."""
-    return ""
+    """A stable string of the task state that decides a feature-pr request (not pr/pr_issues/needs: the helper writes those)."""
+    import json
+    tasks = state.get("tasks") or {}
+    rows = [[str(n), t.get("stage"), t.get("issue")] for n, t in sorted(tasks.items(), key=lambda kv: str(kv[0]))]
+    return json.dumps([state.get("issue"), state.get("stage"), rows])
