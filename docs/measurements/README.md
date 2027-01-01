@@ -87,3 +87,20 @@ python3 tests/run-parallel --from-log job.log --json FILE
 ```
 
 `python3 tests/run-parallel <selection> --json FILE` writes the same shape for a local run.
+
+## Test stability
+
+```
+python3 bin/flowy-flaky [--since YYYY-MM-DD]
+```
+
+Reads the runs of `ci.yml` created since the date (default: 30 days ago) and lists each test that failed in attempt 1 of a run
+and passed in a later attempt of the same job: id, number of runs, links of the runs. A module that timed out or crashed is listed
+by module name; one that only went over budget as `<module> (over budget)`. It only reads from GitHub and calls no model.
+
+Exit codes: 0 = everything read, nothing found (prints `ok (<n> runs read)`); 1 = flaky tests found; 3 = nothing found, but
+something could not be read; 2 = usage error.
+
+`unknown: <run link or source>: <reason>` means that source could not be read (gh error, expired log, a run list cut off at the
+API limit, a test run without a `summary:` line, a test id that is not printable). Such a run is neither cleared nor listed, so
+`ok` is never printed while anything is unknown.
