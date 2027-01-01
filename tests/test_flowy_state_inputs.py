@@ -539,6 +539,46 @@ class CoordinatorFeatureTest(Rig):
         self.assertIn("coordinator", err)
         self.assertEqual((self.inbox(), self.bytes()), ([], before))
 
+    def test_init_budget_of_an_existing_coordinator_feature_goes_to_the_coordinator(self):
+        before = self.bytes()
+        code, out, err, _ = self.call(self.fdir, "init", "--budget", "7", play=self.answer(self.fdir),
+                                      write_state=forbidden)
+        self.assertEqual((code, out), (0, "ok\n"), err)
+        self.assertEqual([e["data"] for e in self.seen], [{"op": "budget", "budget": 7.0}])
+        self.assertEqual((self.seen[0]["type"], self.seen[0]["feature"]), ("state-change", FEATURE))
+        self.assertRegex(self.seen[0]["id"], r"^sc-[0-9a-f]{32}$")
+        self.assertTrue(self.started)
+        self.assertEqual((self.bytes(), self.inbox()), (before, []))
+        self.save(make_state(budget_usd=7.0))
+        before = self.bytes()
+        self.started.clear()
+        code, out, err, _ = self.call(self.fdir, "init", "--budget", "none", play=self.answer(self.fdir),
+                                      write_state=forbidden)
+        self.assertEqual((code, out), (0, "ok\n"), err)
+        self.assertEqual([e["data"] for e in self.seen], [{"op": "budget", "budget": 7.0},
+                                                          {"op": "budget", "budget": None}])
+        self.assertEqual(self.seen[1]["type"], "state-change")
+        self.assertRegex(self.seen[1]["id"], r"^sc-[0-9a-f]{32}$")
+        self.assertTrue(self.started)
+        self.assertEqual((self.bytes(), self.inbox()), (before, []))
+        self.started.clear()
+        code, out, err, _ = self.call(self.fdir, "init", "--budget", "7", write_state=forbidden)
+        self.assertEqual((code, out), (0, "ok\n"), err)
+        self.assertEqual((self.inbox(), self.started, len(self.seen), self.bytes()), ([], [], 2, before))
+
+    def test_init_budget_that_is_not_a_number_is_refused_and_changes_nothing(self):
+        before = self.bytes()
+        for value in ("abc", "nan", "inf", ""):
+            with self.subTest(value=value):
+                code, out, err, _ = self.call(self.fdir, "init", "--budget", value, write_state=forbidden)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"init --budget: not a number: {value!r}", err)
+                self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
+        code, out, err, _ = self.call(self.fdir, "init", "--budget", "7", "--title", "Other", write_state=forbidden)
+        self.assertEqual(code, 2)
+        self.assertIn("coordinator", err)
+        self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
+
 
 class ModelAndTickFeatureTest(Rig):
     """Model and tick features write state.json directly, as before (one case per class of command)."""
@@ -704,6 +744,19 @@ class InitEngineTest(Rig):
             self.assertIs(outcome.get("ok"), False)
             self.assertIn("task 1", outcome.get("reason", ""))
             self.assertEqual(new["coordinator"]["config"], kept["coordinator"]["config"])
+
+    def test_init_with_a_new_budget_and_a_new_config_sends_one_input(self):
+        import flowy_step
+        self.init("--title", "T")
+        self.yaml("engine: coordinator\ndesign:\n  reference: {html: d.html}\n")
+
+        def apply(event):
+            new, _ = flowy_step.step(json.loads(self.bytes()), event, TS)
+            self.save(new)
+
+        state = self.init("--title", "T", "--budget", "7", play=self.answer(self.fdir, mutate=apply))
+        self.assertEqual([e["data"]["op"] for e in self.seen], ["init"])
+        self.assertEqual((state["budget_usd"], state["coordinator"]["config"].get("visual")), (7.0, True))
 
     def test_a_start_request_of_a_new_coordinator_feature_finds_its_flow_config(self):
         import flowy_step
@@ -880,7 +933,7 @@ class RealScriptsTest(Rig):
     """The real flowy-state starts the real flowy-coordinator, which saves the state and writes the outcome."""
 
     def test_a_stage_change_goes_through_the_coordinator(self):
-        state = make_state(tasks={}, needs=[], budget_usd=1.0)  # no readable cost: nothing starts by itself
+        state = make_state(tasks={}, needs=[], budget_usd=1.0)  # no tasks: the cost does not matter here
         state["coordinator"] = {"seen": [], "outbox": [], "timers": [], "seq": 0, "config": CONFIG}
         self.save(state)
         env = dict(os.environ, FLOWY_STATE_WAIT="25", FLOWY_NOTIFY="off", HOME=str(self.tmp / "home"))
@@ -900,14 +953,18 @@ class RealScriptsTest(Rig):
                               capture_output=True, text=True, timeout=60, env=env)
 
     def test_a_new_task_is_registered_and_a_request_prints_its_id(self):
-        state = make_state(tasks={}, needs=[], budget_usd=1.0)  # no readable cost: nothing starts by itself
+        state = make_state(tasks={}, needs=[], budget_usd=1.0)  # the read cost (5) is above 1.5 x the budget
         state["coordinator"] = {"seen": [], "outbox": [], "timers": [], "seq": 0, "config": CONFIG}
+        (self.fdir / "cost").mkdir()
+        (self.fdir / "cost" / "s.json").write_text(json.dumps(
+            {"step": "plan", "session_id": "s", "models": {"m": {"usd": 5, "input": 1}}}))
         self.save(state)
         r = self.run_state("task", "3", "title=new one", "branch=b3")
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "ok\n", ""))
         task = json.loads(self.bytes())["tasks"]["3"]
         self.assertEqual((task["title"], task["branch"], "created" in task), ("new one", "b3", True))
         self.assertEqual(task["stage"], "todo")
+        self.assertEqual(json.loads(self.bytes())["coordinator"].get("cost"), {"total": 5})  # the cost was read
         r = self.run_state("request", "revise-plan", '{"text":"more tests"}')
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "r2\n", ""))
         self.assertEqual([x["id"] for x in json.loads(self.bytes())["requests"]], ["r2"])

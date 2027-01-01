@@ -29,7 +29,9 @@ and the input counts as handled. A scheduled start that fails also closes its re
 
 Cost and budget: the loop must keep `coordinator.cost` (`{"total": usd}` or `{"error": why}`) up to date. When
 `budget_usd` is set and there is no readable cost, automatic starts stop and a `budget` need is raised (the rule of
-`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at.
+`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at. `budget_usd`
+changes through the state-change op `budget`; the loop refreshes `coordinator.cost` with `flowy_route.feature_cost`
+before `recover` and before each step while a budget is set or the input sets one.
 
 Clocks and ids: `now` must be a naive ISO time (no offset); a time with an offset raises ValueError in `step`,
 `due_inputs` and `recover`, and a stored `due` that is not naive or not readable counts as due. Ids built from
@@ -671,7 +673,25 @@ def _op_config(run, data):
     run.state.setdefault("coordinator", {})["config"] = config
 
 
-OPS = {"config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_budget(run, data):
+    """Set `budget_usd` (a finite number) or clear it (null)."""
+    value = data.get("budget")
+    if "budget" not in data or not (value is None or (type(value) in (int, float) and abs(value) < float("inf"))):
+        _reject("budget needs a number or null")
+    run.state["budget_usd"] = None if value is None else float(value)
+
+
+def _op_init(run, data):
+    """`init --budget` and a config refresh in one transition: the config first (it may be refused), then the budget."""
+    if "config" in data:
+        _op_config(run, data)
+        if run.reply is not None:
+            return
+    if "budget" in data:
+        _op_budget(run, data)
+
+
+OPS = {"init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
@@ -944,6 +964,8 @@ def _pr_rounds(run):
         if task.get("stage") in TERMINAL + ("failed",) or task.get("stage") == "blocked":
             task["pr_open"] = False
         elif stored is not None and stored.get("step") == "done" and stored.get("pr"):
+            if flowy_schedule.budget_stop(_budget(run.state), _cost(run.state)) is not None:
+                continue  # an automatic start: the round stays pending (and the budget need open) until the budget allows it
             rnd = (stored.get("pr_round") or {}).get("round", 0) + 1
 
             def start(n=n, task=task, rnd=rnd):
@@ -1132,6 +1154,9 @@ def recover(state, facts, now, events=None):
             commands.append({"id": f"recover-poll-{n}-{task['pr']}", "type": "poll-pr", "task": n, "pr": task["pr"]})
     if _feature_pr_wanted(state):
         commands.append({"id": "recover-feature-pr", "type": "feature-pr", "task": _feature_pr_task(state)})
+    run = _Run(state, {"id": "recover-needs", "type": "state-change"}, now)  # the budget need follows the fresh cost
+    _apply_needs(run)
+    commands += run.commands
     seen = set()
     commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
     _outbox_add(state, commands)

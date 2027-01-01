@@ -16,6 +16,8 @@ process and result files) and then the saved outbox, before it reads the inbox. 
 wrapper claims the action exclusively; a repeated input is a no-op through `seen`.
 The flow events of the accepted results and answers are appended to events.jsonl before the save, once per id (the
 reports, briefs and `flowy-state events` read them, as on the tick).
+The loop refreshes `coordinator.cost` (from `flowy_route.feature_cost`) before `recover` and before each step while
+the feature has a budget.
 
 One coordinator per feature: an exclusive flock on <feature>/coordinator.lock. A second coordinator exits 0 at once.
 When nothing is open, no timer is set and the inbox is empty, the loop RELEASES the lock and looks at inbox/ again; a
@@ -183,11 +185,36 @@ class Loop:
         finally:
             self.unlock()
 
+    def priced(self, state, event=None):
+        """`state` with a fresh `coordinator.cost` while it has a budget or `event` sets one; else `state` itself."""
+        sets = (isinstance(event, dict) and event.get("type") == "state-change"
+                and (event.get("data") or {}).get("op") == "budget" and (event.get("data") or {}).get("budget") is not None)
+        if flowy_step._budget(state) is None and not sets:
+            return state
+        total, why = flowy_route.feature_cost(self.fdir)
+        why = why or self.skipped()
+        out = dict(state)
+        out["coordinator"] = dict(state.get("coordinator") or {}, cost={"error": why} if why else {"total": total})
+        return out
+
+    def skipped(self):
+        """Why a snapshot that `flowy-cost` would silently skip (a token field that is not a number) makes the cost
+        unreadable, or None."""
+        root = pathlib.Path(self.fdir)
+        for path in sorted([*root.glob("cost/*.json"), *root.glob("tasks/*/cost/*.json")]):
+            try:
+                for model in json.loads(path.read_text(encoding="utf-8"))["models"].values():
+                    for field in ("reasoning", "input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
+                        (model.get(field) or 0) + 0
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                return f"{path.name} has a token count that is not a number"
+        return None
+
     def start(self):
         """After a (re)start: compare the open actions with what is on disk, then run what was saved."""
         state = self.load()
         events = []
-        new, _ = flowy_step.recover(state, self.facts(state), self.clock(), events=events)
+        new, _ = flowy_step.recover(self.priced(state), self.facts(state), self.clock(), events=events)
         self.record(events)
         if new != state:
             self.save(new)
@@ -232,7 +259,7 @@ class Loop:
         state = self.load()
         events = []
         try:
-            new, _ = flowy_step.step(state, event, self.clock(), events=events)
+            new, _ = flowy_step.step(self.priced(state, event), event, self.clock(), events=events)
         except Exception as exc:  # whatever one input does, the loop goes on (AC-4)
             reason = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
             flowy_inbox.set_aside(self.inbox, path, reason)
