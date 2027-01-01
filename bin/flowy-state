@@ -125,10 +125,10 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                (--all adds handled ones); unfinished tasks with only .run
                                                files show as legacy rows, and each ended flow as the final
                                                row flow-<n>-<attempt>. Read-only, no lock
-  event-done <id>                              mark an event, legacy row or final row handled
+  event-done <id>                              mark an event, legacy row or final row handled (an input on a coordinator feature)
   attempt <n>                                  start the next attempt of a task, prints its number;
                                                refused for a runner: tick task
-                                               (event, event-done, attempt, flow-start, decide, flow-continue and flow-pr-round refuse with exit 1)
+                                               (event, attempt, flow-start, decide, flow-continue and flow-pr-round refuse with exit 1)
                                                With FLOWY_RESULT set (the agent of an action) only event, events,
                                                show and check-msg run: every other command, also wait, exits 1
   release                                      ship: every merged task and the feature become released
@@ -980,7 +980,7 @@ def list_events(fdir, st_path, show_all):
         if row["task"] not in seen and row["id"] not in st["tasks"][row["task"]].get("handled", []):
             print(json.dumps(row))
     for row in flowy_events.final_rows(st, events):
-        if row["id"] not in st["tasks"][row["task"]].get("handled", []):
+        if row["id"] not in st["tasks"][row["task"]].get("handled", []) and row["status"] != "handled":
             print(json.dumps(row))
         elif show_all:
             print(json.dumps({**row, "status": "handled"}))
@@ -1011,6 +1011,9 @@ def _port_old(fdir, st, old):
         return old
 
 
+GENERATED_ID_RE = re.compile(r"(flow-\d+-\d+|start-\d+-\d+-\d*)\Z")  # ids of the rows final_rows makes
+
+
 def record_event(fdir, st, raw, check=False, need=None):
     """`event`: the line to print; the caller holds the lock. With check, nothing is appended."""
     try:
@@ -1025,6 +1028,8 @@ def record_event(fdir, st, raw, check=False, need=None):
             raise flowy_events.EventError("action", "the task has no active flow", "leave the field out")
         return record_action_event(fdir, st, event, check, need)
     flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
+    if GENERATED_ID_RE.match(str(event.get("id"))):
+        raise flowy_events.EventError("id", "is reserved for a generated row", "send it with another id")
     raw_event, event = event, _port_event(fdir, st, event)
     # a replay is answered before the attempt and closed checks; the log may hold the raw form of an older version
     for old in flowy_events.read_events(fdir):
@@ -1798,15 +1803,24 @@ def open_task(st, n):
     return task
 
 
-def event_done(fdir, st, event_id):
+def event_row(fdir, st, event_id):
+    """The (row, task) of an event id that `event-done` may close; EventError when there is none."""
     events = flowy_events.read_events(fdir)
     rows = events + flowy_events.legacy_rows(fdir, st, events) + flowy_events.final_rows(st, events)
-    row = next((e for e in rows if e.get("id") == event_id), None)
+    found = [e for e in rows if e.get("id") == event_id]
+    if len(found) > 1:
+        raise flowy_events.EventError("id", "is used by more than one event", "list them with events --all")
+    row = found[0] if found else None
     task = None if row is None else flowy_events.task_of(row, st)
     if task is None:
         raise flowy_events.EventError("id", "no such event", "list them with events --all")
     if scripted(row, st):
         raise flowy_events.EventError("id", "is an event of a scripted task", "decide handles it")
+    return row, task
+
+
+def event_done(fdir, st, event_id):
+    row, task = event_row(fdir, st, event_id)
     handled = task.setdefault("handled", [])
     if event_id not in handled:
         handled.append(event_id)
@@ -2859,9 +2873,9 @@ def write_state(fdir, st):
 COORDINATOR = "coordinator"
 READ_ONLY_COMMANDS = {"check-msg", "wait", "events", "show"}
 WRITING_COMMANDS = {"orchestrator", "coordinator", "session", "stage", "link", "feature", "task", "phase", "need",
-                    "answer", "done", "request", "request-done", "release", "pause"}  # sync is told apart in run_as_input
+                    "answer", "done", "request", "request-done", "release", "pause", "event-done"}  # sync is told apart in run_as_input
 OTHER_WRITERS = {"flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse",
-                 "event-done", "attempt"}  # tick commands; they write state.json, so they never run here
+                 "attempt"}  # tick commands; they write state.json, so they never run here
 STATE_WAIT = 30.0  # seconds a caller waits for the outcome (FLOWY_STATE_WAIT)
 PREVIEW = False  # set while run_as_input runs the command up to its write
 
@@ -2898,7 +2912,7 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
         return change({"op": "budget", "budget": args[0]})
     if cmd == "init":  # args[0]: {"budget": n|None and/or "config": {...}}: one transition for both
         return change(dict(args[0], op="init"))
-    if cmd in ("close-hold", "close", "close-release", "cleanup"):  # the payload is built by the caller
+    if cmd in ("close-hold", "close", "close-release", "cleanup", "event-done"):  # the payload is built by the caller
         if not (args and isinstance(args[0], dict)):
             raise ValueError(f"{cmd} writes no input without a payload")
         return change(dict(args[0], op=cmd))
@@ -3182,6 +3196,12 @@ def run_as_input(fdir, cmd, args):
                 print(f"flowy-state: {exc}", file=sys.stderr)
                 sys.exit(1)
             args = [args[0], json.dumps(payload), *args[2:]]
+    if cmd == "event-done":  # the row is resolved on the state the coordinator will see
+        try:
+            row, _ = event_row(fdir, st, args[0])
+        except flowy_events.EventError as e:
+            refuse_event(e)
+        args = [{"task": str(row["task"]), "event": args[0]}]
     import uuid
     event = state_input(fdir.name, "sync" if sync else cmd, [] if sync else args, st, now(), uuid.uuid4().hex)
     return send_input(fdir, cmd, event, out, st, args)

@@ -107,6 +107,8 @@ TABLE = [
     (["request-done", "r3"], change({"op": "request-done", "rid": "r3"})),
     (["pause", "2"], change({"op": "pause", "task": "2"})),
     (["release"], change({"op": "release"})),
+    (["event-done", {"task": "1", "event": "e-1"}],
+     change({"op": "event-done", "task": "1", "event": "e-1"})),
     (["sync"], change({"op": "sync"})),
     (["sync", "--pr-states", "/x/y.json"], change({"op": "sync"})),
 ]
@@ -619,18 +621,71 @@ class CoordinatorFeatureTest(Rig):
         before = self.bytes()
         for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
                      ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x"),
-                     ("event-done", "x"), ("attempt", "1"), ("event", "--done", "n1", "{}"),
+                     ("attempt", "1"), ("event", "--done", "n1", "{}"),
                      ("request", "add-task", "{}", "--planner", "s1")):
             with self.subTest(args=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
                 self.assertNotEqual(code, 0)
                 self.assertIn("coordinator", err)
                 self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
-        for args in (("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x")):
+        for args in (("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x"), ("event-done", "x")):
             with self.subTest(runs=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
                 self.assertNotIn("not available for a feature with engine coordinator", err)
                 self.assertEqual((self.inbox(), self.bytes()), ([], before))
+
+    def test_event_done_is_queued_for_the_coordinator(self):
+        flow = {"feature": FEATURE, "task": "1", "attempt": 1, "step": "done", "open": [], "count": 1, "pr": 7,
+                "config": CONFIG}
+        state = make_state()
+        state["tasks"]["1"] = {"stage": "merged", "attempt": 1, "title": "one", "pr": 7, "flow": flow}
+        state["tasks"]["3"] = {"stage": "pr-review", "attempt": 1, "title": "three"}
+        self.save(state)
+        log = {"v": "1.0", "id": "e-1", "feature": FEATURE, "task": "3", "attempt": 1, "type": "question",
+               "data": {"text": "hi"}, "ts": TS}
+        (self.fdir / "events.jsonl").write_text(json.dumps(log) + "\n")
+        before = self.bytes()
+        for name, eid, task in (("a logged event", "e-1", "3"), ("a merged task's row", "flow-1-1", "1")):
+            with self.subTest(name):
+                self.seen.clear()
+                code, out, err, _ = self.call(self.fdir, "event-done", eid, play=self.answer(self.fdir),
+                                              write_state=forbidden)
+                self.assertEqual((code, out, err), (0, "ok\n", ""))
+                self.assertEqual([(e["type"], e["data"]) for e in self.seen],
+                                 [("state-change", {"op": "event-done", "task": task, "event": eid})])
+                self.assertEqual((self.bytes(), self.inbox()), (before, []))
+        for name, eid in (("an unknown id", "nope"), ("a running flow", "flow-2-1")):
+            with self.subTest(name):
+                self.seen.clear()
+                code, out, err, _ = self.call(self.fdir, "event-done", eid, play=self.answer(self.fdir),
+                                              write_state=forbidden)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("no such event", err)
+                self.assertEqual((self.seen, self.inbox(), self.bytes()), ([], [], before))
+
+    def test_a_logged_event_cannot_take_the_id_of_a_final_row(self):
+        flow = {"feature": FEATURE, "task": "1", "attempt": 1, "step": "blocked", "open": [], "count": 1, "pr": 7,
+                "config": CONFIG}
+        state = make_state()
+        state["tasks"]["1"] = {"stage": "pr-review", "attempt": 1, "title": "one", "pr": 7, "flow": flow}
+        state["tasks"]["3"] = {"stage": "pr-review", "attempt": 1, "title": "three"}
+        self.save(state)
+        log = {"v": "1.0", "id": "flow-1-1", "feature": FEATURE, "task": "3", "attempt": 1, "type": "question",
+               "data": {"k": 1, "text": "hi"}, "ts": TS,
+               "producer": {"role": "agent", "session": "s1"}}
+        # a new event with a generated id is refused
+        code, out, err, _ = self.call(self.fdir, "event", json.dumps(log), write_state=forbidden)
+        self.assertEqual(code, 1)
+        self.assertIn("reserved", err)
+        self.assertEqual(self.inbox(), [])
+        # an existing collision is not acknowledged silently
+        (self.fdir / "events.jsonl").write_text(json.dumps(log) + "\n")
+        self.seen.clear()
+        code, out, err, _ = self.call(self.fdir, "event-done", "flow-1-1", play=self.answer(self.fdir),
+                                      write_state=forbidden)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("more than one", err)
+        self.assertEqual((self.seen, self.inbox()), ([], []))
 
     def test_stall_branch_is_a_no_op_for_a_coordinator_feature(self):
         before = self.bytes()

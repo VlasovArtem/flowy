@@ -1096,6 +1096,18 @@ class StateChangeTest(unittest.TestCase):
         done, _ = step(answered, change("sc-6", op="done", id="q-1"), NOW)
         self.assertEqual(done["needs"], [])
 
+    def test_event_done_records_the_id_once(self):
+        state = state_with(stage="merged")
+        first, commands = step(state, change("sc-1", op="event-done", task="1", event="e-1"), NOW)
+        self.assertEqual(first["tasks"]["1"].get("handled"), ["e-1"])
+        self.assertTrue(commands[-1]["ok"])
+        second, commands = step(first, change("sc-2", op="event-done", task="1", event="e-1"), NOW)
+        self.assertEqual(second["tasks"]["1"].get("handled"), ["e-1"])
+        self.assertTrue(commands[-1]["ok"])
+        for name, data in (("unknown task", {"task": "9", "event": "e-1"}), ("empty id", {"task": "1", "event": ""})):
+            with self.subTest(name), self.assertRaises(ValueError):
+                step(state, change("sc-3", op="event-done", **data), NOW)
+
     def test_a_polled_need_keeps_its_first_answer(self):
         need = {"id": "q-1", "text": "x", "task": None, "poll": True, "reply": "board"}
         state, _ = step(state_with(), change("sc-1", op="need", need=need), NOW)
