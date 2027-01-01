@@ -39,3 +39,7 @@ We will split the integration suite over four runners in one workflow and keep o
 - Bad / cost: four installs per run (more runner minutes); `COSTS` needs a refresh now and then; a required-check
   setting must name `ci` instead of `test`.
 - Follow-ups: refresh `COSTS` when a file changes cost a lot.
+
+## Amendment (2027-01-01, browser job)
+
+The real-browser files (`BROWSER_FILES` in `tests/run-parallel`) run in a `browser` job of their own, which is the only PR job that installs Chromium. The partitions pass `--without-browser`, and `ci` needs the `browser` job too. Installing the browser in every partition downloaded the same packages four times, and a slow Ubuntu mirror made the step take up to 7 minutes. Without `--without-browser`, `--suite integration` still runs these files.

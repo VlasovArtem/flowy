@@ -70,7 +70,8 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertEqual(self.job("integration").get("runs-on"), "ubuntu-24.04")
         for name, job, command in (("Unit tests", "test", "tests/run-parallel --suite unit"),
                                    ("Integration tests", "integration",
-                                    "tests/run-parallel --suite integration --partition ${{ matrix.partition }}/4")):
+                                    "tests/run-parallel --suite integration --without-browser "
+                                    "--partition ${{ matrix.partition }}/4")):
             with self.subTest(step=name):
                 step = self.step(name, job)
                 self.assertEqual(step.get("run", "").strip(), command)
@@ -94,7 +95,7 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_one_check_fails_when_any_job_fails(self):
         job = self.job("ci")
-        self.assertEqual(sorted(job["needs"]), ["integration", "test"])
+        self.assertEqual(sorted(job["needs"]), ["browser", "integration", "test"])
         self.assertIn("always()", job["if"])
         script = job["steps"][0]["run"]
         for results, code in (("success success success success success", 0),
@@ -106,6 +107,14 @@ class CiWorkflowTest(unittest.TestCase):
                 r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
                                    env=env, capture_output=True, text=True)
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+
+    def test_only_the_browser_job_installs_a_browser_for_a_pr(self):
+        installs = [name for name, job in self.wf["jobs"].items()
+                    if any(st.get("name") == "Install browser" for st in job.get("steps", []))]
+        self.assertEqual(sorted(installs), ["all-tests", "browser"])
+        self.assertEqual(self.step("Browser tests", "browser").get("run", "").strip(),
+                         "tests/run-parallel tests.test_flowy_visual_capture")
+        self.assertIn("browser", self.job("ci").get("needs", []))
 
     def test_all_tests_job_is_scheduled_and_fails_visibly(self):
         self.assertEqual(self.job().get("timeout-minutes"), 20)

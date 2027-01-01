@@ -70,6 +70,15 @@ class SelectionTest(unittest.TestCase):
         self.assertLessEqual(runner.ALL_ONLY, runner.INTEGRATION_FILES)
         self.assertTrue(all(name.startswith("test_board_") for name in runner.ALL_ONLY))
 
+    def test_without_browser_leaves_browser_files_out_unless_named(self):
+        name = sorted(runner.BROWSER_FILES)[0]
+        files = [Path(name + ".py"), Path("test_flowy_visual.py")]
+        self.assertEqual(len(runner.select_files(files, "integration")), 2)
+        selected = runner.select_files(files, "integration", without_browser=True)
+        self.assertEqual([f.stem for f in selected], ["test_flowy_visual"])
+        named = runner.select_files(files, "integration", ["tests." + name], without_browser=True)
+        self.assertEqual([f.stem for f in named], [name])
+
     def test_empty_selection_fails(self):
         with self.assertRaisesRegex(ValueError, "no test files selected"):
             runner.select_files([Path("test_demo.py")], "unit")

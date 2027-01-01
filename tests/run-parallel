@@ -205,6 +205,9 @@ ALL_ONLY = frozenset((
     "test_board_actions", "test_board_activation", "test_board_cleanup", "test_board_footer", "test_board_phone",
     "test_board_poll", "test_board_screens", "test_board_shortcuts", "test_board_start", "test_board_tick_queue",
 ))
+# The files that launch a real browser. The `browser` CI job runs them and the integration partitions pass
+# `--without-browser`, so only that job installs Chromium (ADR 0056).
+BROWSER_FILES = frozenset(("test_flowy_visual_capture",))
 MIXED_UNIT_TESTS = {
     "test_docs_cost": ("CostDocsTest.test_docs_mention_cost_flags", "CostDocsTest.test_skill_prints_phase_binds",
                        "CostDocsTest.test_docs_state_bind_rule"),
@@ -987,7 +990,7 @@ def suite_shard_count(stem, suite, selected):
     return count
 
 
-def select_files(files, suite=None, names=()):
+def select_files(files, suite=None, names=(), without_browser=False):
     """Resolve a suite and explicit module targets without losing discovery entries."""
     discovered = {f.stem for f in files}
     suite_files = SUITES.get(suite) if suite else None
@@ -1003,8 +1006,10 @@ def select_files(files, suite=None, names=()):
         if outside:
             raise ValueError("test file(s) outside %s suite: %s" % (suite, ", ".join(sorted(outside))))
         selected = [f for f in selected if f.stem in wanted]
-    elif suite == "integration":
-        selected = [f for f in selected if f.stem not in ALL_ONLY]
+    else:
+        skipped = (ALL_ONLY if suite == "integration" else frozenset()) | (
+            BROWSER_FILES if without_browser else frozenset())
+        selected = [f for f in selected if f.stem not in skipped]
     if not selected:
         raise ValueError("no test files selected")
     return selected
@@ -1021,6 +1026,8 @@ def main():
     parser.add_argument("--suite", choices=sorted(SUITES), help="run one explicit unit or integration suite")
     parser.add_argument("--partition", type=parse_partition, metavar="I/N",
                         help="run only partition I of N of the selected processes, balanced by COSTS (ADR 0025)")
+    parser.add_argument("--without-browser", action="store_true",
+                        help="leave out the files that need a browser, unless they are named")
     parser.add_argument("--all", action="store_true", help="run all discovered test files (the default)")
     parser.add_argument("--tests-dir", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--log-dir", default=None)
@@ -1044,7 +1051,7 @@ def main():
     tests_dir = Path(args.tests_dir).resolve()
     files = order_files(sorted(tests_dir.glob("test*.py")))
     try:
-        files = select_files(files, args.suite, args.names)
+        files = select_files(files, args.suite, args.names, args.without_browser)
     except ValueError as exc:
         parser.error(str(exc))
 
