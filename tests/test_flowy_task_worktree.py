@@ -209,13 +209,42 @@ class WorktreeTest(Fixture, unittest.TestCase):
         fetches = [l for l in log.read_text().splitlines() if l.split()[:1] == ["fetch"]]
         self.assertEqual(fetches, [f"fetch origin +refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}"])
 
+    def test_plain_worktree_of_unshipped_work_in_adopted_feature_is_refused(self):
+        """A board start (plain `worktree`) of a task with unshipped work of the other device is refused (AC-8e)."""
+        self.state("task", "3", "stage=implementation")
+        self.adopt_feature()
+        self.write_events("tests-written", "implemented")
+        r = self.worktree()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("task 3: its work was not shipped from the other device", r.stdout + r.stderr)
+        self.assertFalse(self.worktree_path.exists())
+        self.assertNotIn("worktree", self.task_state())
+        with self.subTest("a new task of the adopted feature starts as usual"):
+            (self.feature / "events.jsonl").write_text("")
+            self.state("task", "3", "stage=todo")
+            r = self.worktree()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(git(self.worktree_path, "rev-parse", "HEAD").stdout.strip(),
+                             git(self.repo, "rev-parse", "origin/main").stdout.strip())
+
+    def test_continue_creates_missing_feature_branch_of_implicit_base(self):
+        """Not adopted, GitHub feature, plan base epic/demo on neither side: --continue creates it from origin/main."""
+        (self.task / "0_plan.md").write_text(PLAN.replace("base: main", "base: epic/demo"))
+        self.state("link", "repo=o/r")
+        self.state("task", "3", "stage=implementation")
+        r = self.worktree("--continue")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        main = git(self.repo, "rev-parse", "origin/main").stdout.strip()
+        self.assertEqual(git(self.origin, "rev-parse", "refs/heads/epic/demo").stdout.strip(), main)
+        self.assertEqual(git(self.worktree_path, "rev-parse", "HEAD").stdout.strip(), main)
+
     def test_worktree_waits_for_the_task_lock(self):
         """Creation, generation, cleanup and record of one task's worktree hold one lock per task."""
         import fcntl
         common = pathlib.Path(git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
         with open(common / "flowy-worktree-demo-3.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.env["FLOWY_WORKTREE_LOCK_TIMEOUT"] = "0.5"
+            self.env["FLOWY_WORKTREE_LOCK_TIMEOUT"] = "1"
             r = self.worktree()
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertIn("worktree busy", r.stdout + r.stderr)

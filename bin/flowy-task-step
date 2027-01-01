@@ -383,13 +383,20 @@ def branch_exists(branch, repo):
 FEATURE_BRANCH_TASKS = 3  # fewer tasks go straight into git.base
 
 
-def ensure_feature_branch(ctx, prefix, base):
+def ensure_feature_branch(ctx, prefix, base, deadline=None):
     """For a task based on git.base: create or reuse the feature branch on origin, record it and return it.
 
     A base that already names the feature branch (`epic/<feature>`, from the plan or state) creates it whatever the
     task count. The caller has just fetched origin. Otherwise a feature already in flight without a feature branch
-    keeps `base`.
+    keeps `base`. With `deadline` (time.monotonic) every call to origin gets the time left, and none starts after it.
     """
+    def remote(cmd, repo):
+        if deadline is None:
+            return run(cmd, repo)
+        if time.monotonic() >= deadline:
+            return 124, "", "timed out"
+        return run(cmd, repo, left(deadline))
+
     if not uses_feature_branch(ctx):
         return base
     git_base = workspace_git(ctx, prefix)["base"]
@@ -407,13 +414,13 @@ def ensure_feature_branch(ctx, prefix, base):
 
     def fetch_tracking_ref():
         # a single-branch clone's refspec excludes the feature branch: fetch it into its tracking ref explicitly
-        code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], repo)
+        code, _, err = remote(["git", "fetch", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], repo)
         if code:
             blocked(ctx, prefix, "git fetch failed", f"git fetch of {name} failed", err)
 
     def remote_state():
         # ask origin itself: a plain fetch keeps the tracking ref of a deleted branch
-        code, _, err = run(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{name}"], repo)
+        code, _, err = remote(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{name}"], repo)
         if code == 2:
             return "missing"
         if code:
@@ -430,10 +437,10 @@ def ensure_feature_branch(ctx, prefix, base):
         if not recorded and not named and (own.get("pr") or own.get("worktree") or branch_exists(ctx["branch"], repo)
                              or any(task_started(t, repo) for t in others)):
             return base
-        code, _, err = run(["git", "push", "--no-follow-tags", "origin",
+        code, _, err = remote(["git", "push", "--no-follow-tags", "origin",
                             f"refs/remotes/origin/{git_base}:refs/heads/{name}"], repo)
         if code:
-            run(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
+            remote(["git", "fetch", "origin"], repo)  # a parallel task may have pushed it first
             found = remote_state()
             if found == "missing":
                 blocked(ctx, prefix, "feature branch push failed", "feature branch push failed", err)
@@ -723,6 +730,12 @@ def start_point(path, branch, base, local_exists, origin_exists):
     return ["git", "worktree", "add", "-b", branch, str(path), f"origin/{branch if origin_exists else base}"]
 
 
+def has_work(events, n):
+    """True when task n has a work event: it was started (a first start has none before its worktree exists)."""
+    return any(isinstance(e, dict) and str(e.get("task")) == str(n) and e.get("type") in flowy_events.WORK_EVENTS
+               for e in events)
+
+
 def continue_refusal(n, adopted, worktree_here, shipped_ok, origin_branch):
     """The refusal line of a continue that would make the worktree from work that was not shipped, or None."""
     if not adopted or worktree_here:
@@ -835,8 +848,11 @@ def cmd_worktree(ctx, base, cont=False):
     feature = re.sub(r"[^A-Za-z0-9._-]", "_", ctx["plan"].get("feature") or feature_dir.name)
     suffix = f"-{feature}-{ctx['task_n']}"
     path = (flowy_config.worktree_parent(ws_dir) / f"{ws_name}{suffix}").resolve()
-    # a shipped task's branch on origin is its own: a plain start of it (the board) continues from there
-    cont = cont or flowy_events.has_shipped(flowy_events.read_events(feature_dir), ctx["task_n"])
+    # a shipped task's branch on origin is its own: a plain start of it (the board) continues from there; in an
+    # adopted feature a task with work is a continue too, so work of the other device is never restarted from the base
+    events = flowy_events.read_events(feature_dir)
+    cont = (cont or flowy_events.has_shipped(events, ctx["task_n"])
+            or (bool(flowy_statefile.adopted(feature_dir)) and has_work(events, ctx["task_n"])))
     with task_worktree_lock(ctx, suffix):
         _make_worktree(ctx, base, cont, explicit, branch, ws_dir, ws_name, suffix, path)
 
@@ -916,12 +932,14 @@ def _make_worktree(ctx, base, cont, explicit, branch, ws_dir, ws_name, suffix, p
             if cont and not exists and not origin_branch:  # made from the base: fetch it within the same deadline
                 if time.monotonic() >= deadline:
                     blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", "timed out")
-                code, _, err = run(["git", "fetch", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], repo,
-                                   left(deadline))
+                # an implicit base may name a feature branch not yet on origin: the general fetch refreshes
+                # git.base, from which ensure_feature_branch creates it (as a plain start does)
+                refspec = [] if not explicit else [f"+refs/heads/{base}:refs/remotes/origin/{base}"]
+                code, _, err = run(["git", "fetch", "origin", *refspec], repo, left(deadline))
                 if code:
                     blocked(ctx, "WORKTREE", "git fetch failed", "git fetch failed", err)
                 if not explicit:
-                    base = ensure_feature_branch(ctx, "WORKTREE", base)
+                    base = ensure_feature_branch(ctx, "WORKTREE", base, deadline)
             # only a continue starts from origin/<branch>: a first creation never takes an unrelated branch of that name
             cmd = start_point(path, branch, base, exists, origin_branch)
             code, _, err = run(cmd, repo)
