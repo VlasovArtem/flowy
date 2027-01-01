@@ -108,10 +108,70 @@ Left:
 
 Not gaps: `flowy ws engine` prints the workspace value (the feature keeps its own engine), and `add-task` and `revise-plan` are recorded on purpose and handled by the orchestrator.
 
-The verdict stays `fix` until a later real run on the engine.
+The verdict stays `fix` until a later real run on the engine. That run is recorded in [#771 run](#771-run-stage-a-on-the-coordinator).
 
 ## Verdict
 
 `fix`
 
 The coordinator ran the feature through implementation, red, CI and merge without a model turn per step, and recovered a killed agent run and a killed check. It is not ready for default use: it needs a manual restart, it does not wake the orchestrator on stop needs, `init --budget` is refused, and unit and integration times were collected only for task 4. Both kill tests recovered with the same action id finished once, so the engine itself is sound.
+
+## #771 run (stage A on the coordinator)
+
+### What ran
+
+| Item | Value |
+|---|---|
+| Feature | `771_coordinator-default`, engine `coordinator` |
+| Date | 2027-01-01 (kill -9 at 19:37:12) |
+| Stage A | tasks 1-3: PRs #1016 (task 1), #1014 (task 2), #1017 (task 3), all merged; epic PR merged by hand after merging `main` into it |
+| Stage B | epic recreated from `main` 7dce2e3; task 4 PR #1018 (merged), task 5 (this record) |
+| Coordinator commit | `~/git/flowy` at 7dce2e3 |
+
+Cost and times: `not measured` (not collected for this run).
+
+### Exercises
+
+| Exercise | Ran | Result | Evidence |
+|---|---|---|---|
+| `kill -9` | ran | A new coordinator ran within 20 s by wake, no manual restart; but task 5 then blocked with "invalid event data" and needed `request retry` (#1023) | killed pid 51961 at 19:37:12 while task 5 was at step decider; pid 60577 at 19:38:36 |
+| `wait --any` | ran | passed in delivery and retry; the stop came by killing the coordinator, not an agent | `stop-5-a1` returned by `wait --any`, notification sent, `request retry {"task": 5}` continued the task |
+| `PR fix round` | ran | passed after two correct refusals (no `pr/comments.json`, then no open items) | task 4, PR #1018: one inline review comment, `flowy-pr-comments 1018`, request accepted, round 1 fixed it, CI green |
+| `cleanup` | ran | passed by the automatic pass; manual `cleanup --expect` not exercised (refused in an agent session by design) | worktrees and branches of tasks 1-3 gone, `tasks/2/.run/cleanup.log` shows `close-session: done`, `cleanup --dry-run` says `gone` |
+
+### Manual steps
+
+| # | When | What | Why |
+|---|---|---|---|
+| 1 | Stage A, task 1 | answered the scope question for a `Files` row (`bin/flowy-state` send_input) | scope question; does not count (defect of the task's own plan) |
+| 2 | Stage A, task 1 | added two `Files` rows to `tasks/1/0_plan.md`, `request retry` | COMMIT-BLOCKED outside Files; does not count (defect of the task's own plan) |
+| 3 | Stage A, task 1 | merged the epic into the task branch, pushed, `done stop-1-a2`, `request retry` | PR #1016 conflicted with the epic; does not count (merge conflict); gap #1020 |
+| 4 | Stage A | merged `main` into the epic branch, reset the epic PR body to `Part of #771` | epic PR conflicted with `main` (CHANGELOG, 0.19.0); does not count (merge conflict); body rewrite is #1024 |
+| 5 | Stage A | removed tasks 4-8 from `state.json` by hand | `flowy-issues create` registered them (#1024); hand repair of state |
+| 6 | Stage B, task 4 | `flowy-pr-comments 1018` before the round request | the round needs a complete `pr/comments.json` |
+| 7 | Stage B, task 5 | `request retry` after the kill | task blocked "invalid event data" (#1023) |
+
+### Failed or blocked tasks
+
+| Task | Stop | Cause |
+|---|---|---|
+| 1 | question need, then COMMIT-BLOCKED | missing `Files` rows |
+| 1 | `stop-1-a2` (developer required) | PR conflicted with the epic, no CI ran (#1020) |
+| 5 | `stop-5-a1` "invalid event data" | 30 s after the kill -9 of the coordinator (#1023) |
+
+### Open gaps
+
+| Gap | Issue |
+|---|---|
+| A task PR that conflicts with its base blocks with "developer required"; no rebase or merge step | #1020 |
+| `done` events stay `new` after merge; `event-done` is refused on a coordinator feature | #1021 |
+| "feature-pr: a previous helper still runs, skipped" repeats with no helper running | #1022 |
+| kill -9 of the coordinator leads to "task blocked: invalid event data" | #1023 |
+| `flowy-issues create` registers plan rows; `flowy-feature-pr` resets the epic PR body to `Closes` | #1024 |
+| Rename of `flowy_tick_spec`, `flowy_tick_report`, `flowy-tick-step`, `flowy-action` names and the `tick.*` keys (D6) | #1025 |
+
+### Verdict
+
+`fix`
+
+The rule: `go` when all four exercises ran and passed and no other step needed a manual coordinator restart or a hand repair of state; merge conflicts and defects of a task's own code or plan do not count; anything else is `fix`. All four exercises ran, but `kill -9` did not pass: the task blocked afterwards and needed `request retry` (#1023). Tasks 6-8 are not registered; #771 stays open.
