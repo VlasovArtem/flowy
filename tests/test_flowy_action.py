@@ -615,8 +615,8 @@ class ActionTest(EventCase):
                     self.assertRegex(line, rf"\b{word}\b")
                 self.assertIn("2000", text)
         [line] = [x for x in footer(kinds["decided"], "/r").splitlines() if x.startswith("- decided:")]
-        self.assertIn("plan needs answer", line)
-        self.assertIn("invalid needs reason", line)
+        self.assertIn("data also needs the key answer", line)
+        self.assertIn("data also needs the key reason", line)
 
     def test_only_a_content_refusal_replaces_the_result(self):
         action = load_action()

@@ -88,25 +88,45 @@ def result(type_, data):
     return json.dumps({"type": type_, "data": data}).encode()
 
 
+MINIMAL = {"question": {"k": 1, "text": "t"}, "blocked": {"text": "t"}, "step-failed": {"text": "t"},
+           "red-invalid": {"reason": "r"}, "red-unjudged": {"text": "t"}, "visual-done": {"screens": [], "round": 1},
+           "visual-failed": {"screens": [], "round": 1}, "checks-passed": {"result": "OK"},
+           "checks-failed": {"failed": ["lint"]}, "fixed": {"unresolved": []}, "review-done": {"findings": []},
+           "verified": {"verdicts": []}, "shipped": {"pr": 1}, "ci-failed": {"text": "t"},
+           "signed-off": {"answer": "approve", "note": "n"}, "changes-requested": {"note": "n"},
+           "final-checked": {"ok": True}, "decided": {"decision": "ask"}, "pr-fixed": {"changed": False}}
+
+
 class AgentReportTest(unittest.TestCase):
     def test_a_valid_result_is_reported_as_it_is(self):
         self.assertEqual(X.agent_report("check", result("checks-failed", {"failed": ["lint"]}), status()),
                          ("checks-failed", {"failed": ["lint"]}))
 
     def test_a_valid_result_counts_whatever_the_exit_code(self):
-        self.assertEqual(X.agent_report("check", result("checks-passed", {}), status(code=3)),
-                         ("checks-passed", {}))
+        self.assertEqual(X.agent_report("check", result("checks-passed", {"result": "OK"}), status(code=3)),
+                         ("checks-passed", {"result": "OK"}))
 
     def test_every_kind_accepts_its_own_types_only(self):
         for kind, types in flowy_flow.RESULTS.items():
             for type_ in types:
                 with self.subTest(kind=kind, type=type_):
-                    self.assertEqual(X.agent_report(kind, result(type_, {}), status())[0], type_)
+                    self.assertEqual(X.agent_report(kind, result(type_, MINIMAL.get(type_, {})), status())[0], type_)
             with self.subTest(kind=kind, type="agent-exited"):
                 got = X.agent_report(kind, result("agent-exited", {}), status(code=4))
                 self.assertEqual(got[0], "agent-exited")
                 self.assertEqual(got[1]["code"], 4)
                 self.assertIn("rejected", got[1])
+
+    def test_data_that_breaks_its_schema_rule_is_agent_exited(self):
+        for kind, type_, data, rejected in (
+                ("decider", "decided", {"decision": "plan", "plan": {"answer": "x"}}, "data.answer: missing"),
+                ("verify", "verified", {}, "data.verdicts: missing"),
+                ("decider", "decided", {"decision": "SECRET"}, "data.decision: not an allowed value")):
+            with self.subTest(rejected=rejected):
+                type_got, got = X.agent_report(kind, result(type_, data), status(code=5))
+                self.assertEqual(type_got, "agent-exited")
+                self.assertEqual(got, {"code": 5, "rejected": rejected})
+                self.assertNotIn("SECRET", json.dumps(got))
 
     def test_a_type_of_another_kind_is_agent_exited(self):
         type_, data = X.agent_report("check", result("shipped", {"pr": 1}), status(code=0))
@@ -129,9 +149,9 @@ class AgentReportTest(unittest.TestCase):
         self.assertIn("rejected", X.agent_report("check", b"not json", status(code=7))[1])
 
     def test_a_result_over_the_input_limits_is_agent_exited(self):
-        long_text = {"text": "x" * (flowy_events.MAX_TEXT + 1)}
-        multi_line = {"text": "a\nb"}
-        deep = {"a": {"b": ["c"] * 5000}}
+        long_text = {"result": "ok", "text": "x" * (flowy_events.MAX_TEXT + 1)}
+        multi_line = {"result": "ok", "text": "a\nb"}
+        deep = {"result": "ok", "a": {"b": ["c"] * 5000}}
         for payload in (long_text, multi_line, deep):
             with self.subTest(payload=str(payload)[:30]):
                 raw = result("checks-passed", payload)
@@ -139,7 +159,8 @@ class AgentReportTest(unittest.TestCase):
 
     def test_a_result_that_only_the_real_envelope_pushes_over_the_limit_is_agent_exited(self):
         data = {f"s{i}": "x" * 1900 for i in range(8)}
-        data["last"] = "y" * 880
+        data["result"] = "ok"
+        data["last"] = "y" * 840
         raw = result("checks-passed", data)
         ident = {"feature": "f" * 100, "task": "1", "attempt": 1, "action": "a" * 100, "now": NOW}
         self.assertLessEqual(len(raw), flowy_events.MAX_BYTES)
@@ -165,14 +186,14 @@ class AgentReportTest(unittest.TestCase):
         self.assertEqual((type_, data), ("agent-exited", {"code": -1, "signal": "SIGSEGV"}))
 
     def test_a_timeout_is_reported_even_with_a_result_file(self):
-        type_, data = X.agent_report("check", result("checks-passed", {}), status(code=-1, sig="SIGTERM", timeout=True))
+        type_, data = X.agent_report("check", result("checks-passed", {"result": "OK"}), status(code=-1, sig="SIGTERM", timeout=True))
         self.assertEqual(type_, "agent-exited")
         self.assertIs(data["timeout"], True)
         self.assertEqual(data["signal"], "SIGTERM")
         self.assertNotIn("stopped", data)
 
     def test_a_stop_is_reported_even_with_a_result_file(self):
-        type_, data = X.agent_report("check", result("checks-passed", {}), status(code=-1, sig="SIGTERM", stopped=True))
+        type_, data = X.agent_report("check", result("checks-passed", {"result": "OK"}), status(code=-1, sig="SIGTERM", stopped=True))
         self.assertEqual(type_, "agent-exited")
         self.assertIs(data["stopped"], True)
         self.assertNotIn("timeout", data)
@@ -306,7 +327,7 @@ class RunTest(ExecCase):
         self.assertEqual(self.inputs(), [])
 
     def test_writing_the_same_input_twice_is_a_no_op(self):
-        event = X.envelope("feat", "1", 1, ACTION, "checks-passed", {}, NOW)
+        event = X.envelope("feat", "1", 1, ACTION, "checks-passed", {"result": "OK"}, NOW)
         first = X.deliver(self.fdir, event)
         second = X.deliver(self.fdir, event)
         self.assertEqual(first, second)
@@ -318,8 +339,8 @@ class RunTest(ExecCase):
         self.assertRegex(self.inputs()[0]["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
     def test_a_rerun_with_another_ts_is_delivered_once(self):
-        first = X.envelope("feat", "1", 1, ACTION, "checks-passed", {}, "2026-12-27T14:00:00Z")
-        again = X.envelope("feat", "1", 1, ACTION, "checks-passed", {}, "2026-12-27T14:00:09Z")
+        first = X.envelope("feat", "1", 1, ACTION, "checks-passed", {"result": "OK"}, "2026-12-27T14:00:00Z")
+        again = X.envelope("feat", "1", 1, ACTION, "checks-passed", {"result": "OK"}, "2026-12-27T14:00:09Z")
         path = X.deliver(self.fdir, first)
         self.assertEqual(X.deliver(self.fdir, again), path)
         self.assertEqual(len(self.inputs()), 1)
@@ -335,7 +356,7 @@ class RunTest(ExecCase):
     def test_a_delivered_result_wakes_the_coordinator_without_a_limit(self):
         import contextlib, io
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "result.json").write_text(json.dumps({"type": "checks-passed", "data": {}}))
+        (self.folder / "result.json").write_text(json.dumps({"type": "checks-passed", "data": {"result": "OK"}}))
         cmd = launch(["true"])
         held = {"folder": self.folder, "action": {"kind": "check", "id": ACTION}, "attempt": 1, "fd": None}
 
@@ -373,7 +394,7 @@ class RunTest(ExecCase):
 
     def test_a_result_that_cannot_be_delivered_falls_back_to_agent_exited(self):
         agent = self.agent("import os, json; open(os.environ['FLOWY_RESULT'], 'w').write("
-                           "json.dumps({'type': 'checks-passed', 'data': {}}))")
+                           "json.dumps({'type': 'checks-passed', 'data': {'result': 'OK'}}))")
         real = flowy_inbox.write
 
         def refuse_results(inbox, event, *a, **k):
@@ -497,7 +518,7 @@ class RunTest(ExecCase):
         release = self.root / "release"
         agent = self.agent("import os, json, time\n"
                            f"while not os.path.exists({str(release)!r}): time.sleep(0.02)\n"
-                           "open(os.environ['FLOWY_RESULT'], 'w').write(json.dumps({'type': 'checks-passed', 'data': {}}))")
+                           "open(os.environ['FLOWY_RESULT'], 'w').write(json.dumps({'type': 'checks-passed', 'data': {'result': 'OK'}}))")
         command = self.root / "launch-orphan.json"
         command.write_text(json.dumps(launch(agent)))
         parent = subprocess.Popen(
@@ -555,7 +576,7 @@ class StopTest(ExecCase):
 
     def test_stop_after_the_natural_exit_leaves_the_result_alone(self):
         agent = self.agent("import os, json; open(os.environ['FLOWY_RESULT'], 'w').write("
-                           "json.dumps({'type': 'checks-passed', 'data': {}}))")
+                           "json.dumps({'type': 'checks-passed', 'data': {'result': 'OK'}}))")
         self.assertEqual(self.run_exec(launch(agent))[0], 0)
         self.assertEqual(X.stop(self.folder, 0.1), "gone")
         self.assertFalse((self.folder / "stop").exists())

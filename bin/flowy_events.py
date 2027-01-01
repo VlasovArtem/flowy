@@ -234,6 +234,20 @@ def validate_action(event, feature, parse_pr, github_repo):
     check_size(event)
 
 
+def check_data(type_, data):
+    """Raise EventError unless `data` keeps the schema rules of an event of type `type_` (names only, never values)."""
+    schema = json.loads(SCHEMA_PATH.read_text())
+    generic = schema.get("properties", {}).get("data")
+    if generic:
+        check_schema(data, generic, schema, "data")
+    for rule in schema.get("allOf", []):
+        if rule.get("if", {}).get("properties", {}).get("type", {}).get("const") != type_:
+            continue
+        then = rule.get("then", {}).get("properties", {}).get("data")
+        if then:
+            check_schema(data, then, schema, "data")
+
+
 def active_flow(task):
     """The task's flow when it belongs to the current attempt and the task is open, else None."""
     flow = task.get("flow")
