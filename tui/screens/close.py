@@ -47,9 +47,6 @@ def actions_table(lines: list[str]) -> Table:
         table.add_row(Text(line), Text(next((what for start, what in RESULTS if line.startswith(start)), "-")))
     return table
 
-COORDINATOR_REFUSAL = ("close: not available for a feature with engine coordinator (only its coordinator writes "
-                       "state.json). A close input is a follow-up after the pilot.")
-
 
 def run_state(st: dict, cmd: str, *args: str, **kwargs) -> tuple[subprocess.CompletedProcess | None, str]:
     """(finished process, "") or (None, why it did not run). Blocks: call from a thread worker."""
@@ -173,11 +170,6 @@ class CloseDialog(ModalScreen):
         """Run the dry-run again; until it answers there is no hash to close with."""
         self.digest = None
         self.dry_runs += 1
-        if agterm.coordinator_feature(self.st):  # flowy-state refuses close there; a close input is a follow-up
-            self.query_one("#close", Button).disabled = True
-            self.show("#actions", "")
-            self.show("#error", COORDINATOR_REFUSAL)
-            return
         self.query_one("#close", Button).disabled = True
         self.show("#actions", "loading…")
         self.show("#error", "")

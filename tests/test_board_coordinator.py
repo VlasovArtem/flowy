@@ -17,6 +17,8 @@ import threading
 import unittest
 from unittest import mock
 
+from textual.widgets import Static
+
 from tests.board_case import BoardCase, board
 from tests.fakes import FakeClock
 from tests.helpers import BIN, ROOT, write_exec
@@ -548,7 +550,8 @@ class CoordinatorScreenTest(BoardCase):
                 await pilot.press("X")
                 await settle(pilot)
                 self.assertEqual(screen_name(app), "CloseDialog")
-                text = static_text(app)
+                table = app.screen.query_one("#actions", Static).content
+                text = "\n".join(c.plain for col in table.columns for c in col.cells)
                 self.assertIn("gh issue close 12", text)
                 self.assertNotIn("not available for a feature with engine coordinator", text)
                 self.assertFalse(app.screen.query_one("#close").disabled)

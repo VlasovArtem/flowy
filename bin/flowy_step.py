@@ -139,6 +139,7 @@ class _Run:
         self.commands = []
         self.reply = None  # (ok, reason) of the outcome command, emitted last
         self.value = None  # what the caller prints when the input is accepted (the id of a new request)
+        self.no_schedule = False  # a close release: the next input schedules, not this one
         self.events = []  # the flow events of the accepted results and answers, for events.jsonl
 
     def eid(self, n):
@@ -458,6 +459,8 @@ def _on_request(run):
     run.inp["task"] = n
     if kind == "start-task" and payload.get("worktree") is False:
         _reject("a coordinator task always uses a worktree")
+    if n in _closing(run.state):  # a close is under way: nothing starts, retries or gets a PR round
+        return run.outcome(False, f"task {n} is being closed")
     if kind == "retry":
         seen = payload.get("seen")
         if isinstance(seen, dict) and seen.get("stopped") is True and not (
@@ -776,12 +779,145 @@ def _op_init(run, data):
         _op_budget(run, data)
 
 
-def _op_not_implemented(run, data):
-    run.outcome(False, "not implemented")
+def _closing(state):
+    """`coordinator.closing` as {task: {"since", "stopped"}} ({} when missing or bad)."""
+    value = (state.get("coordinator") or {}).get("closing")
+    return {k: v for k, v in value.items() if isinstance(v, dict)} if isinstance(value, dict) else {}
 
 
-OPS = {"close-hold": _op_not_implemented, "close": _op_not_implemented, "close-release": _op_not_implemented,
-       "cleanup": _op_not_implemented, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _set_closing(run, closing):
+    coord = run.state.setdefault("coordinator", {})
+    if closing:
+        coord["closing"] = closing
+    else:
+        coord.pop("closing", None)
+
+
+def _close_tasks(run, data):
+    """The registered task keys of `data["tasks"]`, or None (the outcome is set) when the call is refused."""
+    tasks, feature = data.get("tasks"), data.get("feature", False)
+    if not (isinstance(tasks, list) and all(isinstance(k, str) for k in tasks) and type(feature) is bool):
+        _reject("close needs tasks (a list of task numbers) and feature (true or false)")
+    if not tasks and not feature:
+        run.outcome(False, "close names no task")
+        return None
+    known = run.state.get("tasks") or {}
+    for k in tasks:
+        if not isinstance(known.get(k), dict):
+            run.outcome(False, f"task {k} is not registered")
+            return None
+    return list(dict.fromkeys(tasks))
+
+
+def _close_reason(data):
+    reason = data.get("reason")
+    if not (isinstance(reason, str) and reason and len(reason) <= MAX_TEXT and "\n" not in reason and "\r" not in reason):
+        _reject(f"reason must be one line of text of at most {MAX_TEXT} characters")
+    return reason
+
+
+def _op_close_hold(run, data):
+    """Stop the open actions of the tasks and hold their scheduling; no stage changes (the caller closes next)."""
+    if run.state.get("stage") == "closed":
+        return run.outcome(False, "feature is closed")
+    tasks = _close_tasks(run, data)
+    if tasks is None:
+        return
+    closing = _closing(run.state)
+    for n in tasks:
+        task, stopped = run.task(n), False
+        stored = _active(task)
+        if isinstance(stored, dict) and stored.get("step") not in ENDED:
+            for a in stored.get("open", []):
+                run.command("stop", n, action=a["id"])
+            flow = _flow_of(stored)
+            stored.update(step="blocked", reason="closing", open=[], before=flow,
+                          last={"event": run.inp["id"], "step": "blocked", "actions": []})
+            stopped = True
+        closing[n] = {"since": (closing.get(n) or {}).get("since", run.now),
+                      "stopped": stopped or (closing.get(n) or {}).get("stopped") is True}
+    _set_closing(run, closing)
+
+
+def _feature_stage(tasks, current):
+    """Feature stage implied by the task stages (same rule as `derive_feature_stage` of flowy-state)."""
+    if current in ("released", "closed"):
+        return current
+    stages = {t.get("stage") or "todo" for t in tasks.values() if isinstance(t, dict)} - {"closed"}
+    if not stages:
+        return "closed"  # every task is closed
+    if stages <= {"merged", "released"}:
+        return "release-ready"
+    if stages == {"todo"}:
+        return current
+    return "in-progress"
+
+
+def _op_close(run, data):
+    tasks = _close_tasks(run, data)
+    if tasks is None:
+        return
+    reason = _close_reason(data)
+    closing = _closing(run.state)
+    for n in tasks:
+        closing.pop(n, None)
+        task = run.task(n)
+        _task_set(run, n, task, {"stage": "closed"})
+        run.drop_needs(lambda i, n=n: not i.startswith(f"stop-{n}-"))
+    _set_closing(run, closing)
+    if data["feature"]:
+        run.state["stage"] = "closed"
+        run.state["close_reason"] = reason
+    else:
+        task = run.task(str(data.get("task"))) if str(data.get("task")) in tasks else None
+        if task is not None:
+            task["close_reason"] = reason
+        run.state["stage"] = _feature_stage(run.state.get("tasks") or {}, run.state.get("stage"))
+
+
+def _op_close_release(run, data):
+    tasks = _close_tasks(run, data)
+    if tasks is None:
+        return
+    reason = _close_reason(data)
+    run.no_schedule = True
+    closing = _closing(run.state)
+    for n in tasks:
+        hold = closing.pop(n, None)
+        task = run.task(n)
+        if hold is None:
+            continue
+        stored = _active(task)
+        if hold.get("stopped") and isinstance(stored, dict):
+            stored["reason"] = reason
+            task.update(stage="blocked", note=reason, updated=run.now)
+        pr = task.get("pr_state")
+        if isinstance(pr, dict) and pr.get("state") in ("merged", "closed") and task.get("pr") is not None:
+            _apply_pr_state(run, n, task, task["pr"])
+    _set_closing(run, closing)
+
+
+def _op_cleanup(run, data):
+    feature, tasks, worktrees = data.get("feature"), data.get("tasks"), data.get("worktrees")
+    if not (isinstance(feature, (str, dict)) and isinstance(tasks, dict)
+            and all(isinstance(v, (str, dict)) for v in tasks.values())
+            and isinstance(worktrees, dict) and all(isinstance(v, str) for v in worktrees.values())):
+        _reject("cleanup needs feature (a status), tasks (statuses) and worktrees (paths)")
+    known = run.state.get("tasks") or {}
+    run.state["cleanup"] = feature
+    for n, task in known.items():
+        if not isinstance(task, dict):
+            continue
+        if task.get("stage") not in ("merged", "released"):
+            task.pop("cleanup", None)
+        elif n in tasks:
+            task["cleanup"] = tasks[n]
+        if n in worktrees and task.get("worktree") == worktrees[n]:
+            task["worktree"] = ""
+
+
+OPS = {"close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
+       "cleanup": _op_cleanup, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
@@ -852,17 +988,24 @@ def _on_pr_state(run):
     was_closed = isinstance((task.get("pr_state") or {}), dict) and (task.get("pr_state") or {}).get("state") == "closed"
     task.update(pr_state=obs, updated=run.now)
     task.pop("pr_open", None)
+    if n in _closing(run.state):
+        return  # a close is under way: the observation is applied when the hold is released
     if obs["state"] == "closed" and was_closed and task.get("stage") == "failed":
         return  # still closed (only CI or comments changed): the stop was raised on entry
+    _apply_pr_state(run, n, task, data["pr"])
+
+
+def _apply_pr_state(run, n, task, pr):
+    obs = task["pr_state"]
     if obs["state"] == "merged":
         _end_flow(run, n, task)
         task["stage"] = "merged"
         _feature_pr(run, n)
     elif obs["state"] == "closed":  # the note that `flowy-state sync` writes and the scheduler refuses
         _end_flow(run, n, task)
-        task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
+        task.update(stage="failed", note=f"PR #{pr} closed unmerged")
         run.need(n, {"id": f"stop-{n}-a{task.get('attempt', 0)}", "task": n, "since": run.now,
-                     "text": f"task {n} failed: PR #{data['pr']} closed unmerged"})
+                     "text": f"task {n} failed: PR #{pr} closed unmerged"})
 
 
 def _on_timer(run):
@@ -973,9 +1116,11 @@ def _apply_needs(run):
             run.task(str(item["task"]))["depends"] = item["depends"]
             run.drop_needs(lambda i, nid=nid: i != nid)
         elif item["act"] == "close":
-            n = str(item["task"])
-            _task_set(run, n, run.task(n), {"stage": "closed"})
-            run.drop_needs(lambda i, nid=nid: i != nid)
+            n = str(item["task"])  # closing is flowy-state's: it closes the PR and the issue first
+            need = _find_need(run, nid)
+            if need is not None:
+                run.need(need.get("task"), {k: v for k, v in need.items() if k not in ("answer", "answered")})
+            run.task(n)["note"] = f"close task {item['task']}: answer through flowy-state, which closes the PR and issue"
         else:  # budget
             if item["budget"] == "none":
                 state.pop("budget_usd", None)
@@ -1002,8 +1147,13 @@ def _schedule(run):
     for rid, why in plan["waiting"].items():
         _request(run, rid)["waiting"] = why
     unapproved = _approval_refusal(state)
+    closing = _closing(state)
     for pick in plan["picks"]:
         n, rid = str(pick["task"]), pick["request"]
+        if n in closing:  # a close is under way: the request waits
+            if rid:
+                _request(run, rid)["waiting"] = "closing"
+            continue
         if unapproved:  # no run starts before the plan approval is recorded (as `flowy-state`)
             if rid:
                 flowy_schedule.end_request(_request(run, rid), refused=unapproved)
@@ -1262,7 +1412,8 @@ def _after(run):
     """Everything the feature level adds after an input, in this order."""
     _block_bad_deps(run)
     _apply_needs(run)
-    _schedule(run)
+    if not run.no_schedule:
+        _schedule(run)
     _sync_timers(run)
     if run.reply is not None:
         ok, reason = run.reply
@@ -1274,6 +1425,8 @@ def _close_sessions(old, run):
     """A task that reaches merged, released, closed or failed (by any input) has its agterm sessions closed once."""
     for n, task in (run.state.get("tasks") or {}).items():
         before = ((old.get("tasks") or {}).get(n) or {}).get("stage")
+        if before == "todo" and not ((old.get("tasks") or {}).get(n) or {}).get("attempt"):
+            continue  # never started: it has no session
         if isinstance(task, dict) and task.get("stage") in TERMINAL + ("failed",) and before not in TERMINAL + ("failed",):
             run.commands.append({"id": _short("cleanup-", f"{n}-{run.inp['id']}"), "type": "cleanup", "task": str(n),
                                  "what": "session"})

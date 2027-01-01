@@ -49,7 +49,6 @@ CHIPS = (("p", "review plan"), ("s", "specs"), ("S", "sync now"), ("a", "add tas
          ("f", "orchestrator session"), ("R", "release"), ("D", "dependencies"), ("x", "close task"), ("X", "close feature"),
          ("c", "cleanup"), ("L", "log"))
 CARD = ("issue", "orchestrator", "tasks", "cost", "phase", "cleanup", "updated")
-COORDINATOR_CLEANUP = "n/a (coordinator)"  # the coordinator feature has no cleanup status; flowy-state refuses it
 SHORT = 33  # below this height, or on a narrow terminal, the chips collapse to one hint line
 STAGES_COLS = 107  # the six bordered steps and their arrows; narrower, or short, the timeline is compact
 
@@ -122,8 +121,6 @@ def page_open(app, fdir: pathlib.Path) -> bool:
 
 def start_status_refresh(app, st: dict) -> None:
     """Run `cleanup --status` in a worker of the app, so it outlives the page; join the one that runs."""
-    if agterm.coordinator_feature(st):  # `cleanup --status` is refused there: nothing to read
-        return
     state = status_refresh(app, st["_dir"])
     if not state.running:
         state.running, state.again = True, False
@@ -406,8 +403,6 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def cleanup_cell(self, owner: dict, reason: bool = False) -> str:
         """The markup of the cleanup status of a task or the feature, `unknown` until it was refreshed."""
-        if agterm.coordinator_feature(self.st):
-            return f"[{DIM}]{COORDINATOR_CLEANUP}[/]"
         record = (owner.get("cleanup") if status_refresh(self.app, self.st["_dir"]).known else None) or {}
         status = record.get("status") or "unknown"
         color = {"blocked": RED, "pending": YELLOW, "done": GREEN}.get(status, DIM)
@@ -613,16 +608,13 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
 
     def refresh_cleanup_status(self) -> None:
         """Run `cleanup --status` in a thread worker, then reload; a legacy row has no state.json to write."""
-        if not self.st.get("legacy") and not agterm.coordinator_feature(self.st):
+        if not self.st.get("legacy"):
             start_status_refresh(self.app, self.st)
 
     def action_view_log(self) -> None:
         self.view_file(self.st["_dir"] / "cleanup.log", "text")
 
     def action_cleanup(self) -> None:
-        if agterm.coordinator_feature(self.st):
-            self.warn(f"cleanup: {COORDINATOR_CLEANUP}")
-            return
         tasks = (self.st.get("tasks") or {}).values()
         settings = cleanup_settings(self.st["_dir"])
         if not flowy_cleanup.has_targets(settings):

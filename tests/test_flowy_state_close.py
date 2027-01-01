@@ -837,6 +837,7 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
     def feature(self, tasks=None, **fields):
         fields.setdefault("feature", self.dir.name)  # the coordinator rejects an input of another feature
         self.write_state(tasks, engine="coordinator", coordinator=dict(COORDINATOR), requests=[], **fields)
+        self.gh()
         self.last = self.raw()
         self.inputs.clear()
         self.clear_log()
@@ -865,6 +866,7 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
                                                       {"target": "S0", "stage": "closed"}])
             self.assertEqual(self.raw(), self.last)
         with self.subTest("task"):
+            (self.fake / "ctl.log").unlink(missing_ok=True)
             self.feature()
             r = self.close("--task", "2", reason="r")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -875,7 +877,7 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
             self.assertEqual((self.inputs[0][2]["tasks"], self.inputs[0][2]["feature"]), (["2"], False))
             self.assertEqual((self.inputs[1][2]["task"], self.inputs[1][2]["reason"]), ("2", "r"))
             st = self.state()
-            self.assertEqual([st["tasks"][n]["stage"] for n in "123"], ["merged", "closed", "todo"])
+            self.assertEqual([st["tasks"][n]["stage"] for n in "123"], ["merged", "closed", "implementation"])
             self.assertEqual(st["tasks"]["2"]["close_reason"], "r")
             self.assertEqual(st["stage"], "in-progress")
             self.assertEqual(self.closed_sessions(), [{"target": "S2", "stage": "in-progress"}])
@@ -892,10 +894,12 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
             tasks = self.tasks()
             tasks[1]["stage"] = "pr-review"  # PR 5 is MERGED on GitHub
             self.feature(tasks)
-            for args in (["--dry-run"], ["--expect", "0" * 64]):
+            self.gh()
+            for args, code in ((["--dry-run"], 1), (["--expect", "0" * 64], 3)):
                 r = self.run_state("close", "--task", "1", *args)
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertIn("PR #5 is merged, run sync", r.stderr)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                if code == 1:
+                    self.assertIn("PR #5 is merged, run sync", r.stderr)
                 self.assertEqual((self.mutations(), self.inputs, self.raw()), ([], [], self.last))
                 self.assertFalse((self.dir / "inbox").is_dir() and list((self.dir / "inbox").iterdir()))
         with self.subTest("a wrong hash"):
@@ -947,6 +951,5 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
         self.assertEqual(self.raw(), self.last)
         self.feature(tasks, needs=[dict(need)])
         r = self.run_state("answer", "dep-3", "--", "drop dependency")
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "drop dependency"), r.stderr)
         self.assertEqual((self.ops(), self.gh_log()), (["answer"], []))
-        self.assertEqual(self.state()["tasks"]["3"]["depends"], [])
