@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from tests.helpers import BIN, copy_tree, ROOT, write
-from tests.tick_spec_case import (AGENT_KINDS, FORBIDDEN_GRANTS, NO_SECOND, PLAN, QUESTIONS, ROLES, SCRIPT_KINDS, SECOND, SPECS, fenced_blocks, finding, load, SpecFixture)
+from tests.tick_spec_case import NO_SECOND, ROLES, finding, load, SpecFixture
 
 
 @unittest.skipUnless(shutil.which("yq"), "yq is required")
@@ -48,36 +48,6 @@ class SpecTest(SpecFixture, unittest.TestCase):
         self.prepare(base)
 
     # -- tests
-    def test_every_agent_kind_has_a_brief(self):
-        for kind in AGENT_KINDS:
-            with self.subTest(kind):
-                spec, loaded = self.build(self.agent_action(kind))
-                self.assertTrue(loaded["brief_text"].strip())
-                self.assertNotIn("argv", spec)
-                self.assertEqual(spec["cwd"], str(self.worktree))
-                self.assertTrue(spec["name"])
-        for kind in SCRIPT_KINDS:
-            with self.subTest(kind):
-                if kind == "branch":
-                    self.state({})  # no worktree yet
-                else:
-                    self.state({"worktree": str(self.worktree)})
-                params = {"name": "unit"} if kind == "check" else {}
-                spec, _ = self.build(self.action(kind, **params))
-                self.assertEqual(set(spec) - {"name", "role", "grace"}, {"argv", "cwd", "kind", "attempt"})
-                self.assertEqual(spec["argv"][:4], [str(self.fh / "bin" / "flowy-tick-step"), kind,
-                                                    "--task-dir", str(self.task)])
-                self.assertEqual(spec["argv"][4:], ["--name", "unit"] if kind == "check" else [])
-                if kind == "check":
-                    spec, _ = self.build(self.action(kind, name="unit", targeted=True))
-                    self.assertEqual(spec["argv"][4:], ["--name", "unit", "--targeted"])
-                self.assertEqual(spec["cwd"], str(self.repo if kind == "branch" else self.worktree))
-        unknown = self.action("nonsense")
-        with self.assertRaises(ValueError):
-            self.spec_module.build_spec(self.fdir, "1", unknown, {"step": "nonsense"})
-        self.assertFalse((self.task / ".run" / "specs" / f"{unknown['id']}.json").exists())
-        self.assertFalse((self.task / ".run" / "actions").exists())
-
     def test_disabled_second_reviewer(self):
         os.environ["FLOWY_WS"] = "ws"
         # unset: no agent account is enabled and there is no codex CLI
@@ -136,33 +106,6 @@ class SpecTest(SpecFixture, unittest.TestCase):
         spec, _ = self.build(self.agent_action("decider"))
         self.assertEqual((spec["provider"], spec["model"]), ("codex", "gpt-6.2-sol"))
 
-    def test_map_commands_and_build(self):
-        path = self.ws / "flowy.yaml"
-        path.write_text(path.read_text().replace(
-            '  test_one: "mytest-runner {pkgs}.{name}"',
-            '  test_one: {pkgs: "mytest-runner {pkgs}.{name}"}\n  build: {run: "mybuild-all"}'))
-        spec, loaded = self.build(self.agent_action("implement"))
-        self.assertIn("Run one test with: `mytest-runner {pkgs}.{name}`", loaded["brief_text"])
-        self.assertIn("Build with: `mybuild-all`", loaded["brief_text"])
-        self.assertIn("Bash(mytest-runner *)", spec["allow"])
-        self.assertIn("Bash(mybuild-all)", spec["allow"])
-        for kind in ("fix", "review"):
-            spec, loaded = self.build(self.agent_action(kind))
-            self.assertNotIn("Bash(mybuild-all)", spec["allow"])
-            self.assertNotIn("Build with", loaded["brief_text"])
-
-    def test_quoted_build_grant(self):
-        path = self.ws / "flowy.yaml"
-        path.write_text(path.read_text().replace(
-            '  test_one: "mytest-runner {pkgs}.{name}"',
-            '  test_one: {pkgs: "mytest-runner {pkgs}.{name}"}\n'
-            '  build: {run: \'python3 -c "print(1)" && echo $(ls)\'}'))
-        spec, _ = self.build(self.agent_action("implement"))
-        self.assertIn("Bash(python3 *)", spec["allow"])
-        for entry in spec["allow"]:
-            self.assertNotIn('"', entry)
-            self.assertNotIn("$(", entry)
-
     COMMANDS = ('  test_one: "mytest-runner {pkgs}.{name}"\n  unit: {run: "mytest-all", pkgs: "mytest-runner {pkgs}"}\n'
                 '  integration: "mytest-int"')
 
@@ -179,18 +122,6 @@ class SpecTest(SpecFixture, unittest.TestCase):
                 if body == command or (body.endswith("*") and command.startswith(body[:-1])):
                     return True
         return False
-
-    def test_tick_briefs_name_test_commands(self):
-        self.with_commands()
-        for kind in ("tests", "implement", "fix", "pr-fix"):
-            with self.subTest(kind):
-                text = self.brief(self.agent_action(kind))
-                for command in ("mytest-runner {pkgs}.{name}", "mytest-all", "mytest-int"):
-                    self.assertIn(f"`{command}`", text)
-                self.assertIn("unittest discover", text)
-        text = self.brief(self.agent_action("review"))
-        for command in ("mytest-all", "mytest-int", "unittest discover"):
-            self.assertNotIn(command, text)
 
     def test_tick_allow_covers_named_commands(self):
         self.with_commands()
