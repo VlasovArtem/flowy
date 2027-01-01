@@ -57,9 +57,9 @@ def repo_flag(repo):
 
 
 def ci_args(sha, repo=None):
-    """gh arguments that list every check run of a commit (filter=all), one JSON object per line."""
+    """gh arguments that list every check run of a commit (latest attempt per check suite), one JSON object per line."""
     path = f"repos/{repo[1]}/{repo[2]}" if repo else "repos/{owner}/{repo}"
-    args = ["api", f"{path}/commits/{sha}/check-runs?per_page=100&filter=all", "--paginate", "--jq",
+    args = ["api", f"{path}/commits/{sha}/check-runs?per_page=100", "--paginate", "--jq",
             ".check_runs[] | {name,status,conclusion}"]
     if repo and repo[0].lower() != "github.com":
         args[1:1] = ["--hostname", repo[0]]

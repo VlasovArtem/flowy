@@ -174,7 +174,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual([c[0] if c[0] == "api" else " ".join(c[:2]) for c in calls],
                          ["api", "release view", "release create"])
         self.assertIn("--paginate", calls[0])
-        self.assertIn("filter=all", calls[0][1])
+        self.assertNotIn("filter=all", calls[0][1])
         self.assertEqual(calls[1][2], "v1.2.0")
         body = load_version_module().changelog_body((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), "1.2.0")
         self.assertIn("run flowy init", body)
@@ -308,7 +308,8 @@ class ReleaseTest(unittest.TestCase):
         mod = load_release_module()
         repo = mod.origin_repo("git@github.com:owner/repo.git")
         self.assertEqual(repo, ("github.com", "owner", "repo"))
-        self.assertIn("repos/owner/repo/commits/abc/check-runs?per_page=100&filter=all", mod.ci_args("abc", repo)[1])
+        self.assertIn("repos/owner/repo/commits/abc/check-runs?per_page=100", mod.ci_args("abc", repo)[1])
+        self.assertNotIn("filter=all", mod.ci_args("abc", repo)[1])
         self.assertIn("--repo=owner/repo", mod.view_args("v1", repo))
         self.assertIn("--repo=owner/repo", mod.create_args("v1", "1", "x", repo))
 
