@@ -42,7 +42,7 @@ Recovery is `recovery` and `recover`: process facts in, decisions or commands an
 
 Input types: result, answer, request (start-task, retry, add-task, revise-plan), pr-state, state-change and timer.
 A start-task request is recorded as `r<seq>` and started by the scheduler (it may wait: `waiting` says why); a
-start with `pr_round`, a start of a task that is not fresh and a retry of a flow that has not stopped are applied at
+start with `pr_round` (a round starts only on such a request, never on a `pr-state`), a start of a task that is not fresh and a retry of a flow that has not stopped are applied at
 once (they take no new slot or are rejected). The flow ids of a start the input did not name are `<input id>-s<n>`.
 
 `flowy_flow.decide` stays the only decider of a task flow. The flow of a task is stored as
@@ -325,8 +325,30 @@ def _start(run, n, task, payload):
             _reject(f"the flow of task {n} is not done with a pull request")
         if not (isinstance(rnd, dict) and type(rnd.get("round")) is int and isinstance(rnd.get("only", []), list)):
             _reject("pr_round needs round and only")
+        if task.get("stage") in ("merged", "released", "closed") or (
+                task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or ""))):
+            _reject(f"task {n} is {task.get('stage')}: no round")
+        if "attempt" in rnd and rnd["attempt"] != stored.get("attempt"):
+            _reject(f"task {n} moved on since the round was checked: attempt {stored.get('attempt')}")
+        if "pr" in rnd and str(rnd["pr"]) != str(stored["pr"]):
+            _reject(f"task {n} has another pull request than the one checked")
         config = _plan_config(run, n) or stored.get("config")
-        flow.update(pr=stored["pr"], reviewed=True, pr_round={"round": rnd["round"], "only": rnd.get("only", [])})
+        extra = {}
+        if "ci" in rnd:
+            if type(rnd["ci"]) is not bool:
+                _reject("pr_round.ci must be true or false")
+            extra["ci"] = rnd["ci"]
+        if "id" in rnd:
+            if not (isinstance(rnd["id"], str) and ID_RE.fullmatch(rnd["id"])):
+                _reject("pr_round.id is not a usable name")
+            extra["id"] = rnd["id"]
+        if "checks" in rnd:
+            ch = rnd["checks"]
+            if not (isinstance(ch, list) and len(ch) <= 20 and all(_text(c) for c in ch)):
+                _reject("pr_round.checks must be a list of at most 20 names")
+            extra["checks"] = ch
+        flow.update(pr=stored["pr"], reviewed=True,
+                    pr_round={"round": rnd["round"], "only": rnd.get("only", []), **extra})
         event = _flow_event(run, n, "pr-round", "pr-round",
                             {"round": rnd["round"], "only": rnd.get("only", []),
                              "escalate": bool(rnd.get("escalate", False))})
@@ -823,7 +845,8 @@ def _on_pr_state(run):
             or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
         return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
     was_closed = isinstance((task.get("pr_state") or {}), dict) and (task.get("pr_state") or {}).get("state") == "closed"
-    task.update(pr_state=obs, updated=run.now, pr_open=False)
+    task.update(pr_state=obs, updated=run.now)
+    task.pop("pr_open", None)
     if obs["state"] == "closed" and was_closed and task.get("stage") == "failed":
         return  # still closed (only CI or comments changed): the stop was raised on entry
     if obs["state"] == "merged":
@@ -835,8 +858,6 @@ def _on_pr_state(run):
         task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
         run.need(n, {"id": f"stop-{n}-a{task.get('attempt', 0)}", "task": n, "since": run.now,
                      "text": f"task {n} failed: PR #{data['pr']} closed unmerged"})
-    else:  # a round is wanted: it starts now, or when the flow is done
-        task["pr_open"] = obs["ci"] == "failed" or obs["unresolved"] > 0
 
 
 def _on_timer(run):
@@ -1018,28 +1039,6 @@ def _hold_timers(state):
 
 def _retry_pick(run, n, task, payload):
     _retry(run, n, task)
-
-
-def _pr_rounds(run):
-    """A stored PR observation that wants a round starts it as soon as the flow is done."""
-    for n in _numbers(run.state.get("tasks") or {}):
-        task = run.task(n)
-        if not task.get("pr_open"):
-            continue
-        stored = _active(task)
-        if (stored or {}).get("paused"):
-            continue
-        if task.get("stage") in TERMINAL + ("failed",) or task.get("stage") == "blocked":
-            task["pr_open"] = False
-        elif stored is not None and stored.get("step") == "done" and stored.get("pr"):
-            if flowy_schedule.budget_stop(_budget(run.state), _cost(run.state)) is not None:
-                continue  # an automatic start: the round stays pending (and the budget need open) until the budget allows it
-            rnd = (stored.get("pr_round") or {}).get("round", 0) + 1
-
-            def start(n=n, task=task, rnd=rnd):
-                task["pr_open"] = False
-                _start(run, n, task, {"pr_round": {"round": rnd, "only": []}})
-            _guarded(run, n, start)
 
 
 def _sync_timers(run):
@@ -1259,7 +1258,6 @@ def _after(run):
     _block_bad_deps(run)
     _apply_needs(run)
     _schedule(run)
-    _pr_rounds(run)
     _sync_timers(run)
     if run.reply is not None:
         ok, reason = run.reply

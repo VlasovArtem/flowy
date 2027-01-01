@@ -17,6 +17,7 @@ from tests.fakes import FakeSessionAdapter, feature_state, task as fake_task
 from tests.helpers import BIN
 
 sys.path.insert(0, str(BIN))
+import flowy_pr_round  # noqa: E402
 
 
 def load_tick():
@@ -57,15 +58,15 @@ class PrRoundEligibilityTest(unittest.TestCase):
     def check(self, task):
         state = {"tasks": {"1": task}}
         before = copy.deepcopy(state)
-        lock = mock.patch.object(self.tick, "state_lock", autospec=True,
+        lock = mock.patch.object(flowy_pr_round, "state_lock", autospec=True,
                                  return_value=contextlib.nullcontext())
         with (mock.patch.dict(os.environ, {"FLOWY_RESULT": ""}),
-              mock.patch.object(self.tick, "read_state", autospec=True, return_value=state),
+              mock.patch.object(flowy_pr_round, "read_state", autospec=True, return_value=state),
               lock as state_lock,
-              mock.patch.object(self.tick, "alive", autospec=True, return_value=None) as alive):
+              mock.patch.object(flowy_pr_round, "alive", autospec=True, return_value=None) as alive):
             try:
-                result = self.tick.check_round(self.feature, "1")
-            except self.tick.TickError as exc:
+                result = flowy_pr_round.check_round(self.feature, "1")
+            except flowy_pr_round.RoundError as exc:
                 result = exc
         self.assertEqual(state, before)
         return result, state_lock, alive
@@ -111,12 +112,12 @@ class PrRoundEligibilityTest(unittest.TestCase):
         path.write_text("[]")
         sessions = FakeSessionAdapter("branch")
         with (mock.patch.dict(os.environ, {"FLOWY_RESULT": ""}),
-              mock.patch.object(self.tick, "read_state", autospec=True, return_value=state),
-              mock.patch.object(self.tick, "state_lock", autospec=True,
+              mock.patch.object(flowy_pr_round, "read_state", autospec=True, return_value=state),
+              mock.patch.object(flowy_pr_round, "state_lock", autospec=True,
                                 return_value=contextlib.nullcontext()),
-              mock.patch.object(self.tick, "alive", autospec=True, side_effect=sessions)):
-            with self.assertRaisesRegex(self.tick.TickError, "live launcher or process"):
-                self.tick.check_round(self.feature, "1")
+              mock.patch.object(flowy_pr_round, "alive", autospec=True, side_effect=sessions)):
+            with self.assertRaisesRegex(flowy_pr_round.RoundError, "live launcher or process"):
+                flowy_pr_round.check_round(self.feature, "1")
         self.assertEqual(state, before)
         self.assertEqual(path.read_text(), "[]")
         self.assertEqual(sessions.calls[0][0], (self.feature / "tasks" / "1",))
@@ -140,9 +141,10 @@ class PrRoundEligibilityTest(unittest.TestCase):
         with (mock.patch.dict(os.environ, {"FLOWY_RESULT": ""}),
               mock.patch.object(tick, "sync_feature", autospec=True),
               mock.patch.object(tick, "read_state", autospec=True, return_value=state),
-              mock.patch.object(tick, "state_lock", autospec=True,
+              mock.patch.object(flowy_pr_round, "read_state", autospec=True, return_value=state),
+              mock.patch.object(flowy_pr_round, "state_lock", autospec=True,
                                 return_value=contextlib.nullcontext()),
-              mock.patch.object(tick, "alive", autospec=True, return_value=None),
+              mock.patch.object(flowy_pr_round, "alive", autospec=True, return_value=None),
               mock.patch.object(tick, "update_worktree", autospec=True, side_effect=refusal) as update_worktree,
               mock.patch.object(tick, "must_state", autospec=True) as must_state):
             with self.assertRaisesRegex(tick.TickError, "stray.txt"):
@@ -199,6 +201,8 @@ class TakeRoundTest(unittest.TestCase):
             stack.enter_context(mock.patch.dict(os.environ, {"FLOWY_RESULT": ""}))
             for key, value in base.items():
                 stack.enter_context(mock.patch.object(tick, key, value))
+                if key in ("read_state", "state_lock", "alive"):
+                    stack.enter_context(mock.patch.object(flowy_pr_round, key, value))
             try:
                 tick.take_round(self.feature, "1", only, escalate)
             except tick.TickError as exc:
@@ -410,9 +414,9 @@ class UpdateWorktreeRefusalTest(unittest.TestCase):
     def update(self, *results, worktree=None, branch="flowy/1"):
         git = mock.Mock(side_effect=list(results))
         error = None
-        with mock.patch.object(self.tick, "git_in", git):
+        with mock.patch.object(flowy_pr_round, "git_in", git):
             try:
-                self.tick.update_worktree(self.worktree if worktree is None else worktree, branch)
+                flowy_pr_round.update_worktree(self.worktree if worktree is None else worktree, branch)
             except self.tick.TickError as exc:
                 error = exc
         return error, [call.args[1:] for call in git.call_args_list]
@@ -465,9 +469,9 @@ class UpdateWorktreeRefusalTest(unittest.TestCase):
         self.assertEqual(len(calls), 4)
 
     def test_git_that_cannot_run_is_a_refusal(self):
-        with mock.patch.object(self.tick.subprocess, "run", side_effect=OSError("no git")):
+        with mock.patch.object(flowy_pr_round.subprocess, "run", side_effect=OSError("no git")):
             with self.assertRaisesRegex(self.tick.TickError, "git rev-parse.*no git"):
-                self.tick.update_worktree(self.worktree, "flowy/1")
+                flowy_pr_round.update_worktree(self.worktree, "flowy/1")
 
 
 class MainRoundTest(unittest.TestCase):
@@ -517,7 +521,7 @@ class MainRoundTest(unittest.TestCase):
 
 class RoundItemsTest(unittest.TestCase):
     def test_round_items(self):
-        tick = load_tick()
+        tick = flowy_pr_round
         with tempfile.TemporaryDirectory(prefix="flowy-round-items-") as tmp:
             task = Path(tmp)
             path = comments(task)
@@ -540,41 +544,256 @@ class RoundItemsTest(unittest.TestCase):
                        ("empty", "", "--only"), ("a trailing comma", "C1,", "--only"))
             for name, only, reason in refused:
                 with self.subTest(name):
-                    with self.assertRaises(tick.TickError) as caught:
+                    with self.assertRaises(tick.RoundError) as caught:
                         tick.round_items(task, only)
                     self.assertIn(reason, str(caught.exception))
             with self.subTest("comments.json of another pull request"):
                 self.assertEqual(tick.round_items(task, "C1", 7), (3, ["C1"]))
-                with self.assertRaises(tick.TickError) as caught:
+                with self.assertRaises(tick.RoundError) as caught:
                     tick.round_items(task, "C1", 8)
                 self.assertIn("PR 7", str(caught.exception))
                 self.assertIn("flowy-pr-comments", str(caught.exception))
             with self.subTest("comments.json older than the last round file"):
                 touch(path, 50)
-                with self.assertRaises(tick.TickError) as caught:
+                with self.assertRaises(tick.RoundError) as caught:
                     tick.round_items(task, "C1")
                 self.assertIn("flowy-pr-comments", str(caught.exception))
             with self.subTest("an incomplete read"):
                 touch(path, 300)
                 comments(task, items=[], complete=False, reason="request-failed")
                 touch(path, 300)
-                with self.assertRaises(tick.TickError) as caught:
+                with self.assertRaises(tick.RoundError) as caught:
                     tick.round_items(task, None)
                 self.assertIn("incomplete", str(caught.exception))
             with self.subTest("no items"):
                 comments(task, items=[])
                 touch(path, 300)
-                with self.assertRaises(tick.TickError):
+                with self.assertRaises(tick.RoundError):
                     tick.round_items(task, None)
+            with self.subTest("a CI-only round accepts a complete fresh read with no items"):
+                comments(task, items=[])
+                touch(path, 300)
+                for pr in (7, None):
+                    try:
+                        got = tick.round_items(task, None, pr, ci=True)
+                    except tick.RoundError as exc:
+                        self.fail(f"a CI-only round is refused: {exc}")
+                    self.assertEqual(got, (3, []))
+            with self.subTest("a CI-only round refuses what a round refuses"):
+                comments(task, items=[], complete=False, reason="request-failed")
+                touch(path, 300)
+                with self.assertRaises(tick.RoundError) as caught:
+                    tick.round_items(task, None, 7, ci=True)
+                self.assertIn("incomplete", str(caught.exception))
+                comments(task, items=[])
+                touch(path, 50)
+                with self.assertRaises(tick.RoundError) as caught:
+                    tick.round_items(task, None, 7, ci=True)
+                self.assertIn("older than the last round file", str(caught.exception))
+                touch(path, 300)
+                with self.assertRaises(tick.RoundError) as caught:
+                    tick.round_items(task, None, 8, ci=True)
+                self.assertIn("PR 7", str(caught.exception))
+            with self.subTest("a CI-only round with items takes the ids as without ci"):
+                comments(task)
+                touch(path, 300)
+                self.assertEqual(tick.round_items(task, None, 7, ci=True), (3, ["C1", "C2"]))
+                self.assertEqual(tick.round_items(task, "C2", 7, ci=True), (3, ["C2"]))
             with self.subTest("no comments.json"):
                 path.unlink()
-                with self.assertRaises(tick.TickError) as caught:
+                with self.assertRaises(tick.RoundError) as caught:
                     tick.round_items(task, "C1")
                 self.assertIn("comments.json", str(caught.exception))
             with self.subTest("an unreadable comments.json"):
                 path.write_text("{not json")
-                with self.assertRaises(tick.TickError):
+                with self.assertRaises(tick.RoundError):
                     tick.round_items(task, None)
+
+
+def coordinator_task(root, **over):
+    out = {"stage": "pr-review", "attempt": 1, "pr": 7, "worktree": str(root / "wt"), "branch": "flowy/1",
+           "flow": {"attempt": 1, "step": "done", "pr": 7}}
+    out.update(over)
+    return out
+
+
+def snapshot(root):
+    return {str(p): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(Path(root).rglob("*")) if p.is_file()}
+
+
+class RoundRequestTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="flowy-round-request-")
+        self.addCleanup(tmp.cleanup)
+        self.feature = Path(tmp.name)
+        self.folder = self.feature / "tasks" / "1"
+        self.folder.mkdir(parents=True)
+        self.comments = comments(self.folder, pr=7)
+
+    def request(self, raw, task=None, engine="coordinator", env="", failed=None, state_extra=None):
+        task = task or coordinator_task(self.feature)
+        state = {"feature": "f", "engine": engine, "github_repo": "o/r", "tasks": {"1": task}, **(state_extra or {})}
+        with (mock.patch.dict(os.environ, {"FLOWY_RESULT": env}),
+              mock.patch.object(flowy_pr_round, "read_state", autospec=True, return_value=state),
+              mock.patch.object(flowy_pr_round, "state_lock", autospec=True, return_value=contextlib.nullcontext()),
+              mock.patch.object(flowy_pr_round, "alive", autospec=True, return_value=None),
+              mock.patch.object(flowy_pr_round, "failed_checks", autospec=True,
+                                return_value=failed if failed is not None else []) as checks):
+            try:
+                return flowy_pr_round.round_request(self.feature, state, "1", raw), checks
+            except flowy_pr_round.RoundError as exc:
+                return exc, checks
+
+    def test_a_coordinator_round_request_is_checked_before_it_is_queued(self):
+        with self.subTest("a good request"):
+            got, checks = self.request({"only": ["C1"], "escalate": True})
+            self.assertEqual({k: v for k, v in got.items() if k != "id"},
+                             {"round": 1, "only": ["C1"], "escalate": True, "ci": False, "checks": []})
+            self.assertRegex(got.get("id", ""), r"[0-9a-f]{32}")
+            checks.assert_not_called()
+        with self.subTest("a request without items chosen takes none in only"):
+            got, _ = self.request({})
+            self.assertEqual((got.get("round"), got.get("only"), got.get("ci")), (1, [], False))
+        with self.subTest("a CI-only round names the failed checks"):
+            comments(self.folder, items=[], pr=7)
+            got, checks = self.request({"ci": True}, failed=["unit", "lint"])
+            self.assertEqual((got.get("round"), got.get("only"), got.get("ci"), got.get("checks")),
+                             (1, [], True, ["unit", "lint"]))
+            self.assertRegex(got.get("id", ""), r"[0-9a-f]{32}")
+            self.assertEqual(checks.call_count, 1)
+            self.assertEqual(checks.call_args.args[0], 7)
+            self.assertEqual(checks.call_args.args[1], "o/r")
+            self.assertEqual(os.fspath(checks.call_args.args[2]), str(self.feature / "wt"))
+        with self.subTest("a CI-only round without a failed check"):
+            got, _ = self.request({"ci": True}, failed=[])
+            self.assertIsInstance(got, flowy_pr_round.RoundError)
+            self.assertIn("no failed check on PR 7", str(got))
+        with self.subTest("no items and no ci flag"):
+            got, _ = self.request({})
+            self.assertIsInstance(got, flowy_pr_round.RoundError)
+            self.assertIn("no open items", str(got))
+        comments(self.folder, pr=7)
+        refused = {
+            "a key of no meaning": ({"only": ["C1"], "bogus": 1}, {}),
+            "only not a list of ids": ({"only": "C1"}, {}),
+            "escalate not a bool": ({"escalate": "yes"}, {}),
+            "an item that does not exist": ({"only": ["C9"]}, {}),
+            "a tick feature": ({}, {"engine": "tick"}),
+            "the flow not done": ({}, {"task": coordinator_task(self.feature, flow={"attempt": 1, "step": "red", "pr": 7})}),
+            "an agent asks": ({}, {"env": "/tmp/result.json"}),
+            "the task merged": ({}, {"task": coordinator_task(self.feature, stage="merged")}),
+        }
+        for name, (raw, extra) in refused.items():
+            with self.subTest(name):
+                got, _ = self.request(raw, **extra)
+                self.assertIsInstance(got, flowy_pr_round.RoundError)
+        with self.subTest("another pull request"):
+            comments(self.folder, pr=8)
+            got, _ = self.request({})
+            self.assertIsInstance(got, flowy_pr_round.RoundError)
+            self.assertIn("PR 8", str(got))
+            comments(self.folder, pr=7)
+        with self.subTest("an incomplete read"):
+            comments(self.folder, pr=7, complete=False, reason="request-failed")
+            got, _ = self.request({})
+            self.assertIsInstance(got, flowy_pr_round.RoundError)
+            self.assertIn("incomplete", str(got))
+            comments(self.folder, pr=7)
+        with self.subTest("a stale read"):
+            round_file = self.folder / "pr" / "round-1.md"
+            round_file.write_text("1")
+            touch(round_file, self.comments.stat().st_mtime + 100)
+            got, _ = self.request({})
+            self.assertIsInstance(got, flowy_pr_round.RoundError)
+            self.assertIn("older than the last round file", str(got))
+            round_file.unlink()
+        with self.subTest("no comments.json"):
+            self.comments.unlink()
+            got, _ = self.request({})
+            self.assertIsInstance(got, flowy_pr_round.RoundError)
+            self.assertIn("comments.json", str(got))
+        with self.subTest("nothing under the feature changed"):
+            comments(self.folder, pr=7)
+            before = snapshot(self.feature)
+            self.assertNotIsInstance(self.request({"only": ["C1"]})[0], flowy_pr_round.RoundError)
+            self.assertIsInstance(self.request({"only": ["C9"]})[0], flowy_pr_round.RoundError)
+            self.assertEqual(snapshot(self.feature), before)
+
+
+class PrepareRoundTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="flowy-prepare-round-")
+        self.addCleanup(tmp.cleanup)
+        self.feature = Path(tmp.name)
+        self.folder = self.feature / "tasks" / "1"
+        (self.folder / "pr").mkdir(parents=True)
+        self.replies = self.folder / "pr" / "replies.json"
+        self.task = coordinator_task(self.feature)
+        self.flow = {"attempt": 2, "step": "running", "pr": 7, "pr_round": {"round": 1, "only": [], "id": "round-a"}}
+        self.rows = [{"id": "thread-1", "body": "done", "approved": True}, {"id": "review-2", "approved": True}]
+
+    def prepare(self, flow=None, side_effect=None):
+        with mock.patch.object(flowy_pr_round, "update_worktree", autospec=True, side_effect=side_effect) as update:
+            try:
+                flowy_pr_round.prepare_round(self.feature, "1", self.task, flow or self.flow)
+                error = None
+            except flowy_pr_round.RoundError as exc:
+                error = exc
+        return error, update
+
+    def marker(self, key="round-a"):
+        return self.folder / ".run" / f"pr-round-{key}.prepared"
+
+    def test_preparation_runs_once_per_round_and_resets_every_approval(self):
+        self.replies.write_text(json.dumps(self.rows))
+        with self.subTest("the first call"):
+            error, update = self.prepare()
+            self.assertIsNone(error)
+            update.assert_called_once_with(self.task["worktree"], "flowy/1")
+            self.assertEqual(json.loads(self.replies.read_text()), [{**r, "approved": False} for r in self.rows])
+            self.assertTrue(self.marker().exists())
+        with self.subTest("the same round id again: nothing runs"):
+            self.replies.write_text(json.dumps(self.rows))
+            error, update = self.prepare()
+            self.assertIsNone(error)
+            update.assert_not_called()
+            self.assertEqual(json.loads(self.replies.read_text()), self.rows)
+        with self.subTest("a new round id runs again"):
+            flow = {**self.flow, "pr_round": {"round": 2, "only": [], "id": "round-b"}}
+            error, update = self.prepare(flow)
+            self.assertIsNone(error)
+            update.assert_called_once()
+            self.assertTrue(all(r["approved"] is False for r in json.loads(self.replies.read_text())))
+            self.assertTrue(self.marker("round-b").exists())
+        with self.subTest("a round without an id is keyed by round and attempt"):
+            flow = {"attempt": 3, "pr_round": {"round": 4, "only": []}}
+            error, _ = self.prepare(flow)
+            self.assertIsNone(error)
+            self.assertTrue(self.marker("4-a3").exists())
+        self.marker().unlink(missing_ok=True)
+        self.replies.unlink(missing_ok=True)
+        with self.subTest("no replies file is no error and none is created"):
+            error, update = self.prepare()
+            self.assertIsNone(error)
+            update.assert_called_once()
+            self.assertFalse(self.replies.exists())
+            self.assertTrue(self.marker().exists())
+            self.marker().unlink()
+        with self.subTest("replies that are not a list of objects"):
+            self.replies.write_text('{"a": 1}')
+            error, update = self.prepare()
+            self.assertIsInstance(error, flowy_pr_round.RoundError)
+            self.assertIn("pr/replies.json", str(error))
+            update.assert_not_called()
+            self.assertEqual(self.replies.read_text(), '{"a": 1}')
+            self.assertFalse(self.marker().exists())
+        with self.subTest("a failed update leaves the replies and the marker alone"):
+            self.replies.write_text(json.dumps(self.rows))
+            error, update = self.prepare(side_effect=flowy_pr_round.RoundError("worktree dirty"))
+            self.assertIsInstance(error, flowy_pr_round.RoundError)
+            self.assertIn("worktree dirty", str(error))
+            self.assertEqual(json.loads(self.replies.read_text()), self.rows)
+            self.assertFalse(self.marker().exists())
 
 
 if __name__ == "__main__":

@@ -235,6 +235,16 @@ class SpecDecisionTest(SpecFixture, unittest.TestCase):
                     self.assertNotIn(needle, text)
         with self.subTest("pr-fix, one item leaves the others out"):
             self.assertNotIn("C2", self.brief(self.agent_action("pr-fix", round=2, only=["C1"]), flow))
+        with self.subTest("a CI-only round has no items and names the failed checks"):
+            (pr_dir / "comments.json").write_text(json.dumps({"complete": True, "pr": 7, "items": [], "withheld": []}))
+            ci_flow = dict(flow, pr_round={"round": 1, "only": [], "ci": True, "checks": ["unit", "lint"]})
+            try:
+                text = self.brief(self.agent_action("pr-fix", round=1, only=[]), ci_flow)
+            except ValueError as exc:
+                self.fail(f"a CI-only round is refused: {exc}")
+            for needle in ("Round: 1", "CI-only round", "Failed checks: unit, lint"):
+                self.assertIn(needle, text)
+            (pr_dir / "comments.json").write_text(json.dumps({"complete": True, "pr": 7, "items": items, "withheld": []}))
         with self.subTest("built once"):
             action = cases["tests"][0]
             path = self.task / ".run" / "specs" / f"{action['id']}.md"

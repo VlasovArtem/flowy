@@ -261,6 +261,55 @@ class CoordinatorFeatureTest(Rig):
         self.assertEqual(self.bytes(), before)
         self.assertEqual(self.inbox(), [])
 
+    def round_state(self, engine="coordinator"):
+        flow = {"feature": FEATURE, "task": "1", "attempt": 1, "step": "done", "open": [], "count": 1, "pr": 7,
+                "config": CONFIG}
+        state = make_state(engine)
+        state["tasks"]["1"] = {"stage": "pr-review", "attempt": 1, "title": "one", "pr": 7, "flow": flow,
+                               "worktree": str(self.tmp / "wt"), "branch": "flowy/1"}
+        if engine == "tick":
+            state["tasks"]["1"]["runner"] = "tick"
+        return state
+
+    def write_comments(self, items=2, **over):
+        folder = self.fdir / "tasks" / "1" / "pr"
+        folder.mkdir(parents=True, exist_ok=True)
+        data = {"complete": True, "reason": None, "pr": 7, "withheld": [],
+                "items": [{"id": f"thread-{k}"} for k in range(items)], **over}
+        (folder / "comments.json").write_text(json.dumps(data))
+        return folder
+
+    def test_a_pr_round_request_is_checked_and_queued_with_its_round(self):
+        self.save(self.round_state())
+        folder = self.write_comments()
+        args = ("request", "start-task", '{"task":1,"pr_round":{"only":["C2"]}}')
+        with self.subTest("a fresh complete read"):
+            code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir), write_state=forbidden)
+            self.assertEqual((code, err), (0, ""))
+            [got] = self.seen
+            self.assertEqual((got["type"], got["data"]["kind"], got["data"]["payload"]["task"]), ("request", "start-task", 1))
+            rnd = got["data"]["payload"]["pr_round"]
+            self.assertEqual((rnd.get("round"), rnd.get("only"), rnd.get("ci")), (1, ["C2"], False))
+            self.assertRegex(rnd.get("id", ""), r"^[0-9a-f]{32}$")
+        with self.subTest("a stale read"):
+            self.seen.clear()
+            round_file = folder / "round-1.md"
+            round_file.write_text("1")
+            newer = (folder / "comments.json").stat().st_mtime + 100
+            os.utime(round_file, (newer, newer))
+            code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir), write_state=forbidden)
+            self.assertEqual(code, 1)
+            self.assertIn("older than the last round file", err)
+            self.assertEqual((self.seen, self.inbox()), ([], []))
+        with self.subTest("a tick feature"):
+            self.seen.clear()
+            self.save(self.round_state("tick"))
+            code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir))
+            self.assertEqual(code, 2)
+            self.assertIn("flowy tick", err)
+            self.assertIn("--pr-round", err)
+            self.assertEqual((self.seen, self.inbox()), ([], []))
+
     def test_the_output_and_exit_code_equal_those_of_a_model_feature(self):
         model = self.tmp / "m" / "features" / FEATURE
         model.mkdir(parents=True)
