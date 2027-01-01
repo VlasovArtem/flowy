@@ -441,11 +441,6 @@ def _approval_lines(g):
 
 
 def operator_refusal():
-    """The text that refuses a command needing the developer at a terminal, or None (stub: task 5)."""
-    return None
-
-
-def operator_refusal():
     """Why this process is not the developer at a terminal (no terminal, or inside an agent session), else None."""
     if not sys.stdin.isatty():
         return "needs the developer at a terminal (stdin is not one)"

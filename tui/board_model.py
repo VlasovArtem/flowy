@@ -107,11 +107,6 @@ def load_workspaces() -> list[dict]:
     return out
 
 
-def foreign_label(st: dict) -> str:
-    """Stub: task 5."""
-    return ""
-
-
 def load_features(ws_dir: pathlib.Path | None = None) -> list[dict]:
     """The features of one workspace, or of all of them."""
     out = []

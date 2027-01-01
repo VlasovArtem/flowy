@@ -553,12 +553,15 @@ def save(fdir, data, *, durable=False, ops=None, adopting=False):
     s = "local" if new else status(fdir)
     key = os.path.realpath(fdir)
     origin = getattr(data, "flowy_status", None)  # the status `data` was loaded with (None: not from load)
-    if s == "unknown" and not adopting:
+    if s == "unknown":
         # an old state.json whose Git probe could not run: writing it as foreign would strip machine values of this
         # device that no local file holds yet
         _LOADED.pop(key, None)
         raise StateFileError(f"{fdir.name}: git could not tell whether this device owns state.json; "
                              "nothing was written, try again once git works")
+    if adopting and not new and s != "foreign":
+        _LOADED.pop(key, None)
+        raise StateFileError(f"{fdir.name}: not confirmed as a foreign feature; nothing was written")
     owned = s in ("local", "legacy")
     changed = origin is not None and (origin in ("local", "legacy")) != owned
     if not new and not adopting and (changed or (owned and _LOADED.get(key) in ("foreign", "corrupt", "unknown"))):

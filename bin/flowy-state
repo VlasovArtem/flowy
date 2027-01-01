@@ -1357,6 +1357,8 @@ def flow_continue(fdir, st, n, done=None):
         refuse(f"task {n} is not registered")
     if task.get("stage") in TERMINAL_TASK:
         refuse(f"task {n} is {task['stage']}")
+    if msg := approval_refusal(st):  # an adopted feature waits for the developer's approval before any new attempt
+        refuse(msg)
     events = flowy_events.read_events(fdir)
     stored = task.get("flow")
     repair_decision_line("flow-continue", fdir, n, stored, events)
@@ -3045,6 +3047,10 @@ def adopt_summary(fdir, st):
     return lines
 
 
+UNKNOWN_OWNER = ("flowy-state: {name}: git could not tell whether this device owns state.json; "
+                 "nothing was written, try again once git works")
+
+
 def run_adopt(fdir, args):
     name = fdir.name
     if args:
@@ -3059,6 +3065,9 @@ def run_adopt(fdir, args):
         print(f"flowy-state: {flowy_statefile.local_path(fdir)} cannot be read: fix or delete it; nothing was written",
               file=sys.stderr)
         sys.exit(1)
+    if flowy_statefile.status(fdir) == "unknown":
+        print(UNKNOWN_OWNER.format(name=name), file=sys.stderr)
+        sys.exit(1)
     if not flowy_statefile.is_foreign(fdir):
         print(f"{name}: already taken over on this device")
         return
@@ -3066,7 +3075,8 @@ def run_adopt(fdir, args):
         print("flowy-state: adopt: a coordinator holds the feature: stop it first", file=sys.stderr)
         sys.exit(1)
     st = flowy_statefile.load(fdir)
-    for line in adopt_summary(fdir, st):
+    shown = adopt_summary(fdir, st)
+    for line in shown:
         print(line)
     try:
         typed = input("Type yes to take it over: ")
@@ -3084,10 +3094,17 @@ def run_adopt(fdir, args):
             except BlockingIOError:
                 print("flowy-state: adopt: a coordinator holds the feature: stop it first", file=sys.stderr)
                 sys.exit(1)
+            if flowy_statefile.status(fdir) == "unknown":
+                print(UNKNOWN_OWNER.format(name=name), file=sys.stderr)
+                sys.exit(1)
             if not flowy_statefile.is_foreign(fdir):
                 print(f"{name}: already taken over on this device")
                 return
             st = flowy_statefile.load(fdir)
+            if adopt_summary(fdir, st) != shown:
+                print("flowy-state: adopt: the feature changed while you were asked; nothing changed: run adopt again",
+                      file=sys.stderr)
+                sys.exit(1)
             before = set(st)
             for r in st.get("requests") or []:
                 if isinstance(r, dict) and r.get("status") == "open":

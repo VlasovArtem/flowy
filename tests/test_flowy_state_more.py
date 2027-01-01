@@ -684,3 +684,37 @@ class StateTest(StateBase):
             self.assertEqual(r.returncode, 1, r.stdout)
             self.assertIn("plan approval not recorded", r.stderr)
             self.assertIn("plan approval not recorded", flowy_step._approval_refusal(st) or "")
+        with self.subTest("automation with no approval at all"):
+            fdir = self.adopt_world("auto-none", origin="automation")
+            self.assertEqual(self.adopt(fdir).returncode, 0)
+            st = read_state(fdir)
+            self.assertEqual([n["id"] for n in st["needs"]], ["approve-plan"])
+            self.assertTrue(st["approval_required"])
+            self.assertIn("plan approval not recorded", flowy_step._approval_refusal(st) or "")
+
+    def test_adopt_refuses_unknown_owner_and_changed_summary(self):
+        with self.subTest("git could not place the file"):
+            fdir = self.adopt_world("unk")
+            before = (fdir / "state.json").read_bytes()
+            with mock.patch.object(flowy_statefile, "status", return_value="unknown"):
+                r = self.adopt(fdir)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("git could not tell", r.stderr)
+            self.assertEqual((fdir / "state.json").read_bytes(), before)
+            self.assertTrue(flowy_statefile.is_foreign(fdir))
+        with self.subTest("state changed while the prompt was open"):
+            fdir = self.adopt_world("chg")
+
+            def change(prompt=""):
+                raw = json.loads((fdir / "state.json").read_text())  # raw-state-ok
+                raw["requests"][0]["status"] = "done"
+                (fdir / "state.json").write_text(json.dumps(raw))  # raw-state-ok
+                return "yes"
+
+            clean = {k: None for k in os.environ if k in AGENT_VARS or k.startswith("CODEX_")}
+            stdin = types.SimpleNamespace(isatty=lambda: True, readline=lambda: "")
+            with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.input", change):
+                r = self.st("adopt", env=clean, fdir=fdir)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("changed while you were asked", r.stderr)
+            self.assertTrue(flowy_statefile.is_foreign(fdir))

@@ -499,11 +499,21 @@ def _planner_running(run_dir: pathlib.Path) -> str | None:
     return None
 
 
+def _foreign_refusal(st: dict) -> str:
+    """The adopt line when the feature was committed on another device (nothing is written or spawned), else ""."""
+    d = st.get("_dir")
+    if d and (pathlib.Path(d) / "state.json").exists() and flowy_statefile.is_foreign(pathlib.Path(d)):
+        return flowy_statefile.adopt_line(pathlib.Path(d))
+    return "adopt the feature first" if st.get("_foreign") else ""
+
+
 def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, str]:
     """Start a plan-only session for request rid: (session id, "") or (None, why).
 
     One runs per feature. It is never recorded as the orchestrator; <F>/.run/plan-<rid>.session ("pending" until the
     spawn returns) tells one to leave the request to it."""
+    if why := _foreign_refusal(st):
+        return None, why
     repo = st.get("repo")
     if not repo:
         return None, "the feature has no repo"
@@ -540,6 +550,8 @@ def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, st
 
 def spawn_pr_fixer(ws: str, st: dict, n: str, *, run=subprocess.run) -> tuple[str | None, str]:
     """Start a top-level /flowy-pr-fixer session for task n: (session id, "") or (None, why)."""
+    if why := _foreign_refusal(st):
+        return None, why
     repo, pr = st.get("repo"), ((st.get("tasks") or {}).get(n) or {}).get("pr")
     if not repo:
         return None, "the feature has no repo"
