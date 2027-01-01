@@ -57,11 +57,10 @@ def _sub(section, head):
 
 
 class DocsTest(unittest.TestCase):
-    def test_pilot_record_has_the_771_run_with_a_verdict_and_issues(self):
-        import re
+    def _pilot_section(self, heading):
         text = (ROOT / "docs" / "measurements" / "720-coordinator-pilot.md").read_text()
-        self.assertEqual(text.count("\n## #771 run"), 1)
-        section = text.split("\n## #771 run", 1)[1].split("\n## ", 1)[0]
+        self.assertEqual(text.count("\n" + heading), 1)
+        section = text.split("\n" + heading, 1)[1].split("\n## ", 1)[0]
         for head in ("### What ran", "### Exercises", "### Manual steps",
                      "### Failed or blocked tasks", "### Open gaps", "### Verdict"):
             self.assertIn("\n" + head, section)
@@ -70,6 +69,30 @@ class DocsTest(unittest.TestCase):
                          ["kill -9", "wait --any", "PR fix round", "cleanup"])
         for r in rows:
             self.assertIn(r[1], ("ran", "did not run"))
+        return section, rows
+
+    def _check_pilot_gaps(self, section):
+        import re
+        gaps = _table_rows(_sub(section, "### Open gaps"))[1:]
+        for r in gaps:
+            self.assertRegex(r[-1], r"#\d+")
+        if not gaps:
+            self.assertIn("none", [l.strip() for l in _sub(section, "### Open gaps").splitlines()])
+
+    def test_pilot_record_has_the_771_rerun_with_a_verdict(self):
+        section, rows = self._pilot_section("## #771 rerun")
+        lines = [l.strip() for l in _sub(section, "### Verdict").splitlines()]
+        found = [l for l in lines if l in ("`go`", "`fix`")]
+        self.assertEqual(len(found), 1)
+        if found[0] == "`go`":
+            for r in rows:
+                self.assertEqual(r[1], "ran")
+                self.assertEqual(r[2].strip("` "), "passed")
+        self._check_pilot_gaps(section)
+
+    def test_pilot_record_has_the_771_run_with_a_verdict_and_issues(self):
+        import re
+        section, rows = self._pilot_section("## #771 run")
         verdict = _sub(section, "### Verdict")
         lines = [l.strip() for l in verdict.splitlines()]
         found = [l for l in lines if l in ("`go`", "`fix`")]
@@ -78,9 +101,7 @@ class DocsTest(unittest.TestCase):
             for r in rows:
                 self.assertEqual(r[1], "ran")
                 self.assertEqual(r[2].strip("` "), "passed")
-        gaps = _table_rows(_sub(section, "### Open gaps"))[1:]
-        for r in gaps:
-            self.assertRegex(r[-1], r"#\d+")
+        self._check_pilot_gaps(section)
         self.assertTrue(any("flowy_tick_spec" in l and re.search(r"#\d+", l)
                             for l in section.splitlines()))
 
