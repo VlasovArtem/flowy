@@ -542,6 +542,38 @@ class DocsTest(unittest.TestCase):
                      "flowy-portable fix", "flowy-state <feature> adopt"):
             self.assertIn(word, section)
 
+    def test_coordinator_docs_name_the_stage_a_commands(self):
+        import re
+
+        usage = (BIN / "flowy-state").read_text()
+        m = re.search(r'"(pr_round)"\?:\{[^}]*"(ci)"\?:bool\}', usage)
+        self.assertIsNotNone(m, "usage text has no pr_round form with a ci key")
+        pr_round, ci_key = m.group(1), m.group(2)
+        self.assertRegex(usage, r"\n\s+close \[--task <n>\]")
+        self.assertRegex(usage, r"\n\s+cleanup --auto")
+
+        def section(text, head):
+            start = text.find(head)
+            if start == -1:
+                return ""
+            end = text.find("\n## ", start + len(head))
+            return text[start:end if end != -1 else len(text)]
+
+        coord = (ROOT / "docs" / "coordinator.md").read_text()
+        runtime = (ROOT / "docs" / "runtime.md").read_text()
+        sec9 = section(coord, "## 9. Plans, PR rounds, close and cleanup")
+        engine = section(runtime, "## Coordinator engine")
+        self.assertTrue(sec9, "coordinator.md has no section 9")
+        self.assertTrue(engine)
+        for name, text in (("coordinator.md section 9", sec9), ("runtime.md", engine)):
+            for needle in (pr_round, '"%s"' % ci_key, "plan_hash", "0_plan.md", "close --task",
+                           "cleanup --auto", "stop-<n>-a<k>"):
+                self.assertIn(needle, text, "%s lacks %s" % (name, needle))
+        self.assertNotIn("`close`, `cleanup` and the tick commands are refused", engine)
+        self.assertNotIn("a close input is a follow-up", engine)
+        self.assertNotIn("-> a PR round (`task.pr_open", coord)
+
+
 class BoardSkillTest(unittest.TestCase):
     """Task 11: under agterm the skills wait on the board (ADR 0017)."""
 
