@@ -1354,6 +1354,21 @@ class ControlCallsTest(unittest.TestCase):
     def done(self, code, out="", err=""):
         return subprocess.CompletedProcess([], code, out, err), ""
 
+    def test_a_close_task_answer_waits_as_long_as_the_close_dialog(self):
+        import agterm
+        from screens import answer, close
+        ok = subprocess.CompletedProcess([], 0, "ok\n", "")
+        with mock.patch.object(agterm, "run_flowy_state", autospec=True, return_value=ok) as run:
+            self.assertEqual(answer.record_answer(self.st, "dep-3", "close task 3"), ("ok", ""))
+            self.assertEqual(run.call_args.kwargs.get("timeout"), close.TIMEOUT)
+            self.assertEqual(close.TIMEOUT, 600)
+            run.reset_mock()
+            self.assertEqual(answer.record_answer(self.st, "q-1-1", "yes"), ("ok", ""))
+            self.assertNotIn("timeout", run.call_args.kwargs)  # the default of run_flowy_state: 60 s
+            run.reset_mock()
+            answer.record_answer(self.st, "dep-3", "drop dependency")
+            self.assertNotIn("timeout", run.call_args.kwargs)
+
     def test_pause_results(self):
         import task_page
         cases = (("ok", self.done(0, "ok\n"), "information", ("task 1 paused",)),

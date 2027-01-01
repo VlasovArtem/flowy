@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import subprocess
 
 from rich.text import Text
@@ -16,13 +17,16 @@ import agterm
 import flowy_events  # agterm puts bin/ on sys.path
 import flowy_task_view as tv
 
+from . import close
 from .confirm import HINT, ButtonRow
 
 
 def record_answer(st: dict, need_id: str, text: str) -> tuple[str | None, str]:
     """Record the answer: (the text as stored, "") or (None, why). Blocks: call from a thread worker."""
     try:
-        done = agterm.run_flowy_state(pathlib.Path(st["_dir"]), "answer", need_id, "--", text)
+        closing = re.fullmatch(r"dep-([0-9]+)", need_id) and text.strip() == f"close task {need_id[4:]}"
+        done = agterm.run_flowy_state(pathlib.Path(st["_dir"]), "answer", need_id, "--", text,
+                                      **({"timeout": close.TIMEOUT} if closing else {}))
     except subprocess.TimeoutExpired:
         return None, "timeout"
     except (OSError, ValueError) as e:

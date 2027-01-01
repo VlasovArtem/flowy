@@ -620,8 +620,13 @@ def feature_pr_command(cmd, ctx, state):
 
 def cleanup(cmd, ctx, state):
     """`what: session`: close the task's agterm sessions in a background helper (Popen and forget; nothing waits for
-    agtermctl). Outside agterm there is nothing to close. `worktree` is task 10."""
+    agtermctl). Outside agterm there is nothing to close. `worktree` is only logged: worktrees are removed by
+    `flowy-state cleanup`, never by the coordinator."""
     n = str(cmd.get("task"))
+    if cmd.get("what") == "worktree":
+        ctx.log(f"cleanup {cmd.get('id')}: worktrees are removed by `flowy-state <feature> cleanup` "
+                "(the board's pass), never by the coordinator")
+        return
     if cmd.get("what") != "session":
         ctx.log(f"cleanup {cmd.get('id')}: {cmd.get('what')} is not implemented yet, dropped")
         return

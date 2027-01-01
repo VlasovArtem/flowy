@@ -399,7 +399,9 @@ class NotYetTest(CommandsCase):
         done = flowy_commands.run_all(commands, self.ctx, state())
         self.assertEqual(done, ["p.c1", "p.c2"])
         self.assertEqual(len(self.lines), 2)
-        self.assertIn("not implemented", self.lines[0])
+        self.assertIn("flowy-state", self.lines[0])
+        self.assertIn("cleanup", self.lines[0])
+        self.assertNotIn("not implemented", self.lines[0])
         self.assertIn("unknown type", self.lines[1])
         self.assertEqual(self.runner.started, [])
 
