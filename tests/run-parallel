@@ -606,6 +606,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
         "RunParallelTest.test_budget_for",
         "RunParallelTest.test_classify_zero_tests_is_error",
         "RunParallelTest.test_default_jobs",
+        "ReportTest.*",
         "RunParallelTest.test_runner_is_executable",
         "RunParallelTest.test_scheduling_orders_every_supplied_fixture",
         "RunParallelTest.test_suite_inventories_are_disjoint_and_cover_discovery",
@@ -812,6 +813,16 @@ def default_jobs():
     if os.environ.get("GITHUB_ACTIONS"):
         return min(2 * cpus, 16)
     return min(max(cpus - 1, 2), 16)
+
+
+def parse_log(text):
+    """(results, seconds, over_budget) of a saved CI job log; ValueError(reason) when it cannot be trusted."""
+    return {}, {}, []  # not implemented
+
+
+def write_report(path, source, results, seconds, over_budget):
+    """Write the JSON report of a run or log by temp file and rename; False (message on stderr) when it cannot be written."""
+    return False
 
 
 def classify(log_text, returncode):
@@ -1036,7 +1047,11 @@ def main():
     parser.add_argument("--timeout", type=finite_float(0, True), default=600.0, help="seconds per file")
     parser.add_argument("--budget", type=finite_float(0, False), default=DEFAULT_BUDGET,
                         help="fail a file or shard over this many seconds (times CI_BUDGET_FACTOR in CI; BUDGET_OVERRIDES win)")
+    parser.add_argument("--json", metavar="FILE", help="write per-process results and seconds as JSON")
+    parser.add_argument("--from-log", metavar="LOG", help="read a saved CI job log instead of running tests (needs --json)")
     args = parser.parse_args()
+    if args.from_log:
+        return 1  # not implemented
     if args.shard:
         return run_shard(args.names[0], args.shard, args.only)
 
