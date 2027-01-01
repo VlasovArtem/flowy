@@ -220,10 +220,6 @@ def _matches(value, schema, root):
     return True
 
 
-def check_data(type_, data):
-    """Raise EventError unless `data` breaks no rule of `type_` in the 1.1 schema. Not implemented yet."""
-
-
 def validate_action(event, feature, parse_pr, github_repo):
     """Raise EventError unless `event` is a valid 1.1 envelope of `feature`."""
     check_strings(event)
