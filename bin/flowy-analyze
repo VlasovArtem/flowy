@@ -414,13 +414,45 @@ def test_file_finding(name, files, root):
             return f"'Tests first' row {name} is in Go package {pkg}, which has no _test.go row in Files"
         return None
     parts = name.split(".")
+
+    def is_package(folder):
+        init = folder + "/__init__.py"
+        return probe(init, pathlib.Path.is_file) or (init in files and "delete" not in files[init])
+
+    def full_id(file_path, k):
+        folders = file_path.split("/")[:-1]
+        count = 0
+        while count < len(folders):
+            folder = "/".join(folders[:len(folders) - count])
+            if not folders[len(folders) - count - 1].isidentifier() or not is_package(folder):
+                break
+            count += 1
+        if count <= k - 1:
+            return None
+        return ".".join(folders[len(folders) - count:] + parts[k - 1:])
+
+    def leaves_out(file_path, fid):
+        return f"'Tests first' row {name} leaves out the package of {file_path}; write {fid}"
+
     for k in range(len(parts) - 1, 0, -1):
         path = "/".join(parts[:k]) + ".py"
-        in_files = any(f == path or f.endswith("/" + path) for f in files)
-        if in_files:
+        matched = sorted(f for f in files if f == path or f.endswith("/" + path))
+        if matched:
+            ids = [full_id(f, k) for f in matched]
+            if all(ids):
+                return leaves_out(matched[0], ids[0])
             return None
         if probe(path, pathlib.Path.is_file):
             return f"'Tests first' row {name} is in {path}, which is not in Files"
+        if root:
+            try:
+                found = sorted(p.relative_to(root).as_posix()
+                               for pat in ("*/" + path, "*/*/" + path) for p in root.glob(pat))
+            except OSError:
+                found = []
+            ids = [full_id(f, k) for f in found]
+            if found and all(ids):
+                return leaves_out(found[0], ids[0])
     if len(parts) >= 3 and probe(parts[0], pathlib.Path.is_dir):
         return f"'Tests first' row {name} names a test file that does not exist and is not in Files"
     return None

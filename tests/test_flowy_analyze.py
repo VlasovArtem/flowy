@@ -398,6 +398,45 @@ RAISED: two paths
         with self.subTest("one candidate outside a package"):
             clean(with_files(("scripts/test_a.py", "new")), "test_a.T.test_one")
 
+    def test_refuses_a_test_name_without_its_package(self):
+        base = self.module_row_repo()
+        write(self.repo, "tests/__init__.py", "")
+        write(self.repo, "tests/sub/__init__.py", "")
+        write(self.repo, "tests/test_e.py", "")
+        write_state(self.feat, {"tasks": {"1": {"stage": "todo"}}})
+
+        def files(*rows):
+            extra = "".join(f"| `{r}` | new | x |\n" for r in rows)
+            return base.replace("| `src/a.py` | changed | x |\n", "| `src/a.py` | changed | x |\n" + extra)
+
+        def fails(task, name, full):
+            rc, out, failed = self.rows_about_tests(task, name)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(len(failed), 1, out)
+            self.assertTrue(failed[0].startswith("FAIL task 1: "), out)
+            self.assertIn(full, failed[0])
+
+        def clean(task, name):
+            rc, out, failed = self.rows_about_tests(task, name)
+            self.assertEqual((rc, failed), (0, []), out)
+
+        with self.subTest("short name"):
+            fails(base, "test_a.T.test_one", "tests.test_a.T.test_one")
+        with self.subTest("full id"):
+            clean(base, "tests.test_a.T.test_one")
+        with self.subTest("nested packages"):
+            task = files("tests/sub/test_b.py")
+            for name in ("test_b.T.t", "sub.test_b.T.t"):
+                fails(task, name, "tests.sub.test_b.T.t")
+        with self.subTest("folder not a package"):
+            clean(files("tests/e2e/test_c.py"), "test_c.T.t")
+        with self.subTest("new package"):
+            fails(files("pkg/__init__.py", "pkg/test_d.py"), "test_d.T.t", "pkg.test_d.T.t")
+        with self.subTest("not in Files"):
+            fails(base, "test_e.T.t", "tests.test_e.T.t")
+        with self.subTest("one candidate outside a package"):
+            clean(files("scripts/test_a.py"), "test_a.T.test_one")
+
     def test_test_file_not_in_files(self):
         def with_files(*rows):
             extra = "".join("| `{}` | {} | x |\n".format(*r.split(" | ")) for r in rows)
