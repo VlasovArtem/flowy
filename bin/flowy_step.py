@@ -29,7 +29,9 @@ and the input counts as handled. A scheduled start that fails also closes its re
 
 Cost and budget: the loop must keep `coordinator.cost` (`{"total": usd}` or `{"error": why}`) up to date. When
 `budget_usd` is set and there is no readable cost, automatic starts stop and a `budget` need is raised (the rule of
-`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at.
+`flowy_schedule.budget_stop`); requests still start. Without `budget_usd` the cost is not looked at. `budget_usd`
+changes through the state-change op `budget`; the loop refreshes `coordinator.cost` with `flowy_route.feature_cost`
+before `recover` and before each step while a budget is set or the input sets one.
 
 Clocks and ids: `now` must be a naive ISO time (no offset); a time with an offset raises ValueError in `step`,
 `due_inputs` and `recover`, and a stored `due` that is not naive or not readable counts as due. Ids built from
@@ -137,6 +139,7 @@ class _Run:
         self.commands = []
         self.reply = None  # (ok, reason) of the outcome command, emitted last
         self.value = None  # what the caller prints when the input is accepted (the id of a new request)
+        self.events = []  # the flow events of the accepted results and answers, for events.jsonl
 
     def eid(self, n):
         """The id the flow events of task n get: the input id, or `<input id>-s<n>` for a task it did not name."""
@@ -208,6 +211,7 @@ def _decide(run, n, task, event):
     """Apply one flow event to the stored flow of the task, as `flowy-state decide` does."""
     stored = task["flow"]
     flow, config = _flow_of(stored), stored.get("config")
+    valid = True  # False: the event data was invalid, so the event is not a normal flow event and is not logged
     try:
         flowy_flow.check(flow, config)
     except ValueError as exc:
@@ -216,11 +220,13 @@ def _decide(run, n, task, event):
         new, actions = flowy_flow.decide(flow, event, config)
     except (ValueError, RecursionError):
         new, actions = dict(flow, step="blocked", reason="invalid event data", open=[]), []
+        valid = False
     new["config"] = config
     if new["step"] in ("blocked", "failed"):
         new["before"] = flow
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     run.commit(n, task, stored, new, actions, skip=event["action"])
+    return valid
 
 
 def _flow_event(run, n, typ, action, data):
@@ -248,7 +254,9 @@ def _on_result(run):
         return _ignore(run, n, task, "the flow is not active for this attempt")
     if not any(a.get("id") == data["action"] for a in task["flow"].get("open", [])):
         return _ignore(run, n, task, "the action is not open")
-    _decide(run, n, task, _flow_event(run, n, data["type"], data["action"], data.get("data", {})))
+    event = _flow_event(run, n, data["type"], data["action"], data.get("data", {}))
+    if _decide(run, n, task, event):
+        run.events.append(event)
 
 
 def _on_answer(run):
@@ -261,7 +269,9 @@ def _on_answer(run):
         return _ignore(run, n, task, "the flow is not active for this attempt", reply=True)
     if _waiting(task["flow"]) != data["action"]:
         return _ignore(run, n, task, "no answer is expected", reply=True)
-    _decide(run, n, task, _flow_event(run, n, "answered", data["action"], {"answer": data["text"]}))
+    event = _flow_event(run, n, "answered", data["action"], {"answer": data["text"]})
+    if _decide(run, n, task, event):
+        run.events.append(event)
     run.outcome(True)
 
 
@@ -586,6 +596,13 @@ def _op_sync(run, data):
     _feature_pr(run)  # a failed or timed out update is tried again
 
 
+def sync_wanted(state):
+    """A sync has work: a task with a PR to poll, or a feature PR to open or update."""
+    tasks = state.get("tasks") or {}
+    return (any(isinstance(t, dict) and _pollable(t) for t in tasks.values())
+            or _feature_pr_wanted(state))
+
+
 def _op_feature(run, data):
     values = data.get("set")
     if not (isinstance(values, dict) and values and set(values) <= set(FEATURE_KEYS)):
@@ -663,7 +680,25 @@ def _op_config(run, data):
     run.state.setdefault("coordinator", {})["config"] = config
 
 
-OPS = {"config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+def _op_budget(run, data):
+    """Set `budget_usd` (a finite number) or clear it (null)."""
+    value = data.get("budget")
+    if "budget" not in data or not (value is None or (type(value) in (int, float) and abs(value) < float("inf"))):
+        _reject("budget needs a number or null")
+    run.state["budget_usd"] = None if value is None else float(value)
+
+
+def _op_init(run, data):
+    """`init --budget` and a config refresh in one transition: the config first (it may be refused), then the budget."""
+    if "config" in data:
+        _op_config(run, data)
+        if run.reply is not None:
+            return
+    if "budget" in data:
+        _op_budget(run, data)
+
+
+OPS = {"init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
@@ -731,7 +766,10 @@ def _on_pr_state(run):
     if (task.get("pr") != data["pr"] or task.get("stage") in TERMINAL or task.get("pr_state") == obs
             or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
         return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
+    was_closed = isinstance((task.get("pr_state") or {}), dict) and (task.get("pr_state") or {}).get("state") == "closed"
     task.update(pr_state=obs, updated=run.now, pr_open=False)
+    if obs["state"] == "closed" and was_closed and task.get("stage") == "failed":
+        return  # still closed (only CI or comments changed): the stop was raised on entry
     if obs["state"] == "merged":
         _end_flow(run, n, task)
         task["stage"] = "merged"
@@ -739,6 +777,8 @@ def _on_pr_state(run):
     elif obs["state"] == "closed":  # the note that `flowy-state sync` writes and the scheduler refuses
         _end_flow(run, n, task)
         task.update(stage="failed", note=f"PR #{data['pr']} closed unmerged")
+        run.need(n, {"id": f"stop-{n}-a{task.get('attempt', 0)}", "task": n, "since": run.now,
+                     "text": f"task {n} failed: PR #{data['pr']} closed unmerged"})
     else:  # a round is wanted: it starts now, or when the flow is done
         task["pr_open"] = obs["ci"] == "failed" or obs["unresolved"] > 0
 
@@ -936,6 +976,8 @@ def _pr_rounds(run):
         if task.get("stage") in TERMINAL + ("failed",) or task.get("stage") == "blocked":
             task["pr_open"] = False
         elif stored is not None and stored.get("step") == "done" and stored.get("pr"):
+            if flowy_schedule.budget_stop(_budget(run.state), _cost(run.state)) is not None:
+                continue  # an automatic start: the round stays pending (and the budget need open) until the budget allows it
             rnd = (stored.get("pr_round") or {}).get("round", 0) + 1
 
             def start(n=n, task=task, rnd=rnd):
@@ -1085,10 +1127,11 @@ def _task_over(task):
     return task.get("stage") in TERMINAL + ("failed",) or flow is None or flow.get("step") in ENDED
 
 
-def recover(state, facts, now):
+def recover(state, facts, now, events=None):
     """Apply `recovery`: the results found are recorded through `step` (one synthetic `result` input each, id
     `recover-<action>`; each action is tried once, so a flow that does not close its action cannot loop), the
-    relaunches, stops and cleanups go to the outbox. Returns (state', new commands)."""
+    relaunches, stops and cleanups go to the outbox. Returns (state', new commands).
+    `events`, when given, receives the flow events of an accepted result or answer (the coordinator logs them)."""
     _parse(now)
     state, commands, tried = deepcopy(state), [], set()
     while True:
@@ -1102,7 +1145,7 @@ def recover(state, facts, now):
                  "feature": state.get("feature"), "task": row["task"], "attempt": task.get("attempt", 0),
                  "ts": now, "data": {"action": row["action"], "type": row["type"],
                                      "data": dict(row["data"], recovered=True)}}
-        state, made = step(state, event, now)
+        state, made = step(state, event, now) if events is None else step(state, event, now, events=events)
         commands += made
     for row in rows:
         n, action = row["task"], row["action"]
@@ -1123,6 +1166,9 @@ def recover(state, facts, now):
             commands.append({"id": f"recover-poll-{n}-{task['pr']}", "type": "poll-pr", "task": n, "pr": task["pr"]})
     if _feature_pr_wanted(state):
         commands.append({"id": "recover-feature-pr", "type": "feature-pr", "task": _feature_pr_task(state)})
+    run = _Run(state, {"id": "recover-needs", "type": "state-change"}, now)  # the budget need follows the fresh cost
+    _apply_needs(run)
+    commands += run.commands
     seen = set()
     commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
     _outbox_add(state, commands)
@@ -1174,8 +1220,10 @@ def _close_sessions(old, run):
                                  "what": "session"})
 
 
-def step(state, input, now):  # noqa: A002 (the name of docs/coordinator.md)
-    """Handle one input. Returns (new state, new commands); neither argument is changed."""
+def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordinator.md)
+    """Handle one input. Returns (new state, new commands); neither argument is changed.
+
+    `events`, when given, receives the flow events of an accepted result or answer (the coordinator logs them)."""
     if not isinstance(state, dict):
         _reject("state is not an object")
     if not _text(now):
@@ -1199,4 +1247,6 @@ def step(state, input, now):  # noqa: A002 (the name of docs/coordinator.md)
     coord["seq"] = coord.get("seq", 0) + 1
     run.state["updated"] = now
     _outbox_add(run.state, run.commands)
+    if events is not None:
+        events.extend(run.events)
     return run.state, run.commands

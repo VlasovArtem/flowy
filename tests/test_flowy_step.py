@@ -910,8 +910,17 @@ class PrStateTest(unittest.TestCase):
         self.assertEqual((stage_of(new, 1), kinds(commands, "feature-pr")), ("merged", []))
 
     def test_a_closed_pull_request_fails_the_task_by_the_existing_rule(self):
-        new, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
+        new, commands = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
         self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["note"]), ("failed", "PR #44 closed unmerged"))
+        need = {"id": "stop-1-a1", "task": "1", "since": NOW, "text": "task 1 failed: PR #44 closed unmerged"}
+        self.assertEqual(new["needs"], [need])
+        self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+        self.assertEqual(len(kinds(commands, "notify")), 1)
+
+    def test_a_ci_change_on_a_closed_pull_request_raises_no_second_stop(self):
+        first, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
+        second, commands = step(first, pr_state("pr-1-44-bb", "closed", "passed"), "2027-01-01T00:05:00")
+        self.assertEqual((second["needs"], kinds(commands, "notify")), (first["needs"], []))
 
     def test_a_failed_ci_starts_a_pr_round(self):
         new, commands = step(done_state(), pr_state("pr-1-44-aa", ci="failed"), NOW)
@@ -970,6 +979,27 @@ class PrStateTest(unittest.TestCase):
         state["tasks"]["1"]["flow"] = done
         _, commands = poke(state, "sc-later")
         self.assertEqual(kinds(commands, "launch"), [])  # one round per observation
+
+    def test_a_round_waits_for_the_budget_and_starts_when_it_allows(self):
+        state = done_state()
+        state["budget_usd"] = 10.0
+        state["stage"] = "in-progress"
+        state["tasks"]["2"] = {"stage": "todo", "attempt": 0}  # a ready task: the budget need has work to stop
+        state["coordinator"] = {"cost": {"total": 20.0}}
+        state, commands = step(state, pr_state("pr-1-44-aa", ci="failed"), NOW)
+        self.assertEqual((kinds(commands, "launch"), state["tasks"]["1"]["attempt"], state["tasks"]["1"]["pr_open"]),
+                         ([], 1, True))
+        self.assertIn("budget", [n["id"] for n in state["needs"]])
+        state, commands = step(state, change("sc-b", op="budget", budget=100), NOW)
+        self.assertIn("pr-fix", [c["kind"] for c in kinds(commands, "launch")])
+        self.assertFalse(state["tasks"]["1"]["pr_open"])
+
+    def test_init_applies_the_config_and_the_budget_in_one_transition(self):
+        state = state_with()
+        state["budget_usd"] = 1.0
+        state["coordinator"] = {"cost": {"total": 5.0}}
+        state, _ = step(state, change("sc-i", op="init", budget=None, config=CONFIG), NOW)
+        self.assertIsNone(state["budget_usd"])
 
     def test_a_paused_task_keeps_its_open_round(self):
         flow = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
@@ -1037,6 +1067,28 @@ class StateChangeTest(unittest.TestCase):
     def test_an_answer_for_no_need_is_refused_in_the_outcome(self):
         _, commands = step(state_with(), change("sc-1", op="answer", id="nope", text="x"), NOW)
         self.assertEqual([(c["type"], c["ok"]) for c in commands], [("outcome", False)])
+
+    def test_budget_sets_budget_usd_and_refuses_a_value_that_is_not_a_number(self):
+        state = feature_state({1: {}})
+        state["coordinator"]["cost"] = {"total": 20.0}
+        try:
+            new, commands = step(state, change("sc-b1", op="budget", budget=10), NOW)
+        except ValueError as e:
+            self.fail(f"op budget refused: {e}")
+        self.assertEqual(new["budget_usd"], 10.0)
+        self.assertEqual([n["id"] for n in new["needs"]], ["budget"])
+        self.assertEqual(launched(commands), [])
+        try:
+            new, commands = step(new, change("sc-b2", op="budget", budget=None), NOW)
+        except ValueError as e:
+            self.fail(f"op budget refused: {e}")
+        self.assertIsNone(new["budget_usd"])
+        self.assertEqual(new["needs"], [])
+        self.assertEqual(launched(commands), [("1", "branch")])
+        for name, data in (("string", {"budget": "10"}), ("bool", {"budget": True}),
+                           ("nan", {"budget": float("nan")}), ("missing", {})):
+            with self.subTest(name), self.assertRaises(ValueError):
+                step(state, change("sc-b3", op="budget", **data), NOW)
 
     def test_release(self):
         state = feature_state({1: {"stage": "merged"}, 2: {"stage": "released"}, 3: {"stage": "closed"}})
@@ -1406,6 +1458,55 @@ class IdsAndClockTest(unittest.TestCase):
         state, _ = started()
         state["coordinator"]["timers"][0]["due"] = aware  # a stored due that is not naive still fires
         self.assertEqual(len(due_inputs(state, NOW)), 1)
+
+
+class FlowEventsTest(unittest.TestCase):
+    """`events` of step and recover: the flow events of the accepted results and answers (task 3 of #720)."""
+
+    def test_only_an_accepted_result_or_answer_gives_an_event(self):
+        state, _ = started()
+        waiting, _ = QuestionTest().waiting()
+        broken = feature_state({2: {"attempt": 1, "stage": "implementation",
+                                    "flow": {"task": "2", "attempt": 1, "step": "tests", "count": 1,
+                                             "open": [{"id": "b.0", "kind": "tests", "status": "started",
+                                                       "timeout": 30}], "config": CONFIG}}})
+        accepted, _ = step(state, result("t1-a1-aa", "req-1.0", "branch-ready"), NOW)
+        cases = (
+            ("accepted result", state, result("t1-a1-aa", "req-1.0", "branch-ready"),
+             [{"v": "1.1", "id": "t1-a1-aa", "task": "1", "attempt": 1, "type": "branch-ready",
+               "action": "req-1.0", "data": {}, "producer": {"role": "coordinator"}, "ts": NOW}]),
+            ("accepted answer", waiting, inp("answer", "a1", action="i.0", k=1, text="the shared one"),
+             [{"id": "a1", "task": "1", "attempt": 1, "type": "answered", "action": "i.0",
+               "data": {"answer": "the shared one"}}]),
+            ("another attempt", state, result("r1", "req-1.0", "branch-ready", attempt=0), []),
+            ("action not open", state, result("r2", "req-1.9", "branch-ready"), []),
+            ("answer nothing waits for", state, inp("answer", "a2", action="i.0", k=1, text="x"), []),
+            ("replay", accepted, result("t1-a1-aa", "req-1.0", "branch-ready"), []),
+            ("request", state, request("req-2", "retry", task=1), []),
+            ("state-change", state, change("sc-1", op="stage", stage="in-progress"), []),
+            ("broken stored flow", broken, dict(result("t2-a1-aa", "b.0", "tests-written"), task="2"), []))
+        for name, before, event, want in cases:
+            with self.subTest(name):
+                out = []
+                got = step(before, event, NOW, events=out)
+                self.assertEqual(got, step(before, event, NOW))
+                self.assertEqual(len(out), len(want), out)
+                for have, expected in zip(out, want):
+                    self.assertEqual({k: have.get(k) for k in expected}, expected)
+        with self.subTest("without events"):
+            self.assertEqual(step(state, result("t1-a1-aa", "req-1.0", "branch-ready"), NOW),
+                             step(state, result("t1-a1-aa", "req-1.0", "branch-ready"), NOW, events=[]))
+
+    def test_recover_gives_the_event_of_each_recorded_result(self):
+        state = RecoveryTest().running()
+        facts = {"c.0": {"claim": True, "alive": False, "result": {"type": "checks-passed", "data": {}}, "age": 5},
+                 "c.1": {"claim": True, "alive": True, "result": None, "age": 1}}
+        out = []
+        got = recover(state, facts, NOW, events=out)
+        self.assertEqual(got, recover(state, facts, NOW))
+        self.assertEqual([(e["id"], e["type"], e["action"]) for e in out],
+                         [("recover-c.0", "checks-passed", "c.0")])
+        self.assertIs(out[0]["data"].get("recovered"), True)
 
 
 if __name__ == "__main__":

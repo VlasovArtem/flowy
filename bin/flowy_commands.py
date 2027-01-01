@@ -14,7 +14,10 @@ reports through the inbox). Tests pass a fake runner.
             used, and does not stop.
   stop      start `flowy-exec stop <feature dir> <task> <action>`.
   outcome   write outcome/<input>.json by rename; the same content twice is fine.
-  notify    the need is already in state.json: one line in the log. No message is sent from here (not built).
+  notify    the need is already in state.json: one line in the log, then start
+            `python -I flowy_commands.py notify <feature dir> <title> <body>` and forget it (one desktop or agterm
+            notification through `flowy_notify.send`, as `flowy-state` sends for a new need; `FLOWY_NOTIFY=off`
+            starts nothing); the log line stays.
   poll-pr   start `python -I flowy_commands.py poll-pr <feature dir> <task> <pr>` and forget it. The helper runs
             `gh` with a time limit and writes one `pr-state` input; on any failure it writes nothing, logs one line and
             exits 1, and the next poll retries (docs/coordinator.md section 4).
@@ -52,7 +55,7 @@ EXEC = BIN / "flowy-exec"
 
 
 def helper_of(argv):
-    """`poll-pr` or `feature-pr` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
+    """`poll-pr`, `feature-pr`, `close-session` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
     argv = [str(a) for a in argv]
     return argv[3] if len(argv) > 3 and argv[2].endswith("flowy_commands.py") else None
 
@@ -74,7 +77,7 @@ class Runner:
             if log:
                 out.close()
         self.children.append(child)
-        if helper_of(argv):
+        if helper_of(argv) not in (None, "notify"):  # a notification gives no inbox result: it never keeps the loop busy
             self.helpers.append((child, helper_of(argv)))
         return child.pid
 
@@ -280,6 +283,13 @@ def notify(cmd, ctx, state):
     need = cmd.get("need")
     need = need if isinstance(need, dict) else {}
     ctx.log(f"notify {need.get('id')}: {need.get('text')}")
+    if isinstance(need.get("id"), str) and os.environ.get("FLOWY_NOTIFY") != "off":
+        title = f"{state.get('feature')} needs you"
+        body = str(need.get("text") or need["id"])[:200]
+        try:
+            start_helper(ctx, ctx.fdir / "notify.log", "notify", str(ctx.fdir), title, body)
+        except OSError as exc:
+            ctx.log(f"notify {cmd.get('id')}: cannot start the helper: {exc}")
 
 
 class PollError(Exception):
@@ -509,7 +519,7 @@ def feature_pr(fdir, run=None):
 
 
 def main(argv):
-    """`poll-pr <feature dir> <task> <pr>` or `feature-pr <feature dir>`. Exit 0 done, 1 failed (one line on stderr;
+    """`poll-pr <feature dir> <task> <pr>`, `feature-pr <feature dir>` or `notify <feature dir> <title> <body>`. Exit 0 done, 1 failed (one line on stderr;
     the state is unchanged and the next poll retries), 2 bad arguments."""
     try:
         if len(argv) == 4 and argv[0] == "poll-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit():
@@ -522,8 +532,15 @@ def main(argv):
                 what = "done"
             except Exception as exc:  # noqa: BLE001  (a close never fails the helper)
                 what = f"not closed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
+        elif len(argv) == 4 and argv[0] == "notify":
+            import flowy_notify
+            try:
+                flowy_notify.send(pathlib.Path(argv[1]), [(argv[2], argv[3])])
+                what = "sent"
+            except (Exception, SystemExit) as exc:  # noqa: BLE001  (a bad workspace config exits; never fail the helper)
+                what = f"not sent: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         else:
-            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task>",
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | notify <feature dir> <title> <body>",
                   file=sys.stderr)
             return 2
     except PollError as exc:

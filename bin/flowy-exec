@@ -42,7 +42,8 @@ the action runs without one, with one line in tick.log. All calls of `agtermctl`
   flowy-exec view <action folder> <wrapper pid> <wrapper start time>
       What the companion runs: print output.log as it grows until the wrapper is gone. Always exits 0.
 Tests only: $FLOWY_EXEC_LIMIT_AFTER=<path> starts the time limit when that file exists.
-Standard library only; it does not import flowy_step."""
+Standard library only; it imports flowy_wake (and flowy_step) only after a result is delivered, to start a stopped
+coordinator (ADR 0079)."""
 import json, math, os, pathlib, re, signal, stat, subprocess, sys, threading, time
 
 sys.dont_write_bytecode = True
@@ -411,6 +412,11 @@ def report_action(fdir, cmd, grace, held):
         say(f"flowy-exec: not reported: {exc}", err=True)
         return 1
     say(f"REPORTED {event['id']} {type_}")
+    try:  # a stopped coordinator starts again for the result just delivered (no limit; ADR 0079)
+        import flowy_wake
+        flowy_wake.wake(fdir)
+    except Exception as exc:
+        say(f"flowy-exec: coordinator not woken: {exc}", err=True)
     return 0
 
 

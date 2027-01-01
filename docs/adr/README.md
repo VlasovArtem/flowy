@@ -82,6 +82,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0076](0076-shared-and-local-feature-data.md) | Keep machine values of a feature in state.local.json and resolve the repo at read time | Accepted | structure |
 | [0077](0077-portable-paths-in-records.md) | Write paths in shared records as tokens or ~ | Accepted | structure |
 | [0078](0078-release-only-a-green-origin-main.md) | Release only a green origin/main commit and publish the GitHub Release | Accepted | structure |
+| [0079](0079-wake-the-coordinator-and-the-orchestrator.md) | Start a stopped coordinator from its producers and waiters, and report stopped tasks through wait --any | Accepted | structure |
 
 ## Cost levers, by expected effect
 
