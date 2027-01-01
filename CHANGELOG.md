@@ -1,12 +1,5 @@
 # Changelog
 
-**Unreleased**
-
-- Coordinator engine (#720): a stopped coordinator is started again without a manual command, a blocked or failed task wakes `wait --any` and notifies, `init --budget` works and the budget is checked, `result.md` has Validation and Review, and `flowy-analyze` fails a Python test name without its package (ADR 0079).
-- `bin/flowy-release` tags only a commit that is origin/main with green CI (every check run of it completed, at least one `ci` run successful); `--push` then creates the GitHub Release `vX.Y.Z` through the shared `gh` runner (workspace `github.token_cmd` where set, otherwise the maintainer's authenticated `gh`), and a rerun only adds a missing Release. `docs/releasing.md` checks the release with `tests/run-parallel --all` and waits for CI (ADR 0078; #927).
-- `python3 tests/run-parallel --json FILE` writes the result and seconds of every test process as JSON, and `--from-log LOG --json FILE` does the same from a saved CI job log (#926).
-- `python3 bin/flowy-flaky [--since YYYY-MM-DD]` lists CI tests that failed in attempt 1 of a run and passed on a rerun; what it cannot read is printed as `unknown` (#926).
-
 ## 0.19.0 - 2027-01-01
 
 - Feature folders can be shared through git and continued on another device: machine values live in the ignored `state.local.json`, shared records store `$REPO`-style tokens, and `flowy.local.yaml` can override `repo` for one device. A pulled feature starts nothing until `flowy-state <feature> adopt` (docs/config.md, Shared and local files; ADR 0076, ADR 0077; #869).
@@ -27,6 +20,10 @@
 - Fixed a macOS 26 kernel memory leak: flowy starts its own scripts through their interpreter. Restart the Mac to free memory that already leaked (#860).
 - Docs and completions: away mode, `adopt` and other missing commands and options (#932, #949).
 - The opt-in `coordinator` engine (`engine: coordinator` in a feature's state; #731) was first used on a real feature (#921); the report is in `docs/measurements/720-coordinator-pilot.md`.
+- Coordinator engine (#720): a stopped coordinator is started again without a manual command, a blocked or failed task wakes `wait --any` and notifies, `init --budget` works and the budget is checked, `result.md` has Validation and Review, and `flowy-analyze` fails a Python test name without its package (ADR 0079).
+- `bin/flowy-release` tags only a commit that is origin/main with green CI (every check run of it completed, at least one `ci` run successful); `--push` then creates the GitHub Release `vX.Y.Z` through the shared `gh` runner (workspace `github.token_cmd` where set, otherwise the maintainer's authenticated `gh`), and a rerun only adds a missing Release. `docs/releasing.md` checks the release with `tests/run-parallel --all` and waits for CI (ADR 0078; #927).
+- `python3 tests/run-parallel --json FILE` writes the result and seconds of every test process as JSON, and `--from-log LOG --json FILE` does the same from a saved CI job log (#926).
+- `python3 bin/flowy-flaky [--since YYYY-MM-DD]` lists CI tests that failed in attempt 1 of a run and passed on a rerun; what it cannot read is printed as `unknown` (#926).
 
 ### Upgrade
 - Run `flowy init` to link the new `plan-reviewer`, `code-reviewer`, `verifier`, `fixer` and `pr-fixer` agents and remove the dangling `reviewer.md` link.
