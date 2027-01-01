@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests import helpers
+from tests import helpers, no_workspaces
 from tests.helpers import clone_fixture, copy_tree, write, write_exec
 from tests.state_helper import read_state, state_path, write_state
 
@@ -133,6 +133,22 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual((root / "a" / "keep").read_text(), f"path = {root}/repo\n")
         self.assertEqual(list(root.rglob("*.lock")), [])
 
+
+class CheckoutWorkspacesTest(unittest.TestCase):
+    def test_a_test_process_does_not_see_the_workspaces_of_this_checkout(self):
+        """A developer's checkout has workspaces and CI has none: a run must not differ between them."""
+        with mock.patch.object(sys, "path", [str(helpers.BIN), *sys.path]):
+            import flowy_config
+        self.assertEqual(no_workspaces.HIDDEN, helpers.BIN.parent / "workspaces")
+        with tempfile.TemporaryDirectory() as d:
+            registry = pathlib.Path(d).resolve()
+            (registry / "ws").mkdir()
+            (registry / "ws" / "flowy.yaml").write_text("")
+            self.assertEqual(list(flowy_config.workspaces(registry)), ["ws"])
+            with mock.patch.object(no_workspaces, "HIDDEN", registry):
+                self.assertEqual(flowy_config.workspaces(registry), {})
+                with mock.patch.object(flowy_config, "WSROOT", registry):
+                    self.assertEqual(flowy_config.workspaces(), {})
 
 if __name__ == "__main__":
     unittest.main()
