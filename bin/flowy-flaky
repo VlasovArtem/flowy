@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""flowy-flaky: list CI tests that failed in attempt 1 of a run and passed on a later attempt (stub)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_github  # noqa: E402,F401
+
+
+def main(argv, gh=None):
+    print("flowy-flaky: not implemented", file=sys.stderr)
+    return 70
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
