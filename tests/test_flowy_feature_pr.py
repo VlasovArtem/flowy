@@ -522,6 +522,45 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.assertNotIn("Closes #10", (self.fake / "body.md").read_text())
         self.assert_readied(42, "11,12")
 
+    def test_fenced_tasks_heading_and_later_table_are_ignored(self):
+        self.push_branch()
+        (self.fdir / "1_plan.md").write_text(
+            "# Plan\n\n```md\n## Tasks\n```\n\n## Tasks\n\n| # | Title |\n|---|---|\n| 1 | A |\n| 2 | B |\n"
+            "| 3 | C |\n\n| # | Other |\n|---|---|\n| 9 | X |\n")
+        self.write_state()
+        self.assert_ok(self.run_pr())
+        self.assertEqual(self.body_lines(), ["Part of #10", "Closes #11", "Closes #12"])
+
+    def test_unreadable_plan_with_unmerged_task_still_undoes_ready(self):
+        self.push_branch()
+        (self.fdir / "1_plan.md").write_bytes(b"\xff\xfe## Tasks\n")
+        self.gh(view={"7": "OPEN"}, draft=False, body=self.PART_OF_BODY)
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="11,12")
+        self.assert_ok(self.run_pr())
+        [ready] = self.calls("ready")
+        self.assertIn("--undo", ready)
+        self.assertFalse(self.state().get("pr_issues"))
+
+    def test_unmerged_task_undoes_partial_ready_pr(self):
+        self.push_branch()
+        self.gh(view={"7": "OPEN"}, draft=False, body="Part of #10\nCloses #11\nCloses #12\n")
+        self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="11,12")
+        self.assert_ok(self.run_pr())
+        [ready] = self.calls("ready")
+        self.assertIn("--undo", ready)
+        [edit] = self.calls("edit")
+        self.assertEqual(edit[2], "7")
+        self.assertEqual((self.fake / "body.md").read_text().strip(), self.PART_OF_BODY.strip())
+        self.assertFalse(self.state().get("pr_issues"))
+
+    def test_fully_registered_plan_closes_parent(self):
+        self.push_branch()
+        self.write_plan(("1", "2"))
+        self.write_state()
+        self.assert_ok(self.run_pr())
+        self.assertEqual(self.body_lines(), ["Closes #10", "Closes #11", "Closes #12"])
+        self.assert_readied(42, "10,11,12")
+
     def test_needs_run_accepts_task_only_issues(self):
         st = {"branch": "epic/f", "github_repo": "o/r", "pr": 7, "needs": [], "issue": 10,
               "tasks": {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "merged", "issue": 12}}}

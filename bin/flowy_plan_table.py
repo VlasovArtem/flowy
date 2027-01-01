@@ -2,6 +2,8 @@
 import pathlib
 import re
 
+import flowy_scope
+
 ROW_NUM_RE = re.compile(r"\d+[a-z]*")
 
 
@@ -10,30 +12,11 @@ def parse_plan_table(plan_path):
     plan_path = pathlib.Path(plan_path)
     if not plan_path.exists():
         return []
-    lines = plan_path.read_text().splitlines()
-    in_tasks = False
+    body = flowy_scope.section(plan_path.read_text(encoding="utf-8"), "Tasks", exact=True)
     rows = []
-    saw_sep = False
-    for line in lines:
-        s = line.strip()
-        if s.startswith("## "):
-            if in_tasks:
-                break
-            in_tasks = s[3:].strip().lower() == "tasks"
-            continue
-        if not in_tasks or not s.startswith("|"):
-            continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if len(cells) < 2:
-            continue
-        if all(set(c) <= set("-: ") for c in cells):
-            saw_sep = True
-            continue
-        if not saw_sep:
-            continue
-        num = cells[0]
-        if ROW_NUM_RE.fullmatch(num):
-            rows.append((num, cells[1]))
+    for cells in flowy_scope.table(body):
+        if len(cells) >= 2 and ROW_NUM_RE.fullmatch(cells[0]):
+            rows.append((cells[0], cells[1]))
     return rows
 
 
