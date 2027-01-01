@@ -725,18 +725,20 @@ BUDGET_OVERRIDES = {  # stem -> seconds, for a file that cannot be sharded under
 # Only the heavy files are listed: every other file, new ones included, costs DEFAULT_COST. A stale or missing
 # entry only makes the split less even; each unit always lands in exactly one partition.
 COSTS = {
-    "test_board_screens": 324, "test_board_actions": 238, "test_flowy_cleanup": 161, "test_board_shortcuts": 158,
-    "test_flowy_tick": 115, "test_board_phone": 99, "test_flowy_task_step": 98, "test_board_cleanup": 95,
-    "test_flowy_action": 69, "test_board_tick_queue": 69, "test_flowy_action_recover": 67,
-    "test_flowy_feature_branch": 64, "test_board_footer": 62, "test_board_activation": 62,
-    "test_flowy_pr_round": 61, "test_board_poll": 60, "test_board_start": 58, "test_flowy_task_commit": 50,
-    "test_flowy_tick_schedule": 47, "test_flowy_ship_gate": 44, "test_flowy_pr_read": 42, "test_flowy_task_gate": 40,
-    "test_flowy_tick_sessions_close": 39, "test_flowy_action_session": 37, "test_flowy_action_session_close": 37,
-    "test_flowy_ship_link": 35, "test_flowy_tick_requests": 35, "test_flowy_feature_pr": 31,
-    "test_flowy_tick_sessions": 31, "test_board_tick_start": 31, "test_flowy_evidence": 30, "test_flowy_pr_trust": 30,
-    "test_flowy_task_worktree": 30, "test_flowy_tick_step": 28, "test_flowy_resume": 27, "test_flowy_github": 27,
-    "test_flowy_report": 24, "test_flowy_setup": 24, "test_flowy_action_fifo": 23, "test_flowy_spawn": 23,
-    "test_flowy_events": 21, "test_flowy_task_clear_worktree": 20, "test_flowy_claim": 19, "test_flowy_state": 19,
+    "test_board_screens": 324, "test_board_actions": 238, "test_flowy_tick": 191, "test_board_shortcuts": 158,
+    "test_flowy_task_step": 115, "test_flowy_action": 103, "test_flowy_cleanup": 101, "test_board_phone": 99,
+    "test_board_cleanup": 95, "test_flowy_tick_sessions_close": 84, "test_flowy_tick_requests": 82,
+    "test_flowy_ship_gate": 71, "test_board_tick_queue": 69, "test_flowy_pr_round": 69, "test_flowy_pr_read": 63,
+    "test_flowy_task_gate": 63, "test_board_activation": 62, "test_board_footer": 62, "test_flowy_feature_pr": 62,
+    "test_flowy_task_worktree": 61, "test_board_poll": 60, "test_board_start": 58, "test_flowy_action_session": 55,
+    "test_flowy_tick_schedule": 55, "test_flowy_tick_step": 53, "test_flowy_setup": 52, "test_flowy_spawn": 52,
+    "test_flowy_ship_link": 51, "test_flowy_feature_branch": 49, "test_flowy_tick_sessions": 47,
+    "test_flowy_resume": 46, "test_flowy_action_session_close": 42, "test_flowy_events": 40,
+    "test_flowy_evidence": 40, "test_flowy_pr_trust": 37, "test_flowy_action_recover": 33, "test_flowy_state": 33,
+    "test_flowy_github": 32, "test_flowy_report": 32, "test_flowy_task_commit": 32, "test_flowy_action_fifo": 31,
+    "test_flowy_claim": 30, "test_flowy_coordinator_sessions": 26, "test_flowy_task_clear_worktree": 26,
+    "test_board_tick_start": 23, "test_flowy_run_lock": 22, "test_flowy_schedule_inputs_parity": 21,
+    "test_flowy_issues": 20, "test_flowy_pr_round_flow": 20, "test_flowy_review": 20, "test_flowy_config": 19,
 }
 DEFAULT_COST = 5.0
 
