@@ -1011,6 +1011,9 @@ def _port_old(fdir, st, old):
         return old
 
 
+GENERATED_ID_RE = re.compile(r"(flow-\d+-\d+|start-\d+-\d+-\d*)\Z")  # ids of the rows final_rows makes
+
+
 def record_event(fdir, st, raw, check=False, need=None):
     """`event`: the line to print; the caller holds the lock. With check, nothing is appended."""
     try:
@@ -1025,6 +1028,8 @@ def record_event(fdir, st, raw, check=False, need=None):
             raise flowy_events.EventError("action", "the task has no active flow", "leave the field out")
         return record_action_event(fdir, st, event, check, need)
     flowy_events.validate(event, fdir.name, parse_pr, st.get("github_repo"))
+    if GENERATED_ID_RE.match(str(event.get("id"))):
+        raise flowy_events.EventError("id", "is reserved for a generated row", "send it with another id")
     raw_event, event = event, _port_event(fdir, st, event)
     # a replay is answered before the attempt and closed checks; the log may hold the raw form of an older version
     for old in flowy_events.read_events(fdir):
@@ -1802,7 +1807,10 @@ def event_row(fdir, st, event_id):
     """The (row, task) of an event id that `event-done` may close; EventError when there is none."""
     events = flowy_events.read_events(fdir)
     rows = events + flowy_events.legacy_rows(fdir, st, events) + flowy_events.final_rows(st, events)
-    row = next((e for e in rows if e.get("id") == event_id), None)
+    found = [e for e in rows if e.get("id") == event_id]
+    if len(found) > 1:
+        raise flowy_events.EventError("id", "is used by more than one event", "list them with events --all")
+    row = found[0] if found else None
     task = None if row is None else flowy_events.task_of(row, st)
     if task is None:
         raise flowy_events.EventError("id", "no such event", "list them with events --all")

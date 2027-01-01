@@ -663,6 +663,30 @@ class CoordinatorFeatureTest(Rig):
                 self.assertIn("no such event", err)
                 self.assertEqual((self.seen, self.inbox(), self.bytes()), ([], [], before))
 
+    def test_a_logged_event_cannot_take_the_id_of_a_final_row(self):
+        flow = {"feature": FEATURE, "task": "1", "attempt": 1, "step": "blocked", "open": [], "count": 1, "pr": 7,
+                "config": CONFIG}
+        state = make_state()
+        state["tasks"]["1"] = {"stage": "pr-review", "attempt": 1, "title": "one", "pr": 7, "flow": flow}
+        state["tasks"]["3"] = {"stage": "pr-review", "attempt": 1, "title": "three"}
+        self.save(state)
+        log = {"v": "1.0", "id": "flow-1-1", "feature": FEATURE, "task": "3", "attempt": 1, "type": "question",
+               "data": {"k": 1, "text": "hi"}, "ts": TS,
+               "producer": {"role": "agent", "session": "s1"}}
+        # a new event with a generated id is refused
+        code, out, err, _ = self.call(self.fdir, "event", json.dumps(log), write_state=forbidden)
+        self.assertEqual(code, 1)
+        self.assertIn("reserved", err)
+        self.assertEqual(self.inbox(), [])
+        # an existing collision is not acknowledged silently
+        (self.fdir / "events.jsonl").write_text(json.dumps(log) + "\n")
+        self.seen.clear()
+        code, out, err, _ = self.call(self.fdir, "event-done", "flow-1-1", play=self.answer(self.fdir),
+                                      write_state=forbidden)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("more than one", err)
+        self.assertEqual((self.seen, self.inbox()), ([], []))
+
     def test_stall_branch_is_a_no_op_for_a_coordinator_feature(self):
         before = self.bytes()
         code, out, _, _ = self.call(self.fdir, "stall-branch", "b", write_state=forbidden)
