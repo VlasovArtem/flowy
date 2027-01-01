@@ -823,6 +823,18 @@ def _op_close_hold(run, data):
     tasks = _close_tasks(run, data)
     if tasks is None:
         return
+    prs = data.get("prs")
+    if prs is not None:  # the caller planned with these PRs: a task that got another one is a changed plan
+        if not (isinstance(prs, dict) and all(isinstance(k, str) for k in prs)):
+            _reject("close-hold prs must be an object of task -> PR number or null")
+        for n in tasks:
+            if run.task(n).get("pr") != prs.get(n):
+                return run.outcome(False, f"task {n} changed since the plan: its PR is not the planned one")
+    need = data.get("need")
+    if need is not None:  # the answer `close task <m>`: the same dependency need must still be open
+        if not (isinstance(need, str) and any(x.get("id") == need and "answer" not in x
+                                              for x in run.state.get("needs") or [])):
+            return run.outcome(False, f"need {need} is no longer open")
     closing = _closing(run.state)
     for n in tasks:
         task, stopped = run.task(n), False
@@ -834,8 +846,10 @@ def _op_close_hold(run, data):
             stored.update(step="blocked", reason="closing", open=[], before=flow,
                           last={"event": run.inp["id"], "step": "blocked", "actions": []})
             stopped = True
-        closing[n] = {"since": (closing.get(n) or {}).get("since", run.now),
-                      "stopped": stopped or (closing.get(n) or {}).get("stopped") is True}
+        old = closing.get(n) or {}
+        closing[n] = {"since": old.get("since", run.now), "stopped": stopped or old.get("stopped") is True}
+        if old.get("observed") is True:
+            closing[n]["observed"] = True
     _set_closing(run, closing)
 
 
@@ -880,7 +894,6 @@ def _op_close_release(run, data):
     if tasks is None:
         return
     reason = _close_reason(data)
-    run.no_schedule = True
     closing = _closing(run.state)
     for n in tasks:
         hold = closing.pop(n, None)
@@ -892,15 +905,16 @@ def _op_close_release(run, data):
             stored["reason"] = reason
             task.update(stage="blocked", note=reason, updated=run.now)
         pr = task.get("pr_state")
-        if isinstance(pr, dict) and pr.get("state") in ("merged", "closed") and task.get("pr") is not None:
+        if (hold.get("observed") is True and isinstance(pr, dict) and pr.get("state") in ("merged", "closed")
+                and task.get("pr") is not None):  # only an observation that arrived during the hold
             _apply_pr_state(run, n, task, task["pr"])
     _set_closing(run, closing)
 
 
 def _op_cleanup(run, data):
     feature, tasks, worktrees = data.get("feature"), data.get("tasks"), data.get("worktrees")
-    if not (isinstance(feature, (str, dict)) and isinstance(tasks, dict)
-            and all(isinstance(v, (str, dict)) for v in tasks.values())
+    if not (isinstance(feature, dict) and isinstance(tasks, dict)
+            and all(isinstance(v, dict) for v in tasks.values())
             and isinstance(worktrees, dict) and all(isinstance(v, str) for v in worktrees.values())):
         _reject("cleanup needs feature (a status), tasks (statuses) and worktrees (paths)")
     known = run.state.get("tasks") or {}
@@ -988,8 +1002,11 @@ def _on_pr_state(run):
     was_closed = isinstance((task.get("pr_state") or {}), dict) and (task.get("pr_state") or {}).get("state") == "closed"
     task.update(pr_state=obs, updated=run.now)
     task.pop("pr_open", None)
-    if n in _closing(run.state):
-        return  # a close is under way: the observation is applied when the hold is released
+    closing = _closing(run.state)
+    if n in closing:  # a close is under way: the observation is applied when the hold is released
+        closing[n]["observed"] = True
+        _set_closing(run, closing)
+        return
     if obs["state"] == "closed" and was_closed and task.get("stage") == "failed":
         return  # still closed (only CI or comments changed): the stop was raised on entry
     _apply_pr_state(run, n, task, data["pr"])

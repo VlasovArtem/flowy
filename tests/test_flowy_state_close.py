@@ -922,7 +922,7 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
         self.assertEqual(self.closed_sessions(), [])
         st = self.state()
         self.assertNotIn("closing", st["coordinator"])
-        self.assertEqual([st["tasks"][n]["stage"] for n in "23"], ["pr-review", "todo"])
+        self.assertEqual([st["tasks"][n]["stage"] for n in "23"], ["pr-review", "implementation"])
         self.assertEqual(self.raw(), self.last)
         self.gh(pr={"6": "CLOSED"}, issue={"12": "CLOSED"})
         self.clear_log()

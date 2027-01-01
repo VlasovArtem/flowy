@@ -1276,9 +1276,9 @@ class StateChangeTest(unittest.TestCase):
         task = released["tasks"]["1"]
         self.assertEqual((task["stage"], task["flow"]["reason"]), ("blocked", "close failed: x"))
         self.assertIn("close failed: x", task["note"])
-        self.assertEqual(stage_of(released, 2), "todo")
-        after, commands = poke(released, "sc-poke1")
+        self.assertEqual(stage_of(released, 2), "implementation")  # the release itself schedules
         self.assertEqual(launched(commands), [("2", "branch")])
+        after, commands = poke(released, "sc-poke1")
         retried, commands = step(after, request("req-9", "retry", task=1), NOW)
         self.assertNotIn("the flow from before the stop is not stored", json.dumps(commands))
         self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
@@ -1316,22 +1316,44 @@ class StateChangeTest(unittest.TestCase):
                     self.assertEqual(out["tasks"]["1"]["note"], "PR #44 closed unmerged")
                     self.assertEqual([n["id"] for n in out["needs"]], [f"stop-1-a{out['tasks']['1']['attempt']}"])
 
+    def test_a_hold_is_bound_to_the_planned_prs_and_the_open_need(self):
+        state = self.held_state()  # task 1 has PR 44, task 2 none
+        for prs in ({"1": None, "2": None}, {"1": 45}):
+            with self.subTest(prs=prs):
+                new, commands = step(state, change("ch-p", op="close-hold", tasks=["1", "2"], feature=False, prs=prs), NOW)
+                self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [False])
+                self.assertNotIn("closing", new["coordinator"])
+        new, commands = step(state, change("ch-q", op="close-hold", tasks=["1"], feature=False, prs={"1": 44}), NOW)
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
+        new, commands = step(state, change("ch-n", op="close-hold", tasks=["2"], feature=False, need="dep-2"), NOW)
+        self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [False])  # the need is gone or answered
+
+    def test_a_release_applies_only_a_pr_state_seen_during_the_hold(self):
+        state = self.held_state()
+        state["tasks"]["1"]["pr_state"] = {"head": "a", "state": "closed", "ci": "pass", "unresolved": 0}
+        held, _ = self.hold(state)
+        out, _ = step(held, change("cr-1", op="close-release", tasks=["1", "2"], reason="close failed: x"), NOW)
+        self.assertNotEqual(stage_of(out, 1), "failed")
+        self.assertEqual(out["needs"], [])
+
     def test_the_cleanup_record_sets_statuses_and_clears_only_the_named_worktree(self):
-        state = feature_state({1: {"stage": "merged", "worktree": "/w/1", "cleanup": "old"},
+        state = feature_state({1: {"stage": "merged", "worktree": "/w/1", "cleanup": {"status": "old"}},
                                2: {"stage": "merged", "worktree": "/w/2-new"},
                                3: {"stage": "implementation", "cleanup": "stale"}})
-        data = {"feature": "F", "tasks": {"1": "A", "2": "B", "3": "C"}, "worktrees": {"1": "/w/1", "2": "/w/2"}}
+        data = {"feature": {"status": "F"}, "tasks": {"1": {"status": "A"}, "2": {"status": "B"}, "3": {"status": "C"}}, "worktrees": {"1": "/w/1", "2": "/w/2"}}
         new, commands = step(state, change("cl-1", op="cleanup", **data), NOW)
         self.assertEqual([c["ok"] for c in kinds(commands, "outcome")], [True])
-        self.assertEqual(new["cleanup"], "F")
+        self.assertEqual(new["cleanup"], {"status": "F"})
         task1, task2, task3 = (new["tasks"][n] for n in "123")
-        self.assertEqual((task1["cleanup"], task1["worktree"]), ("A", ""))
-        self.assertEqual((task2["cleanup"], task2["worktree"]), ("B", "/w/2-new"))
+        self.assertEqual((task1["cleanup"], task1["worktree"]), ({"status": "A"}, ""))
+        self.assertEqual((task2["cleanup"], task2["worktree"]), ({"status": "B"}, "/w/2-new"))
         self.assertNotIn("cleanup", task3)
         again, commands = step(new, change("cl-1", op="cleanup", **data), NOW)
         self.assertEqual((again, commands), (new, []))
         with self.assertRaises(ValueError):
             step(state, change("cl-2", op="cleanup", **dict(data, feature=["F"])), NOW)
+        with self.assertRaises(ValueError):  # a record is an object, never a string
+            step(state, change("cl-3", op="cleanup", **dict(data, tasks={"1": "A"})), NOW)
 
 
 class RecoveryTest(unittest.TestCase):

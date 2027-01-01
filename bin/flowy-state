@@ -2490,7 +2490,9 @@ def run_close(fdir, args):
     if digest != opts["--expect"]:
         changed_since_dry_run()
     if stored_engine(fdir) == COORDINATOR:
-        close_by_inputs(fdir, actions, lines, live, task, reason, env)
+        def replan():
+            return plan_close(flowy_statefile.load(path.parent), fdir, task, opts["--delete-branch"], env, confirming=True)
+        close_by_inputs(fdir, actions, lines, live, task, reason, env, replan)
         return
     for action, line in zip(actions, lines):
         if action[0] in ("gh", "branch", "comment"):
@@ -2521,27 +2523,69 @@ def run_close(fdir, args):
     print("ok")
 
 
-def coordinator_input(fdir, op, payload):
-    """Send one state-change input of the caller's (close-hold, close, close-release, cleanup) and wait for it."""
+def build_input(fdir, op, payload):
+    """(the state-change input of the caller's `op`, the state it was built from)."""
     import uuid
     st = flowy_statefile.load(fdir)
-    event = state_input(fdir.name, op, [payload], st, now(), uuid.uuid4().hex)
+    return state_input(fdir.name, op, [payload], st, now(), uuid.uuid4().hex), st
+
+
+def check_input(op, event, st):
+    """Die when the coordinator would reject `event`: nothing is held or changed before the last input is known good."""
+    import flowy_inbox, flowy_step
+    try:
+        flowy_inbox.check(event)
+        flowy_step.step(st, event, now())
+    except (flowy_inbox.InboxError, ValueError) as e:
+        die(f"{op}: {one_line(str(e))}")
+
+
+def coordinator_input(fdir, op, payload):
+    """Send one state-change input of the caller's (close-hold, close, close-release, cleanup) and wait for it."""
+    event, st = build_input(fdir, op, payload)
     send_input(fdir, op, event, None, st, [])
 
 
-def close_by_inputs(fdir, actions, lines, live, task, reason, env):
+def release_reason(line, err):
+    """An inbox-safe one-line reason for `close-release`: bounded, no control characters, a fixed fallback."""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", f"close failed: {line}: {err}").strip()
+    if len(text) > 500:
+        text = text[:497] + "..."
+    return text if text.strip() else "close failed: a gh call failed"
+
+
+def close_by_inputs(fdir, actions, lines, live, task, reason, env, replan, need=None, echo_error=False):
     """`run_close` for a coordinator feature: the outward actions are the caller's, the state changes are inputs:
-    `close-hold` before the first gh call, `close` after the last, `close-release` when one failed."""
+    `close-hold` before the first gh call, `close` after the last, `close-release` when one failed.
+    One close at a time (a lock that dies with its process); `replan()` after the hold must give the same actions."""
     _, affected, feature = actions[-1]
-    coordinator_input(fdir, "close-hold", {"tasks": affected, "feature": feature})
-    for action, line in zip(actions, lines):
-        if action[0] in ("gh", "branch", "comment"):
-            err = run_gh_action(action, reason, env())
-            if err is not None:
-                coordinator_input(fdir, "close-release", {"tasks": affected, "reason": one_line(f"close failed: {line}: {err}")})
-                print(f"FAILED {line}: {err}")
-                sys.exit(1)
-    coordinator_input(fdir, "close", {"tasks": affected, "feature": feature, "task": task, "reason": reason})
+    close_payload = {"tasks": affected, "feature": feature, "task": task, "reason": reason}
+    event, st = build_input(fdir, "close", close_payload)
+    check_input("close", event, st)  # the last input is known good before anything is held or closed
+    check_input("close-release", build_input(fdir, "close-release", {"tasks": affected, "reason": release_reason("x", "y")})[0], st)
+    with open(fdir / ".close.lock", "w") as lock:
+        lock_exclusive(lock)
+        st = flowy_statefile.load(fdir)
+        hold = {"tasks": affected, "feature": feature,
+                "prs": {n: (st.get("tasks", {}).get(n) or {}).get("pr") for n in affected}}
+        if need:
+            hold["need"] = need
+        coordinator_input(fdir, "close-hold", hold)
+        new_actions, _ = replan()
+        if [render_action(a) for a in new_actions] != lines:
+            coordinator_input(fdir, "close-release", {"tasks": affected, "reason": "close changed since dry-run"})
+            changed_since_dry_run()
+        for action, line in zip(actions, lines):
+            if action[0] in ("gh", "branch", "comment"):
+                err = run_gh_action(action, reason, env())
+                if err is not None:
+                    print(f"FAILED {line}: {err}")
+                    if echo_error:
+                        print(f"FAILED {line}: {err}", file=sys.stderr)
+                    sys.stdout.flush()
+                    coordinator_input(fdir, "close-release", {"tasks": affected, "reason": release_reason(line, err)})
+                    sys.exit(1)
+        coordinator_input(fdir, "close", close_payload)
     st = flowy_statefile.load(fdir)
     in_use = sessions_in_use(st, affected, feature)  # ownership may have changed during the gh calls
     kept = {real_session_id(sid, live) for sid in in_use}
@@ -2551,12 +2595,15 @@ def close_by_inputs(fdir, actions, lines, live, task, reason, env):
     print("ok")
 
 
-def close_for_answer(fdir, m):
+def close_for_answer(fdir, m, need):
     """The answer `close task <m>` of a `dep-<m>` need: the dry run and the close in one call (ADR 0026)."""
     env = functools.cache(lambda: github_env(fdir))
-    actions, live = plan_close(flowy_statefile.load(fdir), fdir, m, False, env, confirming=False)
+
+    def replan():
+        return plan_close(flowy_statefile.load(fdir), fdir, m, False, env, confirming=False)
+    actions, live = replan()
     lines = [render_action(a) for a in actions]
-    close_by_inputs(fdir, actions, lines, live, m, CLOSE_REASON, env)
+    close_by_inputs(fdir, actions, lines, live, m, CLOSE_REASON, env, replan, need=need, echo_error=True)
 
 
 class CoordinatorRecord:
@@ -2605,6 +2652,35 @@ def update_state(fdir, fn):
     flowy_notify.send(fdir, items)
 
 
+def send_cleanup_record(fdir, record):
+    """The copy's cleanup changes as `cleanup` inputs of at most `CLEANUP_INPUT_BYTES` each (a big feature is sent in
+    parts; each part is whole for its tasks and a resend of a part changes nothing)."""
+    loaded, state = record.loaded, record.state
+    feature = state.get("cleanup")
+    worktrees = record.worktrees()
+    changed = {n: t["cleanup"] for n, t in state.get("tasks", {}).items()
+               if "cleanup" in t and (loaded.get("tasks", {}).get(n) or {}).get("cleanup") != t["cleanup"]}
+    bare_off = loaded.get("cleanup") is None and (feature or {}).get("status") == "off"  # nothing enabled, nothing recorded
+    if (feature == loaded.get("cleanup") or bare_off) and not changed and not worktrees:
+        return
+    parts, part, size = [], {}, 0
+    for n in sorted({*changed, *worktrees}):
+        entry = len(json.dumps([n, changed.get(n), worktrees.get(n)]))
+        if part and size + entry > CLEANUP_INPUT_BYTES:
+            parts.append(part)
+            part, size = {}, 0
+        part[n] = (changed.get(n), worktrees.get(n))
+        size += entry
+    parts.append(part)
+    for part in parts:
+        coordinator_input(fdir, "cleanup", {"feature": feature,
+                                            "tasks": {n: c for n, (c, _) in part.items() if c is not None},
+                                            "worktrees": {n: w for n, (_, w) in part.items() if w is not None}})
+
+
+CLEANUP_INPUT_BYTES = 10000
+
+
 def record_cleanup(fdir, planned, done, settings, record=None):
     """Write the cleanup statuses, only when they changed; False, with a warning, when that failed.
     `record` (a coordinator feature): apply them to its copy, then send the copy's changes as one `cleanup` input."""
@@ -2624,14 +2700,7 @@ def record_cleanup(fdir, planned, done, settings, record=None):
             update_state(fdir, record_in)
         else:
             record.update(record_in)
-            probe = dict(record.state)
-            if record.loaded.get("cleanup") is None and (probe.get("cleanup") or {}).get("status") == "off":
-                probe.pop("cleanup")  # nothing enabled and nothing recorded before: no input for a bare `off`
-            if probe != record.loaded:
-                coordinator_input(fdir, "cleanup", {"feature": record.state.get("cleanup"),
-                                                    "tasks": {n: t["cleanup"] for n, t in record.state["tasks"].items()
-                                                              if "cleanup" in t},
-                                                    "worktrees": record.worktrees()})
+            send_cleanup_record(fdir, record)
         return True
     except (OSError, ValueError, KeyError, TypeError) as e:
         reason = str(e)
@@ -2726,9 +2795,9 @@ def run_cleanup(fdir, args):
                     print(f"warning: {warning}", file=sys.stderr)
                 done = flowy_cleanup.execute(fdir, result, deps, flowy_cleanup.open_log(fdir, secrets))
                 print(flowy_cleanup.render_results(done, secrets))
-                record_cleanup(fdir, result, done, settings, record)
+                written = record_cleanup(fdir, result, done, settings, record)
                 # a removal whose record could not be cleared is `deleted` with an error
-                failed = result.failed or any(r.result == "failed" or (r.result == "deleted" and r.error)
+                failed = not written or result.failed or any(r.result == "failed" or (r.result == "deleted" and r.error)
                                               for r in done)
     except flowy_cleanup.Refused as e:
         die(str(e))
@@ -3055,10 +3124,11 @@ def run_as_input(fdir, cmd, args):
         return False  # they write nothing here (close and cleanup send their own inputs)
     if cmd in OTHER_WRITERS or (cmd == "event" and "--done" in args):
         refuse_for_coordinator(cmd)
-    if cmd == "answer" and len(args) == 3 and args[1] == "--" and (m := re.fullmatch(r"dep-([0-9]+)", args[0])):
+    text = args[2] if len(args) == 3 and args[1] == "--" else (args[1] if len(args) == 2 else None)
+    if cmd == "answer" and text not in (None, "--sent", "--failed") and args and (m := re.fullmatch(r"dep-([0-9]+)", args[0])):
         need = next((x for x in st.get("needs") or [] if x.get("id") == args[0]), None)
-        if need and "answer" not in need and one_line(args[2]) == f"close task {m.group(1)}":
-            close_for_answer(fdir, m.group(1))
+        if need and "answer" not in need and one_line(text) == f"close task {m.group(1)}":
+            close_for_answer(fdir, m.group(1), args[0])
             return True
     if cmd == "stall-branch":  # tasks of a coordinator feature run headless: there is no session to end
         if not args:
