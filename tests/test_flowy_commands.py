@@ -443,13 +443,46 @@ class BackgroundCommandTest(CommandsCase):
     def test_feature_pr_starts_the_detached_helper(self):
         flowy_commands.run({"id": "i.c1", "type": "feature-pr", "task": "1"}, self.ctx, state())
         self.assertEqual([s["argv"] for s in self.runner.started], [HELPER + ["feature-pr", str(self.fdir)]])
+        self.assertTrue(self.ctx.pr_signature)  # the start records the task state it ran for
+        flowy_commands.run({"id": "i.c2", "type": "feature-pr", "task": "1"}, self.ctx, state())  # no helper runs
+        self.assertEqual([s["argv"] for s in self.runner.started], [HELPER + ["feature-pr", str(self.fdir)]] * 2)
 
-    def test_a_feature_pr_is_not_started_while_the_previous_helper_runs(self):
-        self.runner.in_flight = lambda name=None: 1 if name == "feature-pr" else 0
+    def test_a_duplicate_feature_pr_request_is_dropped_without_a_log(self):
         flowy_commands.run({"id": "i.c1", "type": "feature-pr", "task": "1"}, self.ctx, state())
+        self.runner.in_flight = lambda name=None: 1 if name == "feature-pr" else 0
+        flowy_commands.run({"id": "i.c2", "type": "feature-pr", "task": "1"}, self.ctx, state())
         flowy_commands.run({"id": "i.c0", "type": "poll-pr", "task": "1", "pr": 7}, self.ctx, state())
-        self.assertEqual([s["argv"][3] for s in self.runner.started], ["poll-pr"])
-        self.assertEqual(len(self.lines), 1)
+        self.assertEqual([s["argv"][3] for s in self.runner.started], ["feature-pr", "poll-pr"])
+        self.assertEqual(self.lines, [])
+        self.assertIsNone(self.ctx.pr_pending)
+
+    def test_a_changed_task_state_starts_one_more_feature_pr_after_the_running_one(self):
+        running = [False]
+        self.runner.in_flight = lambda name=None: 1 if running[0] and name in (None, "feature-pr") else 0
+        cmd = {"id": "i.c1", "type": "feature-pr", "task": "1"}
+        first = dict(state(), issue=5)
+        first["tasks"]["1"].update(stage="implementation", issue=6)
+        moved = json.loads(json.dumps(first))
+        moved["tasks"]["1"]["stage"] = "merged"
+        flowy_commands.run(cmd, self.ctx, first)
+        self.assertEqual(len(self.runner.started), 1)
+        running[0] = True
+        flowy_commands.run(dict(cmd, id="i.c2"), self.ctx, moved)
+        flowy_commands.run(dict(cmd, id="i.c3"), self.ctx, moved)
+        flowy_commands.start_pending_feature_pr(self.ctx)
+        self.assertEqual(len(self.runner.started), 1)  # the helper still runs
+        running[0] = False
+        flowy_commands.start_pending_feature_pr(self.ctx)
+        flowy_commands.start_pending_feature_pr(self.ctx)
+        self.assertEqual([s["argv"][3] for s in self.runner.started], ["feature-pr", "feature-pr"])
+        self.assertIsNone(self.ctx.pr_pending)
+        running[0] = True  # the new helper runs: the same state asks for nothing more
+        flowy_commands.run(dict(cmd, id="i.c4"), self.ctx, moved)
+        self.assertIsNone(self.ctx.pr_pending)
+        running[0] = False
+        flowy_commands.start_pending_feature_pr(self.ctx)
+        self.assertEqual(len(self.runner.started), 2)
+        self.assertEqual(self.lines, [])
 
     def test_the_real_runner_counts_the_helpers_that_run(self):
         runner = flowy_commands.Runner()

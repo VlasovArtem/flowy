@@ -28,3 +28,8 @@ def needs_run(state: dict) -> bool:
         nid = f"feature-pr-merged-{state['pr']}"
         return not any(n.get("id") == nid for n in state.get("needs") or [] if isinstance(n, dict))
     return False
+
+
+def signature(state: dict) -> str:
+    """Stub: a stable string of the task state that decides a feature-pr request (not implemented yet)."""
+    return ""

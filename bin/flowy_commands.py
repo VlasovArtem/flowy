@@ -217,6 +217,8 @@ class Context:
         self.build = build or (lambda fdir, n, action, flow: build_launch(fdir, n, action, flow, log=self.log))
         self.now = now or now_iso
         self._log = log
+        self.pr_signature = None
+        self.pr_pending = None
 
     def log(self, text):
         line = f"{self.now()} flowy-coordinator: {flowy_events.one_line(text)}"
@@ -616,6 +618,11 @@ def feature_pr_command(cmd, ctx, state):
         start_helper(ctx, ctx.fdir / "feature-pr.log", "feature-pr", str(ctx.fdir))
     except OSError as exc:
         ctx.log(f"feature-pr {cmd.get('id')}: cannot start the helper: {exc}")
+
+
+def start_pending_feature_pr(ctx):
+    """Stub: start the feature-pr request that waited for the running helper (not implemented yet)."""
+    return None
 
 
 def cleanup(cmd, ctx, state):
