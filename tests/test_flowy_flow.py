@@ -715,6 +715,119 @@ class FlowTest(unittest.TestCase):
         task, actions = self.send(dict(ci, fixes=1), "ci0", "ci-passed", passed, "ci5")
         self.assertEqual((task["step"], task["fixes"], kinds(actions)), ("final", 1, ["final"]), task.get("reason"))
 
+    # -- a task PR that conflicts with its base (ADR 0080)
+
+    CONFLICT = {"base": "main", "pr": 3}
+
+    def ci_task(self, **extra):
+        return {"feature": "f", "task": "1", "attempt": 1, "step": "ci", "count": 3, "fixes": 0, "pr": 3,
+                "open": [{"id": "ci0", "kind": "ci", "status": "pending", "timeout": 9}], **extra}
+
+    def merge_task(self, **extra):
+        return {"feature": "f", "task": "1", "attempt": 1, "step": "merge-base", "count": 4, "fixes": 1, "pr": 3,
+                "reviewed": True, "conflict": dict(self.CONFLICT), "merges": 1,
+                "open": [{"id": "m0", "kind": "merge-base", "status": "pending", "timeout": 9}], **extra}
+
+    def test_conflict_clean_merge_validates_before_ship(self):
+        kinds = lambda actions: [a["kind"] for a in actions]
+        conflict = {"pr": 3, "base": "main", "text": "PR 3 conflicts with main"}
+        task, actions = self.send(self.ci_task(), "ci0", "ci-conflict", conflict, "c1", checks=["lint"])
+        self.assertEqual((kinds(actions), task["step"]), (["merge-base"], "merge-base"), task.get("reason"))
+        self.assertEqual(task["merges"], 1)
+        self.assertEqual(task["fixes"], 0)
+        task, actions = self.send(task, actions[0]["id"], "base-merged", {"text": "conflict: main merged cleanly"},
+                                  "c2", checks=["lint"])
+        self.assertEqual(kinds(actions), ["generate"], task.get("reason"))
+        seen = []
+        for typ, data in (("generated", {}), ("checks-passed", {"result": "ok"}), ("checks-passed", {"result": "GATE-OK"}),
+                          ("committed", {}), ("shipped", {"pr": 3})):
+            task, actions = self.send(task, actions[0]["id"], typ, data, f"c{len(seen) + 3}", checks=["lint"])
+            seen.append(kinds(actions))
+        self.assertEqual(seen, [["check"], ["gate"], ["commit"], ["ship"], ["ci"]], task.get("reason"))  # no review
+
+    def test_conflict_fix_returns_to_merge(self):
+        files = ["a.txt", "docs/b.md"]
+        data = {"files": files, "text": "conflict: main: agent to resolve a.txt, docs/b.md"}
+        task, actions = self.send(self.merge_task(), "m0", "merge-conflicted", data, "f1")
+        self.assertEqual(len(actions), 1, task.get("reason"))
+        fix = actions[0]
+        self.assertEqual((fix["kind"], fix.get("source"), fix.get("failures"), fix.get("files")),
+                         ("fix", "conflict", ["conflict"], files))
+        self.assertEqual(task["fixes"], 1)  # a conflict is no failed check: the fix limit is not used
+        task, actions = self.send(task, fix["id"], "fixed", {"unresolved": []}, "f2")
+        self.assertEqual(len(actions), 1, task.get("reason"))
+        self.assertEqual((actions[0]["kind"], actions[0].get("conclude")), ("merge-base", True))
+        self.assertEqual(task["fixes"], 1)
+
+    def test_conflict_stop_names_base_and_retries(self):
+        before = self.merge_task()
+        blocked = {"text": "conflict: main: git fetch failed", "cause": "conflict"}
+        task, actions = self.send(before, "m0", "blocked", blocked, "b1")
+        self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)  # no decider asked
+        for part in ("conflict", "main", "PR 3", "git fetch failed"):
+            self.assertIn(part, task["reason"])
+        self.assertNotIn("continuation", task)
+        resumed, actions = flowy_flow.resume(task, before, 2, "r1", dict(self.CONFIG))
+        self.assertEqual([a["kind"] for a in actions], ["merge-base"])
+        self.assertEqual(resumed["merges"], 0)
+        self.assertEqual(resumed["attempt"], 2)
+        with self.subTest("another cause still asks the decider"):
+            task, actions = self.send(self.merge_task(), "m0", "blocked", {"text": "boom", "cause": "other"}, "b2")
+            self.assertEqual([a["kind"] for a in actions], ["decider"], task.get("reason"))
+
+    def test_resumed_recovery_is_charged_to_the_new_attempt(self):
+        before = self.merge_task()
+        task, _ = self.send(before, "m0", "blocked", {"text": "conflict: main: x", "cause": "conflict"}, "b1")
+        resumed, actions = flowy_flow.resume(task, before, 2, "r1", dict(self.CONFIG))
+        task, actions = self.send(resumed, actions[0]["id"], "base-merged", {"text": "conflict: main merged cleanly"}, "r2")
+        self.assertEqual(task["merges"], 1)
+        conflict = {"pr": 3, "base": "main", "text": "PR 3 conflicts with main"}
+        task["open"], task["step"] = [{"id": "ci0", "kind": "ci", "status": "pending", "timeout": 9}], "ci"
+        task, actions = self.send(task, "ci0", "ci-conflict", conflict, "r3")
+        self.assertEqual(task["merges"], 2)
+        task["open"], task["step"] = [{"id": "ci1", "kind": "ci", "status": "pending", "timeout": 9}], "ci"
+        task, actions = self.send(task, "ci1", "ci-conflict", conflict, "r4")
+        self.assertEqual((task["step"], actions), ("blocked", []), task)
+
+    def test_flow_raised_stop_names_conflict(self):
+        prefix = "merge conflict with main (PR 3): "
+        fix = {"id": "x0", "kind": "fix", "status": "pending", "timeout": 9, "source": "conflict",
+               "failures": ["conflict"], "files": ["a.txt"]}
+        with self.subTest("unresolved after the agent"):
+            task, actions = self.send(self.merge_task(step="fix", open=[fix]), "x0", "fixed", {"unresolved": ["a.txt"]}, "s1")
+            self.assertEqual((task["step"], actions), ("blocked", []), task)
+            self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+            self.assertIn("unresolved fix", task["reason"])
+        with self.subTest("the commit needs a developer"):
+            commit = self.merge_task(step="commit", open=[{"id": "k0", "kind": "commit", "status": "pending", "timeout": 9}])
+            task, actions = self.send(commit, "k0", "blocked", {"text": "x", "cause": "metadata"}, "s2")
+            self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+            self.assertIn("developer required", task["reason"])
+        with self.subTest("the action limit"):
+            full = self.merge_task(count=self.CONFIG["max_actions"])
+            task, actions = self.send(full, "m0", "base-merged", {"text": "conflict: main merged cleanly"}, "s3")
+            self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+            self.assertTrue(task["reason"].startswith(prefix), task["reason"])
+            self.assertIn("action limit", task["reason"])
+        with self.subTest("after ci passes a later stop has no prefix"):
+            ci = self.ci_task(conflict=dict(self.CONFLICT), merges=1, reviewed=True)
+            task, actions = self.send(ci, "ci0", "ci-passed", {}, "s4")
+            self.assertNotIn("conflict", task)
+            task, actions = self.send(task, actions[0]["id"], "final-checked", {"ok": False}, "s5")
+            self.assertEqual(task["reason"], "final checks failed")
+
+    def test_third_conflict_stops(self):
+        conflict = {"pr": 3, "base": "main", "text": "PR 3 conflicts with main"}
+        with self.subTest("the second recovery runs"):
+            task, actions = self.send(self.ci_task(merges=1), "ci0", "ci-conflict", conflict, "t1")
+            self.assertEqual(([a["kind"] for a in actions], task["merges"]), (["merge-base"], 2), task.get("reason"))
+        with self.subTest("the third stops"):
+            task, actions = self.send(self.ci_task(merges=2), "ci0", "ci-conflict", conflict, "t2")
+            self.assertEqual((task["step"], task["open"], actions), ("blocked", [], []), task)
+            for part in ("limit", "2", "main", "PR 3"):
+                self.assertIn(part, task["reason"])
+            self.assertNotEqual(task["step"], "merge-base")
+
     def test_visual_step_after_every_commit(self):
         kinds = lambda actions: [a["kind"] for a in actions]
         screen = {"name": "work", "score": 0.01, "max_score": 0.05,

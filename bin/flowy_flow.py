@@ -69,6 +69,19 @@ def _same_signature_reason(data):
     return head + reason + hint
 
 
+def _conflict_reason(t, reason):
+    """While a conflict recovery runs, a stop names the conflict, the base branch and the PR (ADR 0080)."""
+    conflict = t.get("conflict")
+    if isinstance(conflict, dict):
+        reason = f"merge conflict with {conflict.get('base')} (PR {conflict.get('pr')}): {reason}"
+    return reason[:MAX_TEXT]
+
+
+def _in_recovery(action):
+    """The open action belongs to a conflict recovery (its merge or the fix of its conflicts)."""
+    return action["kind"] == "merge-base" or (action["kind"] == "fix" and action.get("source") == "conflict")
+
+
 def _text(value):
     return isinstance(value, str) and bool(value)
 
@@ -92,7 +105,7 @@ def _validate(task, event, config):
         _require(type(obj["attempt"]) is int and obj["attempt"] >= 0)
     _require(_text(task["step"]) and isinstance(task["open"], list))
     _require(isinstance(task.get("reviewed", False), bool))
-    for key in ("count", "round", "fixes"):
+    for key in ("count", "round", "fixes", "merges"):
         n = task.get(key, 0)
         _require(type(n) is int and n >= 0)
     _require(all(_text(event[k]) for k in ("v", "type", "id", "action", "ts")))
@@ -131,7 +144,8 @@ RESULTS = {kind: types if kind == "decider" else types + ("question", "blocked",
                "review": ("review-done",),
                "verify": ("verified",),
                "ship": ("shipped",),
-               "ci": ("ci-passed", "ci-failed"),
+               "merge-base": ("base-merged", "merge-conflicted"),
+               "ci": ("ci-passed", "ci-failed", "ci-conflict"),
                "signoff": ("signed-off", "changes-requested"),
                "final": ("final-checked",),
                "decider": ("decided",),
@@ -189,7 +203,7 @@ def decide(task, event, config):
         _validate(task, event, config)
         return _advance(deepcopy(task), deepcopy(event), config)
     except _ActionLimit:
-        return dict(deepcopy(task), step="blocked", reason="action limit", open=[]), []
+        return dict(deepcopy(task), step="blocked", reason=_conflict_reason(task, "action limit"), open=[]), []
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid task, event or config structure") from exc
 
@@ -229,6 +243,10 @@ def resume(flow, before, attempt, event_id, config):
         task.pop("repeats", None)
         task.pop("validation", None)
         task.update(attempt=attempt, open=actions, count=len(actions), fixes=0, round=0, retries={})
+        if "merges" in task:
+            task["merges"] = 0  # a new attempt gets its own conflict recoveries
+        if isinstance(task.get("conflict"), dict) and any(_in_recovery(a) for a in opened):
+            task["conflict"]["resumed"] = True  # the recovery it continues is charged to the new attempt's budget
         return task, deepcopy(actions)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("invalid task, event or config structure") from exc
@@ -246,7 +264,7 @@ def _advance(t, event, cfg):
     max_fixes = cfg.get("max_fixes") or 3
 
     def stop(reason="unexpected event", state="blocked"):
-        t.update(step=state, reason=reason, open=[])
+        t.update(step=state, reason=_conflict_reason(t, reason), open=[])
         return t, []
 
     def emit(*jobs):
@@ -288,6 +306,8 @@ def _advance(t, event, cfg):
         return stop()
     if typ == "blocked" and data.get("cause") == "prepare":
         return stop(("PR round not prepared: " + " ".join(str(data.get("text", "")).split()))[:MAX_TEXT])
+    if typ == "blocked" and data.get("cause") == "conflict":
+        return stop(" ".join(str(data.get("text", "")).split()) or "merge failed")
     if data.get("cause") in ("metadata", "scope") or data.get("left") or data.get("out_of_plan"):
         return stop("developer required")
     if step == "start" and not pending and (typ, aid) == ("claim-next", "claim-next"):
@@ -425,7 +445,24 @@ def _advance(t, event, cfg):
     }
     pair = kind, typ
     if pair == ("ci", "ci-passed"):
+        t.pop("conflict", None)
         return after_ci()
+    if pair == ("ci", "ci-conflict"):
+        t["reviewed"] = True
+        t["conflict"] = {"base": data["base"], "pr": data["pr"]}
+        if t.get("merges", 0) >= 2:
+            return stop("conflict recovery limit (2)")
+        t["merges"] = t.get("merges", 0) + 1
+        return one("merge-base")
+    if pair in (("merge-base", "base-merged"), ("merge-base", "merge-conflicted")):
+        if isinstance(t.get("conflict"), dict) and t["conflict"].pop("resumed", False):
+            t["merges"] = t.get("merges", 0) + 1
+    if pair == ("merge-base", "base-merged"):
+        return one("generate")
+    if pair == ("merge-base", "merge-conflicted"):
+        files = data["files"]
+        _require(isinstance(files, list) and files and all(map(_text, files)))
+        return one("fix", source="conflict", failures=["conflict"], files=files)
     if pair == ("signoff", "signed-off"):
         _require(_text(action.get("signoff_answer")))  # only the developer's answer to the wait starts a sign-off
         _require(data["answer"] in ("approve", "accept") and isinstance(data["note"], str))
@@ -551,6 +588,8 @@ def _advance(t, event, cfg):
             return validate()
         if unresolved:
             return stop("unresolved fix")
+        if action.get("source") == "conflict":
+            return one("merge-base", conclude=True)
         if action.get("source") in ("ci", "visual", "signoff"):
             return validate()
         if action.get("generators"):

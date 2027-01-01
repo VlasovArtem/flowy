@@ -793,7 +793,7 @@ class InitEngineTest(Rig):
     def test_a_coordinator_feature_gets_the_flow_config_of_the_tick_and_the_cap_of_the_workspace(self):
         state = self.init("--title", "T")
         block = state["coordinator"]
-        self.assertEqual(block["config"], {"timeout": 3600, "max_actions": 44, "max_fixes": 3, "level": "standard",
+        self.assertEqual(block["config"], {"timeout": 3600, "max_actions": 64, "max_fixes": 3, "level": "standard",
                                            "checks": ["lint", "unit"], "reviewers": ["reviewer"]})
         self.assertEqual({k: block[k] for k in ("seen", "outbox", "timers", "seq")}, {"seen": [], "outbox": [], "timers": [], "seq": 0})
         self.assertNotIn("cap", block)  # the workspace sets none: the default of the step stays
@@ -824,7 +824,7 @@ class InitEngineTest(Rig):
         block = self.init("--title", "T", play=self.answer(self.fdir, mutate=apply))["coordinator"]
         self.assertEqual([(e["type"], e["data"]["op"]) for e in self.seen], [("state-change", "config")])
         self.assertIs(block["config"].get("visual"), True)
-        self.assertEqual(block["config"]["max_actions"], 44 + 11)  # + 2 * (max_fixes + 1) + 3
+        self.assertEqual(block["config"]["max_actions"], 44 + 11 + 2 * (8 + len(block["config"]["checks"])))  # + 2 * (max_fixes + 1) + 3
         self.assertEqual(block["timers"], before["timers"])
         self.assertEqual(block["seen"], before["seen"] + [self.seen[0]["id"]])
         self.assertEqual(block["seq"], before["seq"] + 1)

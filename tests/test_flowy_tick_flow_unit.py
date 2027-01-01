@@ -94,7 +94,7 @@ class TickFlowTest(unittest.TestCase):
         plan_hash = hashlib.sha256((self.w.task / "0_plan.md").read_bytes()).hexdigest()
         self.assertEqual((task["runner"], task["attempt"], task["plan_hash"]), ("tick", 1, plan_hash))
         config = task["flow"]["config"]
-        self.assertEqual((config["timeout"], config["max_actions"], config["level"]), (3600, 48, "standard"))
+        self.assertEqual((config["timeout"], config["max_actions"], config["level"]), (3600, 70, "standard"))
         self.assertEqual(config["max_fixes"], 3)
         self.assertEqual(config["checks"], ["lint", "build", "unit"])
         self.assertEqual(config["reviewers"][0], "reviewer")

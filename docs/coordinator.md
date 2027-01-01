@@ -252,6 +252,24 @@ not JSON, or a PR that is not found: nothing is written, one line goes to the lo
 untouched. The next poll (a `sync`, a restart) is the retry. `feature-pr` has the same rule (limit
 `FLOWY_FEATURE_PR_TIMEOUT`, 120 s); the script records the feature `pr` and `pr_issues` through `flowy-state ... feature`.
 
+### A task PR that conflicts with its base ([ADR 0080](adr/0080-merge-the-base-into-a-conflicting-task-branch.md))
+
+The CI wait of a task (`flowy-tick-step ci`) asks `gh pr view <pr> --json mergeable,headRefOid,baseRefName` at every
+poll. When GitHub says `CONFLICTING` for the local head, the wait ends with `ci-conflict` whatever the checks show;
+`UNKNOWN` is polled again and a failed view is ignored. Both engines run the same flow step:
+
+1. `merge-base` fetches `origin/<base>` and merges it (`--no-ff`, never a rebase, never a push). A clean merge gives
+   `base-merged`, and the task goes through generate, the checks, the gate and commit again before `ship` pushes
+   and `ci` waits anew. No review round runs.
+2. Text conflicts give `merge-conflicted` and a `fix` action with `source: conflict`; the agent edits the listed files,
+   then `merge-base --conclude` checks that no conflict marker is left, adds only those files and commits.
+3. A failed fetch, tracked changes in the worktree, a refused merge, a conflict without text markers (modify/delete,
+   binary, rename) or markers left end in `blocked` with cause `conflict` (after `git merge --abort` when a merge was
+   started). The task stops with "merge conflict with <base> (PR <n>): <reason>"; `retry` runs the recovery again.
+
+At most 2 recoveries run per attempt; a third `ci-conflict` stops the task. The journal has one `merge-base` line per
+recovery (`conflict: <base> merged cleanly`, `... agent to resolve <files>`, `... merged after resolution`).
+
 When polls start (`step` is the only place that decides):
 
 - `state-change` `sync`: one `poll-pr` per task that has a `pr` and is not `merged`, `released` or `closed`.

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from tests.helpers import use_wsroot, write
 from tests.state_helper import write_state
 
-SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "ci", "signoff", "final")
+SCRIPT_KINDS = ("branch", "red", "commit-tests", "commit", "visual", "generate", "check", "gate", "ship", "merge-base", "ci", "signoff", "final")
 AGENT_KINDS = ("tests", "implement", "fix", "review", "verify", "decider", "pr-fix")
 FORBIDDEN_GRANTS = ("flowy-msg", "agtermctl", "gh ", "rtk", "flowy-state")
 
