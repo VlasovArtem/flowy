@@ -1,18 +1,33 @@
 # Changelog
 
-**Unreleased**
+## 0.19.0 - 2027-01-01
 
-- Feature folders can be shared through git and continued on another device: machine values live in the ignored state.local.json, the repo path can be overridden per device in flowy.local.yaml, shared records store $REPO-style tokens, and a pulled feature starts nothing until flowy-state <feature> adopt (docs/config.md, Shared and local files; ADR 0076, ADR 0077).
-- A workspace's `flowy.local.yaml` can override `repo` for one device; all readers resolve the repo through `flowy_config.workspace_repo` (#869).
-- `flowy-state <F> adopt` takes over a feature committed on another device; until then the tick, the coordinator, the board, requests, `flowy-task-step` and `flowy resume` start nothing in it (#869).
-- The opt-in `coordinator` engine (`engine: coordinator` in a feature's state; #731) is first used for 921; the report is in `docs/measurements/720-coordinator-pilot.md`.
-- `revmux` review: a missing reviewer is reported (`degraded`), its lenses rerun once on `review.revmux.fallback_model`, a Claude usage limit pauses the round, and a heavy ship needs `flowy-task-step accept-review`.
-- `flowy-feature`: the planning and running steps are in `planning.md` and `running.md` beside `SKILL.md`; a session loads only the phase it needs.
-- New and updated workspaces ignore the local files of feature folders (state.local.json, flowy.local.yaml, .run/, inbox/, outcome/, visual/, locks and temporary files); flowy doctor fails on a local file that is tracked or not ignored.
+- Feature folders can be shared through git and continued on another device: machine values live in the ignored `state.local.json`, shared records store `$REPO`-style tokens, and `flowy.local.yaml` can override `repo` for one device. A pulled feature starts nothing until `flowy-state <feature> adopt` (docs/config.md, Shared and local files; ADR 0076, ADR 0077; #869).
+- New and updated workspaces ignore the local files of feature folders, and `flowy doctor` fails on a local file that is tracked or not ignored (#869).
+- Away mode (off by default): `flowy away on --for 8h --budget 5 --approve-plans` gives a time-limited grant under which a `plan_approver` role reviews and approves plans, with approvals marked as made by AI (#872). It has not yet been tried against the real permission check.
+- Rule-based routing decides which plans a leader or `plan_approver` may approve and which wait for you (`routing.sensitive_paths`, `routing.developer_paths`; ADR 0074), and `flowy away status` lists the decisions (#878).
+- New `planner` role (Opus), separate from `orchestrator` (Sonnet), which now runs the tasks; planning hands over after plan approval. `flowy resume --planner-agent` replaces `--orchestrator-agent`, which still works (#565).
+- The `reviewer` role is split into `plan_reviewer`, `code_reviewer` and `verifier` with matching agents; `reviewer` is still read as an alias. New `fixer` and `pr-fixer` agents (#770, #162).
+- Headless subagents run on the model of their role (`flowy ws agent_model.<role>`) (#161).
+- `tick.ci: false` skips the CI step for a repo without CI (#848).
+- Cost reports give subagents their own rows and show the cache hit rate per step, and `flowy-cost explain` shows where a session's cost goes (sessions, subagents, wake-ups, tool kinds, compactions, cache rewrites) (#162, #156, #448).
+- `flowy-judge` and `flowy-spec-lint` run without MCP servers, and `flowy-feature` loads only the planning or the running phase that it needs (#163, #159).
+- Planner and orchestrator sessions are named `<feature>#<role>` (#877).
+- A symlinked workspace, or one registered with `flowy workspace add --path`, keeps its registered name on every feature path (#868).
+- Fixer and implementer briefs name the workspace test commands and may run them (#880).
+- `revmux` review: a missing reviewer is reported (`degraded`), its lenses rerun once on `review.revmux.fallback_model`, a Claude usage limit pauses the round, and a heavy ship needs `flowy-task-step accept-review` (#921).
+- A named feature branch `epic/<feature>` is created, and the queue holds after a stop at the branch step (#924).
+- Fixed a macOS 26 kernel memory leak: flowy starts its own scripts through their interpreter. Restart the Mac to free memory that already leaked (#860).
+- Docs and completions: away mode, `adopt` and other missing commands and options (#932, #949).
+- The opt-in `coordinator` engine (`engine: coordinator` in a feature's state; #731) was first used on a real feature (#921); the report is in `docs/measurements/720-coordinator-pilot.md`.
 
 ### Upgrade
-
-- Run `flowy workspace update <name>` for each workspace: it adds the missing ignore lines to its .gitignore. Untrack a local file that `flowy doctor` names with `git rm --cached <path>`.
+- Run `flowy init` to link the new `plan-reviewer`, `code-reviewer`, `verifier`, `fixer` and `pr-fixer` agents and remove the dangling `reviewer.md` link.
+- Run `flowy workspace update <name>` for each workspace (`flowy list` names them): it adds the missing ignore lines to its `.gitignore`.
+- Run `flowy doctor`. For each tracked local file that it names, run `git rm --cached <path>` (`-r` for a folder) in the workspace repo and commit.
+- A feature that this device never ran now counts as another device's and starts nothing: run `flowy-state <feature> adopt` in a terminal, not in an agent session. Other features need no step for `state.local.json`.
+- Restart a running `flowy board` and any open agent or orchestrator sessions.
+- Optional: if a `flowy.yaml` or `~/.config/flowy/agents.json` sets `orchestrator` without `planner`, it keeps working; to split the roles, set `planner` to that model and `orchestrator` to a Sonnet model.
 
 ## 0.18.0 - 2026-12-30
 
