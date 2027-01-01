@@ -2902,6 +2902,8 @@ def state_input(feature, cmd, args, state, ts, uid, env=None):
         if not (args and isinstance(args[0], dict)):
             raise ValueError(f"{cmd} writes no input without a payload")
         return change(dict(args[0], op=cmd))
+    if cmd == "event-done":  # stub: the payload is built by the caller
+        return change({"op": cmd})
     if cmd == "task":
         values = {}
         for kv in args[1:]:

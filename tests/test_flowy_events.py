@@ -288,6 +288,50 @@ class EventsTest(EventCase):
             self.assertEqual((flow_row["task"], flow_row["attempt"], flow_row["type"], flow_row["data"]["pr"]),
                              ("2", 1, "done", 7))
 
+    def test_a_merged_task_closes_its_final_row_on_a_coordinator_feature(self):
+        def status(engine, stage, step="done"):
+            state = {"tasks": {"1": {"stage": stage, "attempt": 1, "flow": {"attempt": 1, "step": step, "pr": 7}}}}
+            if engine:
+                state["engine"] = engine
+            (row,) = flowy_events.final_rows(state, [])
+            return row["status"]
+
+        for stage in ("merged", "released"):
+            for step in ("done", "blocked", "failed"):
+                with self.subTest(engine="coordinator", stage=stage, step=step):
+                    self.assertEqual(status("coordinator", stage, step), "handled")
+        for step in ("done", "blocked"):
+            with self.subTest(engine="coordinator", stage="pr-review", step=step):
+                self.assertEqual(status("coordinator", "pr-review", step), "new")
+        for engine in (None, "tick", "model"):
+            with self.subTest(engine=engine, stage="merged"):
+                self.assertEqual(status(engine, "merged"), "new")
+        with self.subTest("a refused start of a merged task"):
+            state = {"engine": "coordinator", "tasks": {"1": {"stage": "todo", "run": {
+                "attempt": 1, "started": "2026-12-22T10:00:00", "refused": "no plan"}}}}
+            self.assertEqual([r["status"] for r in flowy_events.final_rows(state, [])], ["new"])
+
+    def test_events_hides_a_closed_final_row_and_all_shows_it(self):
+        st = self.state()
+        st["engine"] = "coordinator"
+        st["tasks"]["1"] = {"stage": "merged", "attempt": 1, "flow": {"attempt": 1, "step": "done", "pr": 3}}
+        self.write_state(st)
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
+        loader = importlib.machinery.SourceFileLoader("flowy_state_script", SCRIPT)
+        script = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(script)
+
+        def listed(show_all):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                script.list_events(self.dir, self.dir / "state.json", show_all)
+            return [json.loads(line) for line in out.getvalue().splitlines()]
+
+        self.assertEqual(listed(False), [])
+        rows = listed(True)
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("flow-1-1", "handled")])
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
+
     def test_a_paused_flow_is_no_final_row(self):
         def state(**flow):
             return {"tasks": {"1": {"stage": "blocked", "attempt": 1, "flow": {

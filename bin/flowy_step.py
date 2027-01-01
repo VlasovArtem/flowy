@@ -570,6 +570,10 @@ def _op_phase(run, data):
     run.state["phase"] = data["phase"]
 
 
+def _op_event_done(run, data):  # stub: not implemented yet
+    pass
+
+
 def _op_need(run, data):
     need = data.get("need")
     if not (isinstance(need, dict) and set(need) <= set(NEED_KEYS) and isinstance(need.get("id"), str)
@@ -931,7 +935,7 @@ def _op_cleanup(run, data):
 
 
 OPS = {"close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
-       "cleanup": _op_cleanup, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "need": _op_need, "answer": _op_answer,
+       "cleanup": _op_cleanup, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "event-done": _op_event_done, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
 
