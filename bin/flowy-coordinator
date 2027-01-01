@@ -27,10 +27,16 @@ when the lock is taken by then, the new holder handles the file. While an action
 
 An input that `step` refuses is moved to inbox/rejected/ with a .reason file; the loop goes on. Exit 0: normal end, or
 a second coordinator. Exit 2: bad arguments or no such feature. Exit 1: an error that stops the loop, with a message.
-`state.json` is written only through `flowy_store.save`. A task that waits for an answer has no open action, so the
+`state.json` is written only through `flowy_store.save`.
+Before the step the loop reads each task's `0_plan.md` into `coordinator.plans` (facts for `step`, never saved) and
+makes the two plan writes: the text of a start request as a developer note, and the Files row of an approved scope
+answer. A task that waits for an answer has no open action, so the
 coordinator exits; whoever writes the answer into inbox/ (`flowy-state`, task 9) starts it again. Standard library
 only."""
 import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
@@ -47,6 +53,8 @@ import flowy_answers  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_route  # noqa: E402
+import flowy_scope  # noqa: E402
+import flowy_tick_report  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
@@ -78,9 +86,22 @@ def probe(folder):
 SCOPE_WHY = "approved scope answer"
 
 
+_TICK = None
+
+
 def flow_config(fdir, plan):
-    """The flow config of a task plan (task 1 of #771; not implemented yet)."""
-    raise ValueError("not implemented")
+    """The flow config of a task plan, built by `flow_config` of bin/flowy-tick (task 7 of #771 moves it to
+    `flowy_tick_spec`). Any failure is a ValueError."""
+    global _TICK
+    try:
+        if _TICK is None:
+            loader = importlib.machinery.SourceFileLoader("flowy_tick_config", str(BIN / "flowy-tick"))
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(module)
+            _TICK = module
+        return _TICK.flow_config(fdir, plan)
+    except Exception as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def dev_note(text):
@@ -102,6 +123,7 @@ class Loop:
     def __init__(self, fdir, ctx=None, clock=None, sleep=time.sleep, poll=POLL, hook=None, inspect=probe,
                  configure=None):
         self.configure = configure or flow_config
+        self.configs = {}  # flow config per review level, for this process
         self.fdir = pathlib.Path(fdir)
         self.inbox = self.fdir / "inbox"
         self.ctx = ctx or flowy_commands.Context(self.fdir)
@@ -194,6 +216,109 @@ class Loop:
         finally:
             self.unlock()
 
+    def plans(self, state):
+        """Facts from each open task's `0_plan.md`: `{hash, config}`, `{hash, error}` or `{error}`; none without a plan."""
+        out = {}
+        for n, task in (state.get("tasks") or {}).items():
+            if not isinstance(task, dict) or task.get("stage") in flowy_step.TERMINAL:
+                continue
+            try:
+                raw = (self.fdir / "tasks" / str(n) / "0_plan.md").read_bytes()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                out[str(n)] = {"error": f"cannot read 0_plan.md: {exc}"}
+                continue
+            fact = {"hash": hashlib.sha256(raw).hexdigest()}
+            try:
+                text = raw.decode()
+                level = flowy_tick_report.frontmatter(text).get("review") or "standard"
+                if level not in self.configs:
+                    self.configs[level] = self.configure(self.fdir, text)
+                fact["config"] = self.configs[level]
+            except Exception as exc:
+                fact["error"] = flowy_events.one_line(str(exc)) or type(exc).__name__
+            out[str(n)] = fact
+        return out
+
+    @staticmethod
+    def planned(state, plans):
+        return dict(state, coordinator=dict(state.get("coordinator") or {}, plans=plans))
+
+    @staticmethod
+    def unplanned(state):
+        coord = state.get("coordinator")
+        if not isinstance(coord, dict) or "plans" not in coord:
+            return state
+        return dict(state, coordinator={k: v for k, v in coord.items() if k != "plans"})
+
+    def write_plan(self, path, raw):
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+
+    def start_text(self, state, event):
+        """The text of a start request goes into the plan as a developer note, before the hash is taken."""
+        data = event.get("data") if event.get("type") == "request" else None
+        payload = (data or {}).get("payload")
+        if not (isinstance(data, dict) and data.get("kind") == "start-task" and isinstance(payload, dict)):
+            return
+        text = payload.get("text")
+        if not (isinstance(text, str) and text.strip()) or payload.get("worktree") is False:
+            return
+        flowy_step.step(self.planned(state, self.plans(state)), event, self.clock())  # a refused request writes nothing
+        n = str(payload.get("task"))
+        path = self.fdir / "tasks" / n / "0_plan.md"
+        try:
+            old = path.read_bytes()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise ValueError(f"task {n}: request text not written to the plan: {exc}")
+        try:
+            new = append_note(old, dev_note(text.strip()))
+            if new != old:
+                self.write_plan(path, new)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"task {n}: request text not written to the plan: {exc}")
+
+    def scope_answer(self, state, event):
+        """An approved scope answer adds the Files row of the asked path; returns the action or None."""
+        if event.get("type") != "answer":
+            return None
+        n, data = str(event.get("task")), event.get("data") or {}
+        task = (state.get("tasks") or {}).get(n)
+        if not isinstance(task, dict) or event.get("attempt") != task.get("attempt", 0):
+            return None
+        flow, action = task.get("flow"), data.get("action")
+        if not isinstance(flow, dict) or not isinstance(action, str) or flowy_step._waiting(flow) != action:
+            return None
+        asked = next((e for e in reversed(flowy_events.read_events(self.fdir)) if e.get("task") == event.get("task")
+                      and e.get("action") == action and e.get("type") == "question"), None)
+        info = (asked or {}).get("data") or {}
+        answer = data.get("text")
+        if not (info.get("kind") == "scope" and isinstance(info.get("path"), str)
+                and flowy_scope.valid_path(info["path"]) and isinstance(answer, str)
+                and flowy_scope.approves(" ".join(answer.split()))):
+            return None
+        path, plan_path = info["path"], self.fdir / "tasks" / n / "0_plan.md"
+        try:
+            old = plan_path.read_bytes().decode()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"task {n}: cannot read 0_plan.md to add the approved path {path}: {exc}")
+        new = flowy_scope.add_scope_row(old, path, SCOPE_WHY)
+        if new is None:
+            raise ValueError(f"task {n}: 0_plan.md has no Files table to add the approved path {path} to")
+        if hashlib.sha256(old.encode()).hexdigest() != task.get("plan_hash") and new != old:
+            self.ctx.log(f"task {n}: 0_plan.md changed since its plan_hash: the approved path {path} is not added")
+            return None
+        if new != old:
+            try:
+                self.write_plan(plan_path, new.encode())
+            except OSError as exc:
+                raise ValueError(f"task {n}: cannot write 0_plan.md: {exc}")
+        return action
+
     def priced(self, state, event=None):
         """`state` with a fresh `coordinator.cost` while it has a budget or `event` sets one; else `state` itself."""
         sets = (isinstance(event, dict) and event.get("type") == "state-change"
@@ -223,7 +348,9 @@ class Loop:
         """After a (re)start: compare the open actions with what is on disk, then run what was saved."""
         state = self.load()
         events = []
-        new, _ = flowy_step.recover(self.priced(state), self.facts(state), self.clock(), events=events)
+        new, _ = flowy_step.recover(self.planned(self.priced(state), self.plans(state)), self.facts(state),
+                                    self.clock(), events=events)
+        new = self.unplanned(new)
         self.record(events)
         if new != state:
             self.save(new)
@@ -268,7 +395,14 @@ class Loop:
         state = self.load()
         events = []
         try:
-            new, _ = flowy_step.step(self.priced(state, event), event, self.clock(), events=events)
+            scoped = self.scope_answer(state, event)
+            self.start_text(state, event)
+            plans = self.plans(state)
+            if scoped:
+                plans[str(event["task"])] = dict(plans.get(str(event["task"])) or {}, scope=scoped)
+            new, _ = flowy_step.step(self.planned(self.priced(state, event), plans), event, self.clock(),
+                                     events=events)
+            new = self.unplanned(new)
         except Exception as exc:  # whatever one input does, the loop goes on (AC-4)
             reason = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
             flowy_inbox.set_aside(self.inbox, path, reason)

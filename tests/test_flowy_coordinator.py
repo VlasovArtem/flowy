@@ -1076,8 +1076,11 @@ class LoopPlanTest(LoopCase):
 
     def test_an_approved_scope_answer_adds_the_files_row_and_renews_the_hash(self):
         class Asking(World):
+            asked_once = False
+
             def answer(self, cmd):
-                if cmd["kind"] == "implement":
+                if cmd["kind"] == "implement" and not self.asked_once:
+                    self.asked_once = True
                     event = envelope("result", flowy_events.action_event_id(cmd["task"], cmd["attempt"], cmd["action"],
                                                                             "result"),
                                      cmd["task"], cmd["attempt"], action=cmd["action"], type="question",

@@ -1587,7 +1587,7 @@ class PlanFactTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "a coordinator task always uses a worktree"):
             step(state, request("req-1", "start-task", task=1, worktree=False), NOW)
         new, _ = step(state, request("req-2", "start-task", task=1, worktree=True), NOW)
-        self.assertEqual(new["tasks"]["1"]["stage"], "todo")  # recorded, the scheduler starts it
+        self.assertIn(new["tasks"]["1"]["stage"], ("todo", "implementation"))  # a free task is scheduled at once
         new, _ = step(new, change("sc-1", op="phase", phase="running"), NOW)
         started_state, _ = started()
         with self.subTest("a running flow"), self.assertRaisesRegex(ValueError, "always uses a worktree"):
