@@ -242,6 +242,50 @@ A branch is listed as `delete` only when its PR is merged in `github.repo` from 
 
 The keys `cleanup.delete_worktree`, `delete_local_branch`, `delete_remote_branch`, `auto` and `interval_minutes` may also be set globally (`flowy config set --global ...`); per key the workspace value wins over the global one over the default. A global `cleanup.auto: true` approves automatic cleanup for every workspace that does not set `cleanup.auto: false`. `cleanup.disposable` stays workspace only. An unreadable global file makes `flowy-state cleanup` exit 1 naming the file; the board shows it as a cleanup warning.
 
+## Shared and local files
+
+A feature folder can be committed and continued on another device (another home directory, another clone path). Shared files hold only portable facts; machine values live in the ignored `state.local.json` ([ADR 0076](adr/0076-shared-and-local-feature-data.md)), and paths in shared records are written as tokens ([ADR 0077](adr/0077-portable-paths-in-records.md)).
+
+| Shared | Local (ignored) |
+|---|---|
+| `0_specs.md`, `1_plan.md`, `adr/`, `tasks/<n>/0_plan.md`, `reviews/` | `state.local.json`, `flowy.local.yaml` |
+| `state.json`, `state.md`, `events.jsonl`, `answers.jsonl`, `findings.jsonl` | `.run/`, `inbox/`, `outcome/` |
+| `result.md`, `review.md`, `log.md`, `pr-body.md`, fixer notes | `validate/logs/`, `visual/` |
+| `validate/results/`, `cost.md`, `cleanup.log` | `cost/*.json`, `*.lock`, `*.tmp` |
+
+The `.gitignore` of a workspace ignores the local files:
+
+```
+**/state.local.json
+flowy.local.yaml
+**/.run/
+**/inbox/
+**/outcome/
+**/validate/logs/
+**/visual/
+**/cost/*.json
+*.lock
+*.tmp
+```
+
+`flowy workspace add` writes it from `examples/workspace.gitignore`; `flowy workspace update <name>` adds the missing lines to the `.gitignore` of an existing workspace. `flowy doctor` fails on a local file that is tracked or not ignored in a workspace that is in a git repo.
+
+`flowy.local.yaml` sits beside `flowy.yaml` and holds only the key `repo:` (`~/...` or absolute). It wins over `repo:` of `flowy.yaml` on this device. Any other key, or an unreadable file, is a `flowy doctor` `FAIL`.
+
+```yaml
+repo: ~/src/my-service
+```
+
+**Path tokens.** Shared records store `$WORKTREE/...` (the task worktree), `$REPO/...` (the service repo), `$FEATURES/...` (the features folder of the workspace), `$FLOWY/...` (the flowy engine) and `~/...` (any other path under the home directory). The longest root wins, only at a path boundary; paths outside these roots (`/tmp`, `/opt`) stay as they are. A token is text to read, not a path to open. A validation result of another device counts when its command is equal raw or after normalization.
+
+**Agent-written notes.** `flowy-portable check <feature>` prints `file:line` of each absolute home path in shared text files and exits 1. `flowy-portable fix <feature>` rewrites them, except in `0_specs.md`, `1_plan.md`, `tasks/*/0_plan.md`, `adr/` and `reviews/`, which it only reports. `flowy-analyze` fails on such a path in specs, ADR drafts and open plans.
+
+**Already committed local files.** Run `git rm --cached <path>` (add `-r` for a folder) for each path `flowy doctor` names, then commit. The files stay on disk.
+
+**Secrets.** Shared logs (`log.md`, `cleanup.log`, `events.jsonl`, `validate/results/`, fixer notes) can contain what a command printed. Scan them before you push, for example `git grep -n -I -E 'token|secret|password|BEGIN [A-Z ]*PRIVATE KEY' -- features/`, and never commit `.env.*` files.
+
+**Second device.** A pulled feature is foreign: it can be read, but nothing starts until `flowy-state <feature> adopt` runs in a terminal (not in an agent session). `adopt` shows the kept approval, open requests, active flows and ready tasks and asks for a typed confirmation; an approval given by AI is dropped. A started task continues only when its last work was shipped. A task continues on a second device only when its `shipped` event was logged by the tick flow (`flowy-tick-step`); a task of a coordinator or model-runner feature must be shipped and finished on the device that ran it.
+
 ## GitHub credentials
 
 `flowy gh [--task-dir DIR] <issue|pr|repo ...>` runs the GitHub CLI under the account of the workspace that owns the work. Supported verbs: `issue view|list|create|edit`, `pr view|list|create|checks`, `repo view`. Workflow prompts, `flowy-issues`, `flowy-task-step ship`, `flowy-pr-comments` and `flowy-pr-post` use this resolution; state close, `flowy-state cleanup`, board sync and `flowy doctor` still use the legacy `token_env` / `resolve_gh_env` handling and are covered by a follow-up. `github.token_cmd` is the only setting involved.
