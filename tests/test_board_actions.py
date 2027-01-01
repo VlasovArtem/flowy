@@ -14,7 +14,7 @@ from tests.helpers import write
 from tests.test_board_screens import (EVIL, SPACED, agterm, board, board_need, choose, highlight, notes, open_feature,
                                       open_task, plan_need, rendered, screen_name, settle, state_result, until,
                                       workspaces)
-from tests.state_helper import read_state, write_state
+from tests.state_helper import read_state, state_path, write_state
 
 if board is not None:
     from rich.table import Table
@@ -1072,7 +1072,7 @@ class ForeignSpawnTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.fdir = pathlib.Path(self.tmp.name) / "feat"
         self.fdir.mkdir()
-        (self.fdir / "state.json").write_text("{}")
+        state_path(self.fdir).write_text("{}")
         self.st = {"feature": "feat", "_dir": self.fdir, "_ws": "ws", "repo": self.tmp.name,
                    "tasks": {"1": {"pr": 5}}}
 

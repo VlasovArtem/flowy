@@ -256,6 +256,8 @@ def _preflight(fdir):
     st = _read_state(fdir, tries=1)
     if st is None:
         return None, "state.json unreadable"
+    if flowy_statefile.is_foreign(fdir):
+        return None, flowy_statefile.adopt_line(fdir)
     ok, why = flowy_away.check("approve-plans", workspace_dir=fdir.resolve().parent.parent)
     if not ok:
         return None, why

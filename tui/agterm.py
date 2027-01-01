@@ -420,6 +420,8 @@ def send_msg(to: str, text: str, *, ws: str, run=subprocess.run) -> bool:
 
 def spawn_orchestrator(ws: str, st: dict, brief_path: pathlib.Path, *, run=subprocess.run) -> tuple[str | None, str]:
     """Start a top-level orchestrator session: (session id, "") or (None, why)."""
+    if why := _foreign_refusal(st):
+        return None, why
     repo = st.get("repo")
     if not repo:
         return None, "the feature has no repo"
