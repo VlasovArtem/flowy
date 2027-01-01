@@ -41,6 +41,9 @@ _flowy_main() {
     'tick:advance the tasks of a feature that have an active flow'
     'coordinate:run the coordinator loop of a feature'
     'away:start, show or end the time-limited away grant'
+    'config:list, get, set or unset global and workspace settings'
+    'automation:poll, log or bug reports of automation mode'
+    'gh:GitHub CLI under the workspace account'
     'runtime:agterm or harness'
     'report:findings per stage and lens across features'
     'doc-review:how the developer reviews a plan or ADR'
@@ -68,6 +71,7 @@ _flowy_main() {
       else
         _arguments '--help[show all workspace options]' '--yes[do not ask]' '--print[preview the workspace YAML]' \
           '--inherit-agent-accounts[use the global account order]' \
+          '--path[register an existing workspace directory]:directory:_directories' \
           '*--agent-role[configure a workflow role]:role, provider and model:' \
           '*--claude-account[Claude account directory or default]:directory:_directories' \
           '*--codex-account[Codex account directory or default]:directory:_directories' \
@@ -75,6 +79,7 @@ _flowy_main() {
       fi ;;
     init)
       _arguments '--yes[do not ask]' '--zsh-completion[add zsh completion]' \
+        '--agterm[preview or install agterm hooks and skill links]' \
         '*--agent-role[configure a global workflow role]:role, provider and model:' \
         '*--skills-for[install skills for this agent provider]:provider:(claude codex agy)' \
         '*--claude-account[Claude account directory or default]:directory:_directories' \

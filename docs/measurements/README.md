@@ -72,3 +72,9 @@ bin/flowy-stats --ws-dir <workspace> --compare - <feature>,<feature>,<feature> -
 Read `cost_usd` (cost per task) and `accepted_critical_major` (accepted critical/major findings). The cost per role is in each
 feature's `cost.md` under "By role" (`code_reviewer`, `reviewer_heavy`, `verifier`). The after run is still to be done: it needs real
 features and does not block the merge.
+
+## Milestone 2 close (#949)
+
+The report is `949-milestone-2-check.md`. Set A of `baseline-2027-01-01-milestone-2.json` holds the tasks of the
+21 milestone 2 features; use it as `--baseline` at the next close. `test-times-2027-01-01.json` holds the seconds per
+test file of one nightly `all-tests` job.
