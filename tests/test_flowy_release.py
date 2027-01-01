@@ -71,7 +71,7 @@ class ReleaseTest(unittest.TestCase):
         self.publish()
         self.gh_bin = self.tmp / "bin"
         self.gh_log = self.tmp / "gh.log"
-        write_exec(self.gh_bin / "gh", GH_STUB.format(python=sys.executable, tmp=self.tmp))
+        write_exec(self.gh_bin / "gh", GH_STUB.format(python=sys.executable, tmp=str(self.tmp)))
         self.env["PATH"] = f"{self.gh_bin}{os.pathsep}{os.environ['PATH']}"
         self.gh_config()
 
@@ -96,7 +96,7 @@ class ReleaseTest(unittest.TestCase):
 
     def move_origin_main(self):
         clone = self.tmp / "mover"
-        self.git(self.tmp, "clone", str(self.origin), str(clone))
+        self.git(self.tmp, "clone", "-b", "main", str(self.origin), str(clone))
         self.git(clone, "commit", "--allow-empty", "-m", "moved")
         self.git(clone, "push", "origin", "main")
 

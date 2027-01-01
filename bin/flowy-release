@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Create the annotated release tag vX.Y.Z from VERSION.
+"""Create the annotated release tag vX.Y.Z from VERSION, only on a green origin/main commit.
+
+--push also pushes the tag and creates the GitHub Release.
 
 Usage: flowy-release [--dry-run | --push]
 """
 import argparse
+import json
 import os
 import pathlib
 import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import flowy_github  # noqa: E402,F401
+import flowy_github  # noqa: E402
 import flowy_version as fv  # noqa: E402
 
 
@@ -27,23 +30,86 @@ def tag_message(version, body):
 
 
 def ci_problem(runs):
-    """None when the check runs are green, else the reason. (stub: not implemented)"""
+    """None when the check runs are green, else the reason."""
+    for r in runs:
+        name = r.get("name") or "?"
+        if r.get("status") != "completed":
+            return f"CI check {name} is not finished ({r.get('status')})"
+        if r.get("conclusion") not in ("success", "skipped", "neutral"):
+            return f"CI check {name} is {r.get('conclusion')}"
+    if not any(r.get("name") == "ci" and r.get("conclusion") == "success" for r in runs):
+        return "no successful CI check named ci"
     return None
 
 
 def ci_args(sha):
-    """gh arguments that list the check runs of a commit. (stub: not implemented)"""
-    return []
+    """gh arguments that list the check runs of a commit, one JSON object per line."""
+    return ["api", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100", "--paginate", "--jq",
+            ".check_runs[] | {name,status,conclusion}"]
 
 
 def view_args(tag):
-    """gh arguments that look up the GitHub Release of a tag. (stub: not implemented)"""
-    return []
+    """gh arguments that look up the GitHub Release of a tag."""
+    return ["release", "view", tag, "--json", "tagName"]
 
 
 def create_args(tag, version, body):
-    """gh arguments that create the GitHub Release of a tag. (stub: not implemented)"""
-    return []
+    """gh arguments that create the GitHub Release of a tag."""
+    return ["release", "create", tag, "--verify-tag", f"--title=flowy {version}", f"--notes={body or f'flowy {version}'}"]
+
+
+def gh(root, args):
+    try:
+        return flowy_github.run_gh(args, cwd=root, allow_standalone=True, timeout=60)
+    except flowy_github.GitHubError as e:
+        raise Fail(str(e).splitlines()[0] if str(e) else "gh failed")
+
+
+def first_line(r):
+    lines = [x for x in ((r.stderr or "") + (r.stdout or "")).splitlines() if x.strip()]
+    return lines[0].strip() if lines else f"gh exited {r.returncode}"
+
+
+def check_ci(root, head):
+    r = gh(root, ci_args(head))
+    if r.returncode:
+        raise Fail(f"cannot read CI status ({first_line(r)})")
+    runs = []
+    for line in r.stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            raise Fail("cannot read CI status (gh printed no JSON)")
+        if not isinstance(item, dict):
+            raise Fail("cannot read CI status (gh printed no JSON)")
+        runs.append(item)
+    problem = ci_problem(runs)
+    if problem:
+        raise Fail(f"{problem}; CI must be green on {head[:7]}")
+
+
+def ensure_release(root, tag, version, body):
+    def not_created(why):
+        raise Fail(f"GitHub Release not created ({why}); tag {tag} stays on origin, rerun flowy-release --push "
+                   f"while HEAD is the tag commit (else: gh release create {tag} --verify-tag --notes-from-tag)")
+    try:
+        r = gh(root, view_args(tag))
+    except Fail as e:
+        not_created(e)
+    if r.returncode == 0:
+        print(f"GitHub Release {tag} already exists")
+        return
+    if "release not found" not in (r.stderr or "").lower():
+        not_created(first_line(r))
+    try:
+        c = gh(root, create_args(tag, version, body))
+    except Fail as e:
+        not_created(e)
+    if c.returncode:
+        not_created(first_line(c))
+    print(f"released {tag} on GitHub")
 
 
 def release(args):
@@ -84,25 +150,39 @@ def release(args):
         if not (args.push and annotated and git(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip() == head):
             raise Fail(f"tag {tag} already exists")
         retry = True
-    if args.push:
-        if git(root, "remote", "get-url", "origin").returncode:
-            raise Fail("cannot reach origin")
+    body = fv.changelog_body(text, v)
+    on_origin = False
+    if args.push and git(root, "remote", "get-url", "origin").returncode:
+        raise Fail("cannot reach origin")
+    if args.push or not retry:
         try:
             remote = fv.run_git_bounded(root, ["ls-remote", "--tags", "origin", f"refs/tags/{tag}"], 10,
-                                        env=dict(os.environ))
+                                        env=dict(os.environ)) if args.push else ""
         except OSError:  # includes TimeoutError
             raise Fail("cannot reach origin")
         if remote:
             if remote.split()[0] != local:
                 raise Fail(f"tag {tag} already exists on origin")
-            print(f"pushed {tag} (already on origin)")
-            return 0
+            on_origin = True
+    if not on_origin:
+        try:
+            main_ref = fv.run_git_bounded(root, ["ls-remote", "origin", "refs/heads/main"], 10,
+                                          env=dict(os.environ))
+        except OSError:
+            raise Fail("cannot reach origin")
+        if not main_ref.strip() or main_ref.split()[0] != head:
+            raise Fail("HEAD is not origin/main; push main and wait for CI first")
+        check_ci(root, head)
+    if on_origin:
+        print(f"pushed {tag} (already on origin)")
+        ensure_release(root, tag, v, body)
+        return 0
     if args.dry_run:
         print(f"would tag {tag} at {sha}")
         return 0
     if not retry:
         r = subprocess.run(["git", "-C", str(root), "tag", "-a", "--cleanup=verbatim", "-F", "-", tag],
-                           input=tag_message(v, fv.changelog_body(text, v)), text=True, capture_output=True)
+                           input=tag_message(v, body), text=True, capture_output=True)
         if r.returncode:
             raise Fail("git tag failed")
         print(f"tagged {tag} at {sha}")
@@ -110,6 +190,7 @@ def release(args):
         if git(root, "push", "origin", tag).returncode:
             raise Fail("push failed")
         print(f"pushed {tag}")
+        ensure_release(root, tag, v, body)
     else:
         print(f"push with: git push origin {tag}")
     return 0
