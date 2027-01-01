@@ -340,9 +340,37 @@ class LoopStartTest(LoopCase):
         state.pop("plan_approval", None)
         flowy_store.save(rig.fdir, state)
         a1 = state["tasks"]["1"]["flow"]["open"][0]["id"]
-        self.assertEqual(rig.loop().run(), 0)
-        self.assertNotIn(a1, rig.world.runs)
-        self.assertEqual(rig.world.runs, {} if isinstance(rig.world.runs, dict) else [])
+        # a feature-pr command saved before the adopt is held too: nothing is published before the approval
+        state["coordinator"]["outbox"].append({"id": "recover-feature-pr", "type": "feature-pr", "task": "1"})
+        flowy_store.save(rig.fdir, state)
+        for _ in range(3):  # the loop does not wait for the held action, and its deadline does not run out meanwhile
+            self.assertEqual(rig.loop().run(), 0)
+            rig.clock.t += 60
+        self.assertEqual((rig.world.runs, rig.world.started), ([], []))
+        state = rig.state()
+        self.assertNotEqual(state["tasks"]["1"].get("stage"), "failed")
+        self.assertEqual([a["id"] for a in state["tasks"]["1"]["flow"]["open"]], [a1])
+        self.assertEqual(sorted(c["id"] for c in state["coordinator"]["outbox"] if c["type"] in ("launch", "feature-pr")),
+                         sorted([a1, "recover-feature-pr"]))
+        self.assertFalse([t for t in state["coordinator"].get("timers") or [] if t.get("kind") == "action-timeout"])
+        # the approval: the held launch runs once, with a deadline that starts now
+        state["needs"] = [{"id": "approve-plan", "task": None, "text": "approve 1_plan.md", "kind": "question",
+                           "answer": "reviewed r.json", "since": "2026-12-27T14:00:00"}]
+        state["coordinator"]["outbox"] = [c for c in state["coordinator"]["outbox"] if c["type"] != "feature-pr"]
+        flowy_store.save(rig.fdir, state)
+        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-ok", "type": "state-change", "feature": "f",
+                                               "ts": "2026-12-27T14:00:00", "data": {"op": "done", "id": "approve-plan"}})
+        rig.world.silent.add(a1)  # still running: the loop waits for it
+        approved_at = rig.clock.now()
+        loop = rig.loop()
+        loop.sleep = lambda s: (_ for _ in ()).throw(Crash)  # stop at the first wait
+        with self.assertRaises(Crash):
+            loop.run()
+        self.assertIn("plan_approval", rig.state())
+        self.assertEqual(rig.world.runs, [a1])
+        timers = [t for t in rig.state()["coordinator"]["timers"] if t.get("kind") == "action-timeout"]
+        self.assertEqual([t["action"] for t in timers], [a1])
+        self.assertEqual(timers[0]["due"], (datetime.fromisoformat(approved_at) + timedelta(seconds=30)).isoformat(timespec="seconds"))
 
 
 class LoopLockTest(LoopCase):

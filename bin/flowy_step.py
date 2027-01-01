@@ -905,6 +905,21 @@ def _approval_refusal(state):
     return "plan approval not recorded: answer the approve-plan need first"
 
 
+HELD = ("launch", "feature-pr")  # outbox commands that wait for the plan approval (no agent starts, nothing is published)
+
+
+def held(state):
+    """True while the plan approval is missing: launches and feature-pr commands stay in the outbox and the action
+    deadlines are suspended (they start again, in full, at the step that records the approval)."""
+    return _approval_refusal(state) is not None
+
+
+def _hold_timers(state):
+    coord = state.get("coordinator")
+    if held(state) and isinstance(coord, dict) and coord.get("timers"):
+        coord["timers"] = [t for t in coord["timers"] if t.get("kind") != "action-timeout"]
+
+
 def _retry_pick(run, n, task, payload):
     _retry(run, n, task)
 
@@ -931,6 +946,9 @@ def _pr_rounds(run):
 
 def _sync_timers(run):
     coord = run.state.setdefault("coordinator", {})
+    if held(run.state):  # no action runs before the approval: its deadline starts with the approval
+        _hold_timers(run.state)
+        return
     want = {}
     for n in _numbers(run.state.get("tasks") or {}):
         flow = _active(run.task(n))
@@ -949,8 +967,10 @@ def _sync_timers(run):
 
 def due_inputs(state, now):
     """The `timer` inputs of the timers that are due at `now` (the loop writes them into the inbox)."""
-    moment, out = _parse(now), []
+    moment, out, wait = _parse(now), [], held(state)
     for t in (state.get("coordinator") or {}).get("timers") or []:
+        if wait and t.get("kind") == "action-timeout":
+            continue
         try:
             late = _parse(t["due"]) <= moment
         except (KeyError, ValueError):
@@ -1106,6 +1126,7 @@ def recover(state, facts, now):
     seen = set()
     commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
     _outbox_add(state, commands)
+    _hold_timers(state)
     return state, commands
 
 

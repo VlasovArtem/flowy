@@ -75,6 +75,8 @@ def busy(state, stuck=()):
     """Something is still going on: an action is open or a timer is set. `stuck` are timers that `step` refused:
     they stay in the state, but waiting for them would never end."""
     timers = [t for t in (state.get("coordinator") or {}).get("timers") or [] if t.get("id") not in stuck]
+    if flowy_step.held(state):  # the open actions wait for the plan approval: the loop does not wait with them
+        return any(t.get("kind") != "action-timeout" for t in timers)
     return bool(timers) or next(open_actions(state), None) is not None
 
 
@@ -242,8 +244,8 @@ class Loop:
         box = (state.get("coordinator") or {}).get("outbox") or []
         if not box:
             return
-        if flowy_step._approval_refusal(state):  # no agent starts before the plan approval (as the tick): launches wait saved
-            box = [c for c in box if c.get("type") != "launch"]
+        if flowy_step.held(state):  # nothing starts or is published before the plan approval: those commands wait saved
+            box = [c for c in box if c.get("type") not in flowy_step.HELD]
             if not box:
                 return
         done = flowy_commands.run_all(box, self.ctx, state)
