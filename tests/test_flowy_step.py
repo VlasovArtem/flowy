@@ -1509,5 +1509,108 @@ class FlowEventsTest(unittest.TestCase):
         self.assertIs(out[0]["data"].get("recovered"), True)
 
 
+class PlanFactTest(unittest.TestCase):
+    """`coordinator.plans`: facts the coordinator read from each task's 0_plan.md (task 1 of #771)."""
+
+    @staticmethod
+    def level(config, level, reviewers):
+        return dict(config, level=level, reviewers=reviewers)
+
+    def plans_state(self, plans, tasks=None, **extra):
+        state = feature_state(tasks or {1: {}, 2: {}}, **extra)
+        state["coordinator"]["plans"] = plans
+        return state
+
+    def test_a_start_takes_the_config_and_hash_of_the_task_plan(self):
+        fast, heavy = self.level(CONFIG, "fast", ["a"]), self.level(CONFIG, "heavy", ["a", "b", "c"])
+        plans = {"1": {"hash": "h1", "config": fast}, "2": {"hash": "h2", "config": heavy}}
+        with self.subTest("the request for task 1"):
+            new, _ = step(self.plans_state(plans), request("req-1", "start-task", task=1), NOW)
+            new, _ = step(new, change("sc-1", op="phase", phase="running"), NOW)
+            task = new["tasks"]["1"]
+            self.assertEqual((task["flow"]["config"], task.get("plan_hash")), (fast, "h1"))
+        with self.subTest("the automatic pick of 2"):
+            new, _ = poke(self.plans_state(plans))
+            self.assertEqual((new["tasks"]["2"]["flow"]["config"], new["tasks"]["2"].get("plan_hash")), (heavy, "h2"))
+            self.assertEqual((new["tasks"]["1"]["flow"]["config"], new["tasks"]["1"].get("plan_hash")), (fast, "h1"))
+        with self.subTest("the payload config wins, the hash is stored"):
+            state = self.plans_state(plans, {1: {}})
+            state["coordinator"]["cap"] = 1
+            new, _ = step(state, request("req-2", "start-task", task=1, config=CONFIG), NOW)
+            new, _ = step(new, change("sc-2", op="phase", phase="running"), NOW)
+            task = new["tasks"]["1"]
+            self.assertEqual((task["flow"]["config"], task.get("plan_hash")), (CONFIG, "h1"))
+        with self.subTest("no entry for the task"):
+            new, _ = poke(self.plans_state({"2": {"hash": "h2", "config": heavy}}))
+            task = new["tasks"]["1"]
+            self.assertEqual(task["flow"]["config"], CONFIG)
+            self.assertNotIn("plan_hash", task)
+
+    def test_a_plan_that_cannot_give_a_config_refuses_the_request_and_blocks_a_pick(self):
+        error = "unknown review level bogus in the task plan"
+        plans = {"1": {"hash": "h1", "error": error}}
+        with self.subTest("the request is refused"):
+            state = self.plans_state(plans, {1: {}}, stage="todo")
+            with self.assertRaisesRegex(ValueError, "unknown review level bogus"):
+                step(state, request("req-1", "start-task", task=1), NOW)
+        with self.subTest("the automatic pick blocks the task"):
+            new, commands = poke(self.plans_state(plans, {1: {}}))
+            task = new["tasks"]["1"]
+            self.assertEqual(task["stage"], "blocked")
+            self.assertEqual([n["id"] for n in new["needs"]], ["stop-1-a0"])
+            self.assertIn("unknown review level bogus", task["note"])
+            self.assertEqual(kinds(commands, "launch"), [])
+
+    def test_a_retry_and_a_pr_round_take_the_fresh_plan_config_and_hash(self):
+        heavy = self.level(CONFIG, "heavy", ["a", "b", "c"])
+        blocked = {"feature": "f", "task": "1", "attempt": 1, "step": "blocked", "count": 1, "open": [],
+                   "before": {"feature": "f", "task": "1", "attempt": 1, "step": "branch", "count": 1, "open": []}}
+        done = {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [], "count": 9, "pr": 44}
+        cases = (("retry", blocked, "implementation", request("req-1", "retry", task=1)),
+                 ("pr round", done, "pr-review",
+                  request("req-2", "start-task", task=1, pr_round={"round": 1, "only": []})))
+        for name, flow, stage, event in cases:
+            for fresh in (True, False):
+                with self.subTest(name, plans=fresh):
+                    state = state_with(flow, 1, stage)
+                    state["tasks"]["1"]["plan_hash"] = "old"
+                    if fresh:
+                        state["coordinator"]["plans"] = {"1": {"hash": "h2", "config": heavy}}
+                    new, _ = step(state, event, NOW)
+                    task = new["tasks"]["1"]
+                    self.assertEqual((task["flow"]["config"], task.get("plan_hash")),
+                                     (heavy, "h2") if fresh else (CONFIG, "old"))
+
+    def test_a_start_request_with_worktree_false_is_refused_with_a_reason(self):
+        state = state_with()
+        state["coordinator"]["config"] = CONFIG
+        with self.assertRaisesRegex(ValueError, "a coordinator task always uses a worktree"):
+            step(state, request("req-1", "start-task", task=1, worktree=False), NOW)
+        new, _ = step(state, request("req-2", "start-task", task=1, worktree=True), NOW)
+        self.assertEqual(new["tasks"]["1"]["stage"], "todo")  # recorded, the scheduler starts it
+        new, _ = step(new, change("sc-1", op="phase", phase="running"), NOW)
+        started_state, _ = started()
+        with self.subTest("a running flow"), self.assertRaisesRegex(ValueError, "always uses a worktree"):
+            step(started_state, request("req-3", "start-task", task=1, worktree=False), NOW)
+
+    def test_an_approved_scope_answer_renews_the_plan_hash(self):
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "implement", "count": 4,
+                "open": [{"id": "i.0", "kind": "implement", "status": "started", "timeout": 30}]}
+        state, _ = step(state_with(flow, 1, "implementation"),
+                        result("q1", "i.0", "question", kind="scope", path="docs/x.md", text="may I?"), NOW)
+        state, _ = step(state, result("d1", "q1.0", "decided", decision="ask", text="may I?"), NOW)
+        self.assertEqual(flow_of(state)["step"], "waiting")
+        state["tasks"]["1"]["plan_hash"] = "old"
+        for name, plans, want in (("marked", {"1": {"hash": "h2", "scope": "i.0"}}, "h2"),
+                                  ("no mark", {"1": {"hash": "h2"}}, "old"),
+                                  ("another action", {"1": {"hash": "h2", "scope": "i.9"}}, "old")):
+            with self.subTest(name):
+                given = deepcopy(state)
+                given["coordinator"]["plans"] = plans
+                new, _ = step(given, inp("answer", "a1", action="i.0", k=1, text="yes"), NOW)
+                self.assertEqual(flow_of(new)["step"], "implement")
+                self.assertEqual(new["tasks"]["1"].get("plan_hash"), want)
+
+
 if __name__ == "__main__":
     unittest.main()

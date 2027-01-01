@@ -156,15 +156,17 @@ class Rig:
         self.fdir.mkdir(parents=True)
         state = feature({n: {} for n in tasks})
         state["coordinator"]["config"] = dict(config)
+        self.config = dict(config)
         state["engine"] = "coordinator"
         flowy_store.save(self.fdir, state)
         self.world, self.clock, self.lines = World(self.fdir, silent), Clock(), []
 
-    def loop(self, hook=None, poll=0.2):
+    def loop(self, hook=None, poll=0.2, configure=None):
         ctx = flowy_commands.Context(self.fdir, self.world, lambda fdir, n, action, flow: {"argv": ["agent"], "cwd": str(fdir)},
                                      self.clock.now, self.lines.append)
         return C.Loop(self.fdir, ctx, clock=self.clock.now, sleep=self.clock.sleep, poll=poll, hook=hook,
-                      inspect=lambda folder: (False, "gone"))
+                      inspect=lambda folder: (False, "gone"),
+                      configure=configure or (lambda fdir, plan: dict(self.config)))
 
     def state(self):
         return flowy_store.load(self.fdir)
@@ -970,6 +972,171 @@ class RealCoordinatorTest(RealCase):
         log = self.agent_lines()
         self.assertEqual(len(log), len(set(log)))
         self.assertTrue(any(" sc-start-s1" in a for a in log) and any(" sc-start-s2" in a for a in log))
+
+
+PLAN = """---
+task: 1
+review: {review}
+---
+
+# Task 1
+
+## Files
+| File | New / changed | What |
+|---|---|---|
+| `bin/x.py` | changed | the code |
+
+## Steps
+1. do it
+"""
+
+
+def write_plan(rig, n, review="standard", text=None):
+    folder = rig.fdir / "tasks" / str(n)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "0_plan.md").write_text(PLAN.format(review=review) if text is None else text)
+    return folder / "0_plan.md"
+
+
+def sha(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+class LoopPlanTest(LoopCase):
+    """The loop reads each task's 0_plan.md and hands the facts to step (task 1 of #771)."""
+
+    def test_each_task_starts_with_the_review_level_of_its_plan(self):
+        rig = self.rig(tasks=(1, 2, 3, 4))
+        levels = {1: "fast", 2: "heavy", 3: "fast"}
+        paths = {n: write_plan(rig, n, level) for n, level in levels.items()}
+        state = rig.state()
+        state["coordinator"]["cap"] = 4
+        flowy_store.save(rig.fdir, state)
+        calls = []
+
+        def configure(fdir, plan):
+            calls.append(plan)
+            level = flowy_tick_report.frontmatter(plan)["review"]
+            if level == "bogus":
+                raise ValueError("unknown review level bogus")
+            return dict(SMALL, level=level)
+
+        kick(rig.fdir)
+        self.assertEqual(rig.loop(configure=configure).run(), 0)
+        state = rig.state()
+        self.assertEqual([state["tasks"][str(n)]["flow"]["config"].get("level") for n in (1, 2, 3)],
+                         ["fast", "heavy", "fast"])
+        self.assertEqual(state["tasks"]["4"]["flow"]["config"], SMALL)
+        self.assertNotIn("plan_hash", state["tasks"]["4"])
+        for n in (1, 2, 3):
+            self.assertEqual(state["tasks"][str(n)].get("plan_hash"), sha(paths[n]))
+        self.assertEqual(len(calls), 2)  # once per level
+        self.assertNotIn("plans", state["coordinator"])
+        with self.subTest("a plan that gives no config blocks its task"):
+            bad = self.rig(tasks=(1,))
+            write_plan(bad, 1, "bogus")
+            kick(bad.fdir)
+            self.assertEqual(bad.loop(configure=configure).run(), 0)
+            task = bad.state()["tasks"]["1"]
+            self.assertEqual(task["stage"], "blocked")
+            need = next(x for x in bad.state()["needs"] if x["id"] == "stop-1-a0")
+            self.assertIn("unknown review level bogus", need["text"])
+
+    def test_a_start_request_text_is_written_to_the_plan_before_the_hash(self):
+        rig = self.rig()
+        path = write_plan(rig, 1)
+        original = path.read_bytes()
+
+        def send(target, id_, **payload):
+            flowy_inbox.write(target.fdir / "inbox", {"v": "coord-1", "id": id_, "type": "request", "feature": "f",
+                                                      "ts": "2026-12-27T14:00:00",
+                                                      "data": {"kind": "start-task", "payload": dict(task=1, **payload)}})
+
+        send(rig, "req-1", text="use the helper")
+        self.assertEqual(rig.loop().run(), 0)
+        note = C.dev_note("use the helper")
+        plan = path.read_text()
+        self.assertTrue(plan.endswith(note + "\n"), plan)
+        self.assertEqual(plan.count(note), 1)
+        self.assertEqual(rig.state()["tasks"]["1"].get("plan_hash"), sha(path))
+        self.assertTrue(rig.world.runs)  # the flow launched with the note in the plan
+        with self.subTest("the same input again"):
+            send(rig, "req-2", text="use the helper")
+            rig.loop().run()
+            self.assertEqual(path.read_text().count(note), 1)
+        with self.subTest("worktree false"):
+            other = self.rig()
+            path2 = write_plan(other, 1)
+            send(other, "req-1", text="use the helper", worktree=False)
+            self.assertEqual(other.loop().run(), 0)
+            self.assertEqual(path2.read_bytes(), original)
+            body = json.loads((other.fdir / "outcome" / "req-1.json").read_text())
+            self.assertFalse(body["ok"])
+            self.assertIn("a coordinator task always uses a worktree", body["reason"])
+
+    def test_an_approved_scope_answer_adds_the_files_row_and_renews_the_hash(self):
+        class Asking(World):
+            def answer(self, cmd):
+                if cmd["kind"] == "implement":
+                    event = envelope("result", flowy_events.action_event_id(cmd["task"], cmd["attempt"], cmd["action"],
+                                                                            "result"),
+                                     cmd["task"], cmd["attempt"], action=cmd["action"], type="question",
+                                     data={"kind": "scope", "path": "docs/x.md", "text": "may I change docs/x.md?"})
+                    flowy_inbox.write(self.fdir / "inbox", event)
+                else:
+                    super().answer(cmd)
+
+        def asked(plan_text=None):
+            rig = self.rig()
+            rig.world = Asking(rig.fdir)
+            path = write_plan(rig, 1, text=plan_text)
+            kick(rig.fdir)
+            self.assertEqual(rig.loop().run(), 0)
+            need = next(x for x in rig.state()["needs"] if x.get("kind") == "scope" or x["id"] != "stop-1-a0")
+            self.assertEqual(rig.state()["tasks"]["1"]["flow"]["step"], "waiting")
+            self.assertEqual(rig.state()["tasks"]["1"].get("plan_hash"), sha(path))
+            return rig, path, need["id"]
+
+        def answer(rig, need, text):
+            flowy_inbox.write(rig.fdir / "inbox", envelope("answer", "ans-1", "1", 1, action=need, k=1, text=text))
+            rig.loop().run()
+            body = json.loads((rig.fdir / "outcome" / "ans-1.json").read_text())
+            return body
+
+        with self.subTest("yes"):
+            rig, path, need = asked()
+            self.assertTrue(answer(rig, need, "yes")["ok"])
+            plan = path.read_text()
+            self.assertIn("| docs/x.md | changed | approved scope answer |", plan)
+            self.assertEqual(rig.state()["tasks"]["1"].get("plan_hash"), sha(path))
+            self.assertNotEqual(rig.state()["tasks"]["1"]["flow"]["step"], "waiting")
+        with self.subTest("no"):
+            rig, path, need = asked()
+            before = path.read_bytes()
+            stored = rig.state()["tasks"]["1"].get("plan_hash")
+            answer(rig, need, "no")
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(rig.state()["tasks"]["1"].get("plan_hash"), stored)
+            self.assertNotEqual(rig.state()["tasks"]["1"]["flow"]["step"], "waiting")
+        with self.subTest("the plan was edited by hand"):
+            rig, path, need = asked()
+            path.write_text(path.read_text() + "\nedited\n")
+            before = path.read_bytes()
+            stored = rig.state()["tasks"]["1"].get("plan_hash")
+            answer(rig, need, "yes")
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(rig.state()["tasks"]["1"].get("plan_hash"), stored)
+            self.assertTrue(any("0_plan.md changed since its plan_hash" in line for line in rig.lines)
+                            or "0_plan.md changed since its plan_hash" in (rig.fdir / "coordinator.log").read_text())
+        with self.subTest("a plan without a Files table"):
+            rig, path, need = asked("---\ntask: 1\nreview: standard\n---\n\n# Task 1\n")
+            before = path.read_bytes()
+            body = answer(rig, need, "yes")
+            self.assertFalse(body["ok"])
+            self.assertIn("no Files table", body["reason"])
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(rig.state()["tasks"]["1"]["flow"]["step"], "waiting")
+            self.assertIn(need, [x["id"] for x in rig.state()["needs"]])
 
 
 if __name__ == "__main__":
