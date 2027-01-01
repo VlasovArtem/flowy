@@ -355,6 +355,19 @@ def read_events(fdir):
     return events
 
 
+WORK_EVENTS = ("tests-written", "implemented", "generated", "fixed", "pr-fixed", "committed")
+
+
+def has_shipped(events, n):
+    """True when task n has a `shipped` event (stub: not implemented)."""
+    return False
+
+
+def shipped_continuable(events, n):
+    """True when the last work of task n was shipped (stub: not implemented)."""
+    return False
+
+
 def append(fdir, event, roots=None):
     """Add one line with a single write; the caller holds the state lock."""
     if roots is None:

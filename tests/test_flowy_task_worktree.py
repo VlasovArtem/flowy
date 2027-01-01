@@ -1,11 +1,15 @@
 """Tests for `flowy-task-step worktree` (one git worktree per task) and `flowy-spawn --cwd` (feature 224, task 4)."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.helpers import BIN, copy_tree, ROOT, write_exec
 from tests.state_helper import read_state, write_state
@@ -114,6 +118,110 @@ class WorktreeTest(Fixture, unittest.TestCase):
 
     def set_plan_branch(self, branch):
         (self.task / "0_plan.md").write_text(PLAN.replace(BRANCH, branch))
+
+    # -- a task continued on a second device (feature 869, task 9)
+
+    def adopt_feature(self):
+        path = self.feature / "state.local.json"
+        local = json.loads(path.read_text())
+        local["adopted"] = "2027-01-01T00:00:00Z"
+        path.write_text(json.dumps(local, indent=1) + "\n")
+
+    def write_events(self, *types):
+        lines = [json.dumps({"v": "1.1", "id": f"e-{i}", "feature": "demo", "task": "3", "attempt": 1, "type": t,
+                             "producer": {"role": "tick"}, "ts": "2027-01-01T00:00:0%d" % i, "data": {}})
+                 for i, t in enumerate(types)]
+        (self.feature / "events.jsonl").write_text("\n".join(lines) + "\n")
+
+    def clone_a(self):
+        a = self.t / "clone_a"
+        if not a.exists():
+            git(self.t, "clone", "-q", str(self.origin), str(a))
+            for k, v in (("user.name", "A"), ("user.email", "a@example.com"), ("commit.gpgsign", "false")):
+                git(a, "config", k, v)
+        return a
+
+    def push_from_a(self, name):
+        """One commit on BRANCH of origin, made in a second clone; returns its id."""
+        a = self.clone_a()
+        git(a, "fetch", "-q", "origin")
+        remote = git(a, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{BRANCH}", check=False).returncode == 0
+        if remote:
+            git(a, "checkout", "-q", "-B", BRANCH, f"origin/{BRANCH}")
+        else:
+            git(a, "checkout", "-q", "-B", BRANCH, "origin/main")
+        (a / f"{name}.txt").write_text(name)
+        git(a, "add", f"{name}.txt")
+        git(a, "commit", "-q", "-m", name)
+        git(a, "push", "-q", "origin", BRANCH)
+        return git(a, "rev-parse", "HEAD").stdout.strip()
+
+    def test_shipped_task_continues_on_second_clone(self):
+        self.state("task", "3", "stage=implementation")
+        self.adopt_feature()
+        self.write_events("tests-written", "committed", "shipped")
+        tip = self.push_from_a("work")
+        r = self.worktree("--continue")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        path = pathlib.Path(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(path.resolve(), self.worktree_path.resolve())
+        self.assertEqual(git(path, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertEqual(git(path, "symbolic-ref", "HEAD").stdout.strip(), f"refs/heads/{BRANCH}")
+        self.assertEqual(pathlib.Path(self.task_state()["worktree"]).resolve(), path.resolve())
+        with self.subTest("another task, no branch on origin"):
+            other = self.feature / "tasks" / "4"
+            other.mkdir()
+            (other / "0_plan.md").write_text(PLAN.replace("task: 3", "task: 4").replace(BRANCH, "feature/demo/4-other"))
+            self.state("task", "4", "stage=todo", "title=Other")
+            r = self.step("worktree", "--task-dir", str(other))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            made = pathlib.Path(r.stdout.strip().splitlines()[-1])
+            self.assertEqual(git(made, "rev-parse", "HEAD").stdout.strip(),
+                             git(self.repo, "rev-parse", "origin/main").stdout.strip())
+
+    def test_stale_branch_fast_forwards(self):
+        self.state("task", "3", "stage=implementation")
+        self.adopt_feature()
+        r = self.worktree()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wt = pathlib.Path(r.stdout.strip().splitlines()[-1])
+        git(wt, "push", "-q", "origin", BRANCH)
+
+        def head():
+            return git(wt, "rev-parse", "HEAD").stdout.strip()
+
+        with self.subTest("clean"):
+            tip = self.push_from_a("one")
+            r = self.worktree("--continue")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(head(), tip)
+        with self.subTest("dirty"):
+            tip = self.push_from_a("two")
+            mine = wt / "mine.txt"
+            mine.write_text("edited")
+            before = head()
+            r = self.worktree("--continue")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("WORKTREE-BLOCKED", r.stdout + r.stderr)
+            self.assertEqual((head(), mine.read_text()), (before, "edited"))
+            mine.unlink()
+        with self.subTest("diverged"):
+            (wt / "local.txt").write_text("local")
+            git(wt, "add", "local.txt")
+            git(wt, "commit", "-q", "-m", "local")
+            before = head()
+            r = self.worktree("--continue")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertEqual(head(), before)
+        with self.subTest("fetch fails"):
+            git(self.repo, "remote", "set-url", "origin", str(self.t / "gone.git"))
+            before = head()
+            r = self.worktree("--continue")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(pathlib.Path(r.stdout.strip().splitlines()[-1]).resolve(), wt.resolve())
+            self.assertEqual(r.stderr.count("fetch failed"), 1, r.stderr)
+            self.assertEqual(head(), before)
+
 
     def test_worktree_creates_and_records(self):
         self.write_config("touch generated.txt")
@@ -356,3 +464,47 @@ class SpawnCwdTest(Fixture, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContinueDecisionTest(unittest.TestCase):
+    """The pure decisions of `flowy-task-step worktree --continue` (no git, no yq)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(BIN))
+        loader = importlib.machinery.SourceFileLoader("flowy_task_step_continue", str(BIN / "flowy-task-step"))
+        cls.script = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(cls.script)
+
+    def test_continue_refusal_only_in_adopted_feature(self):
+        refuse = self.script.REFUSE_UNSHIPPED.format(n="3")
+        self.assertEqual(refuse, "task 3: its work was not shipped from the other device: "
+                                 "ship the task on the other device, or close it and add it again")
+        f = self.script.continue_refusal
+        self.assertEqual(f("3", True, False, False, True), refuse)
+        self.assertEqual(f("3", True, False, True, False), refuse)
+        self.assertIsNone(f("3", True, False, True, True))
+        self.assertIsNone(f("3", False, False, False, False))
+        self.assertIsNone(f("3", True, True, False, False))
+
+    def test_sync_decision_never_resets(self):
+        f = self.script.sync_decision
+        action, line = f(False, 0, 0, False)
+        self.assertEqual(action, "keep")
+        self.assertTrue((line or "").startswith("fetch failed"), line)
+        self.assertEqual(f(True, 0, 0, True), ("keep", None))
+        self.assertEqual(f(True, 0, 2, False), ("keep", None))
+        self.assertEqual(f(True, 2, 0, False), ("ff", None))
+        action, line = f(True, 1, 0, True)
+        self.assertEqual(action, "stop")
+        self.assertIn("uncommitted changes", line)
+        action, line = f(True, 1, 1, False)
+        self.assertEqual(action, "stop")
+        self.assertIn("diverged", line)
+
+    def test_start_point_prefers_origin_branch(self):
+        f = self.script.start_point
+        self.assertEqual(f("/w", "b", "main", True, True), ["git", "worktree", "add", "/w", "b"])
+        self.assertEqual(f("/w", "b", "main", False, True), ["git", "worktree", "add", "-b", "b", "/w", "origin/b"])
+        self.assertEqual(f("/w", "b", "main", False, False), ["git", "worktree", "add", "-b", "b", "/w", "origin/main"])

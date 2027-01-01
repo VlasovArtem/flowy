@@ -708,6 +708,26 @@ def worktrees(repo):
     return found, ""
 
 
+FETCH_TIMEOUT = 60
+REFUSE_UNSHIPPED = ("task {n}: its work was not shipped from the other device: "
+                    "ship the task on the other device, or close it and add it again")
+
+
+def start_point(path, branch, base, local_exists, origin_exists):
+    """The `git worktree add` command (stub: not implemented)."""
+    return []
+
+
+def continue_refusal(n, adopted, worktree_here, shipped_ok, origin_branch):
+    """The refusal line, or None (stub: not implemented)."""
+    return None
+
+
+def sync_decision(fetched, behind, ahead, dirty):
+    """(action, line) of the sync of an existing worktree (stub: not implemented)."""
+    return ("keep", None)
+
+
 def cmd_worktree(ctx, base):
     ctx["no_state"] = True
     explicit = base is not None

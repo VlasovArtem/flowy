@@ -605,3 +605,8 @@ def build_spec(fdir, n, action, flow, agterm=False):
         _write(brief, text)
     _write(path, json.dumps(spec, indent=2) + "\n")  # last: it marks the pair complete
     return spec
+
+
+def ensure_worktree(fdir, n):
+    """Run `flowy-task-step worktree --continue` (stub: not implemented)."""
+    return ("", None)

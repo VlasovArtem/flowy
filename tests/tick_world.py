@@ -90,6 +90,8 @@ class World:
         self.queue, self.live, self.table = [], set(), {}
         self.specs, self.log, self.released, self.hooks, self.gh = [], [], set(), {}, {}
         self.coordinators = set()
+        self.log_calls = []  # ("task-step", argv), ("state", argv), ("action", argv) in call order
+        self.task_steps, self.continue_answer = [], None  # the `flowy-task-step worktree --continue` calls and their answer
         self.pids = itertools.count(1000)
         self.configure()
         if flow:
@@ -144,6 +146,14 @@ class World:
             fields.append(f"pr={pr}")
         self.state("task", str(n), *fields)
 
+    def adopt_without_worktree(self):
+        """The feature is adopted on this device and task 3 has no worktree recorded here."""
+        import flowy_statefile
+        local = json.loads(flowy_statefile.local_path(self.feature).read_text())
+        local["adopted"] = "2027-01-01T00:00:00Z"
+        local["tasks"]["3"].pop("worktree", None)
+        flowy_statefile.local_path(self.feature).write_text(json.dumps(local, indent=1) + "\n")
+
     def alone(self):
         """Task 3 of the fixture is out of the way, as tests.tick_case does: tests add their own tasks."""
         self.state("task", "3", "stage=merged")
@@ -154,6 +164,7 @@ class World:
         argv = [str(a) for a in argv]
         name = pathlib.Path(argv[0]).name
         if name == "flowy-state":
+            self.log_calls.append(("state", argv))
             env = kwargs.get("env")
             with mock.patch.object(flowy_schedule_inputs, "_warned", False):  # a process of its own warns again
                 try:
@@ -164,6 +175,12 @@ class World:
             return done(argv, r.returncode, r.stdout, r.stderr)
         if name == "flowy":
             return self.flowy(argv)
+        if (name == "flowy-task-step" or any(a.endswith("flowy-task-step") for a in argv[:2])) and "worktree" in argv and "--continue" in argv:
+            self.task_steps.append(argv)
+            self.log_calls.append(("task-step", argv))
+            if self.continue_answer is not None:
+                return done(argv, *self.continue_answer)
+            return done(argv, 0, f"{self.worktree}\n")
         if name == "yq":
             return self.yq(argv)
         if name == "gh":
@@ -182,6 +199,7 @@ class World:
         if name == "flowy-action" and argv[1] == "recover":
             return done(argv)
         if name == "flowy-action" and argv[1] == "run":
+            self.log_calls.append(("action", argv))
             return self.agent(argv)
         raise AssertionError(f"unexpected subprocess call: {argv}")
 
