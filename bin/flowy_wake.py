@@ -2,6 +2,7 @@
 
 `wake` only probes: the `flock` of the coordinator stays the one guard against a second coordinator. It writes only
 `.run/coordinator-wake` (a memo for the 60 s limit), never state.json. Standard library plus the flowy_* helpers."""
+import contextlib
 import fcntl
 import os
 import pathlib
@@ -93,14 +94,45 @@ def start(fdir):
                          start_new_session=True, close_fds=True)
 
 
+@contextlib.contextmanager
+def _locked(fdir, name):
+    """Hold an exclusive flock of `.run/<name>.lock` (blocking, short): the recheck and the reservation of a limit
+    are one step across processes."""
+    run = pathlib.Path(fdir) / ".run"
+    run.mkdir(parents=True, exist_ok=True)
+    fd = os.open(run / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def reserve(fdir, name, every):
+    """True when nobody took `.run/<name>` in the last `every` seconds, and now this caller has it. Shared by every
+    process (flock); the stamp is the system-wide monotonic clock, a stamp from a past boot counts as expired."""
+    import time
+    now = time.monotonic()
+    path = pathlib.Path(fdir) / ".run" / name
+    with _locked(fdir, name):
+        try:
+            last = float(path.read_text())
+        except (OSError, ValueError):
+            last = None
+        if last is not None and 0 <= now - last < every:
+            return False
+        path.write_text(repr(now))
+    return True
+
+
 def wake(fdir, state=None, every=None, start=None, now=None):
-    """True when a coordinator was started. With `every`, at most once per that many seconds (marker mtime).
-    An OSError of the start propagates."""
+    """True when a coordinator was started. With `every`, at most once per that many seconds (marker mtime), the
+    recheck and the touch of the marker are one step across processes. An OSError of the start propagates."""
     import time
     if not enabled():
         return False
     fdir = pathlib.Path(fdir)
-    if state is not None:  # given by the caller: one read by flowy_statefile knows whose it is, a board dict was checked
+    if state is not None:  # given by the caller: a board dict was checked for foreign state already
         if getattr(state, "flowy_status", "local") in ("foreign", "corrupt", "unknown"):
             return False
     elif flowy_statefile.is_foreign(fdir):
@@ -112,20 +144,20 @@ def wake(fdir, state=None, every=None, start=None, now=None):
             return False
     if not isinstance(state, dict) or state.get("engine") != "coordinator":
         return False
-    marker = fdir / MARKER
     if every:
-        now = time.time() if now is None else now
-        try:
-            if marker.stat().st_mtime > now - every:
+        marker = fdir / MARKER
+        with _locked(fdir, "coordinator-wake"):
+            now = time.time() if now is None else now
+            try:
+                if marker.stat().st_mtime > now - every:
+                    return False
+            except OSError:
+                pass
+            if not pending(fdir, state) or lock_held(fdir):
                 return False
-        except OSError:
-            pass
-    if not pending(fdir, state) or lock_held(fdir):
-        return False
-    if every:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-        if now is not None:
+            marker.touch()  # before the start, so a failing start is limited too
             os.utime(marker, (now, now))
+    elif not pending(fdir, state) or lock_held(fdir):
+        return False
     (start or globals()["start"])(fdir)
     return True
