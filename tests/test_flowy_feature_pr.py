@@ -505,8 +505,49 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
         self.write_state(self.partly_merged(2), stage="in-progress", pr=7, pr_issues="10,11,12")
         self.assert_skipped(self.run_pr())
         self.assertEqual([n["id"] for n in self.state()["needs"]], ["feature-pr-merged-7"])
-        self.assertEqual(self.state()["needs"][0]["text"].split("reopen ")[1], "#10, #11, #12, #13")
+        self.assertEqual(self.state()["needs"][0]["text"].split("reopen ")[1], "#10, #11, #12")
         self.assertEqual(self.state()["pr"], 7)
+
+    def write_plan(self, rows=("1", "2", "3")):
+        lines = ["# Plan: F", "", "## Tasks", "", "| # | Title |", "|---|---|"]
+        lines += [f"| {n} | Task {n} |" for n in rows]
+        (self.fdir / "1_plan.md").write_text("\n".join(lines) + "\n")
+
+    def test_partial_plan_body_keeps_parent_open(self):
+        self.push_branch()
+        self.write_plan()
+        self.write_state()
+        self.assert_ok(self.run_pr())
+        self.assertEqual(self.body_lines(), ["Part of #10", "Closes #11", "Closes #12"])
+        self.assertNotIn("Closes #10", (self.fake / "body.md").read_text())
+        self.assert_readied(42, "11,12")
+
+    def test_needs_run_accepts_task_only_issues(self):
+        st = {"branch": "epic/f", "github_repo": "o/r", "pr": 7, "needs": [], "issue": 10,
+              "tasks": {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "merged", "issue": 12}}}
+        for recorded, expected in (("11,12", False), ("10,11,12", False), ("11", True), ("", True)):
+            with self.subTest(pr_issues=recorded):
+                self.assertIs(needs_run(dict(st, pr_issues=recorded)), expected)
+
+    def test_merged_partial_pr_raises_no_need(self):
+        self.push_branch()
+        self.write_plan()
+        self.gh(view={"7": "MERGED"}, head=self.head_sha())
+        tasks = {"1": {"stage": "merged", "issue": 11}, "2": {"stage": "merged", "issue": 12},
+                 "3": {"stage": "todo", "issue": 13}}
+        self.write_state(tasks, stage="in-progress", pr=7, pr_issues="11,12")
+        r = self.run_pr()
+        self.assert_skipped(r)
+        self.assertEqual(self.state().get("needs"), [])
+        self.assertEqual(self.state()["pr_issues"], "11,12")
+        self.assertEqual(self.state()["pr"], 7)
+        # a recorded task that is not shipped: the need lists the recorded issues
+        tasks["2"]["stage"] = "pr-review"
+        self.write_state(tasks, stage="in-progress", pr=7, pr_issues="11,12")
+        self.assert_skipped(self.run_pr())
+        [need] = self.state()["needs"]
+        self.assertEqual(need["id"], "feature-pr-merged-7")
+        self.assertEqual(need["text"].split("reopen ")[1], "#11, #12")
 
     def test_skip_paths_publish_status(self):
         self.push_branch()

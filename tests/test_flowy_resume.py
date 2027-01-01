@@ -104,6 +104,7 @@ class FinishedTest(unittest.TestCase):
         self.assertIs(module.is_finished("Phase: waiting-review\n", dict(data, pr=7, pr_issues="3")), False)
         current = dict(data, issue=10, tasks={"1": {"stage": "merged", "issue": 11}})
         self.assertIs(module.is_finished("Phase: waiting-review\n", dict(current, pr=7, pr_issues="10,11")), True)
+        self.assertIs(module.is_finished("Phase: waiting-review\n", dict(current, pr=7, pr_issues="11")), True)
 
     def test_open_draft_not_finished(self):
         loader = SourceFileLoader("flowy_resume", str(ROOT / "bin" / "flowy-resume.py"))
