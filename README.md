@@ -262,7 +262,7 @@ Each task gets one independently reviewable PR, usually under 400 changed lines.
 
 **Orchestrator handoff.** The orchestrator records the next step, acceptance criteria and verification checklist in `state.md`. With 3 or more tasks it also hands off once after plan approval, so the task plans are written in a short context. It waits for all running coordinators before handing off to a fresh session. In agterm it starts that session itself. In harness mode it prompts you to run `/flowy-feature <feature>` again or continue after `/compact`. See [task worktrees](docs/runtime.md#task-worktrees) and [ADR 0011](docs/adr/0011-short-orchestrator-context.md) and [ADR 0042](docs/adr/0042-hand-over-after-plan-approval.md).
 
-**Task runner: two engines.** `engine` in `flowy.yaml` chooses who runs a task. Both are supported; `model` is the default and is what you get when the key is not set (`flowy ws engine` prints `model`).
+**Task runner.** `engine` in `flowy.yaml` chooses who runs a task: `model`, `tick` or `coordinator` (opt-in, see [docs/coordinator.md](docs/coordinator.md)). `model` is the default and is what you get when the key is not set (`flowy ws engine` prints `model`).
 
 | | `model` (default) | `tick` (opt-in) |
 |---|---|---|
@@ -328,7 +328,7 @@ A feature with 3 or more tasks has a feature branch: `flowy-state sync` opens th
 
 Feature folders live in the workspace, outside the service repo: `features/<KEY>_<slug>/` (ticket), `features/<short-name>/` (idea), or `features/pr-<n>/` (flowy-pr-fixer on a PR that flowy-task didn't open). The skills find it through `flowy ws` (`FLOWY_FEATURES`); `~/.claude/settings.json` lists `~/git/flowy` in `additionalDirectories` so companions can write there. Nothing from the flow lands in the repo's working tree, and the files survive branch switches.
 
-The workspace is a local git repo. flowy-feature commits the feature folder after plan approval and at the report; `.run/`, `cost/*.json` and raw check logs are ignored (`.gitignore`).
+The workspace is a local git repo. flowy-feature commits the feature folder after plan approval and at the report; local files (`state.local.json`, `flowy.local.yaml`, `.run/`, `cost/*.json`, raw check logs and others) are ignored (`.gitignore`). A feature pulled on another device starts nothing until `flowy-state <feature> adopt` ([Shared and local files](docs/config.md#shared-and-local-files)).
 
 ```
 features/<KEY>_<slug>/
@@ -357,11 +357,11 @@ Set per workspace in `agents:` (see [docs/config.md](docs/config.md)). The same 
 
 | Role | Default |
 |---|---|
-| planner (the session you run /flowy-feature in), escalation, reviewer_heavy | Claude Opus |
-| orchestrator (runs the tasks; alias `runner`), coordinator, implementer, fixer, plan_reviewer, code_reviewer, verifier | Claude Sonnet |
+| planner (the session you run /flowy-feature in), escalation, reviewer_heavy, plan_approver | Claude Opus |
+| orchestrator (runs the tasks; alias `runner`), coordinator, implementer, fixer, plan_reviewer, code_reviewer, verifier, decider | Claude Sonnet |
 | second_reviewer | Codex (or `openai`, `claude`, `none`) |
 | locator agent | Claude Haiku |
-| spec_lint (flowy-spec-lint), judge | Claude Haiku (judge may be jev) |
+| spec_lint (flowy-spec-lint), judge, stats | Claude Haiku (judge may be jev) |
 | generation, lint and test runners | scripts (no model) |
 
 ## Safety rules
@@ -418,8 +418,8 @@ flowy away off                                      # end it early and remove th
 
 Current limits:
 
-- The permission test is still open ([#872](https://github.com/VlasovArtem/flowy/issues/872)), so a run may still stop at a permission check. Do not rely on it for unattended work yet.
-- Run `on` yourself, in a terminal outside an agent session. The duration (at most 72h) and the budget in USD are required.
+- No run of the test against the real permission check is recorded ([#872](https://github.com/VlasovArtem/flowy/issues/872) is closed without it), so a run may still stop at a permission check. Do not rely on it for unattended work yet.
+- Run `on` yourself, from the service repo, in a terminal outside an agent session. The duration (at most 72h) and the budget in USD are required.
 - Some plans still wait for you: the [routing rules](docs/adr/0074-rule-based-routing-of-plan-approvals.md) reserve them for the developer.
 - `--merge` has no effect yet.
 - A grant guards against mistakes. It is not a security boundary, because agents run as your user.
@@ -490,7 +490,7 @@ On the **Workspace** screen, press **`t`** for statistics. Press **`s`** there t
 
 **Narrow terminals.** Below 80 columns (`NARROW_COLS` in `tui/theme.py`, a phone-width session) the board stacks its panes: on the Workspaces screen the side panel goes under the table, in the Inbox the answer form and details go under the list, on the Task screen the facts and files boxes stack, the Feature card becomes one column (without its `cleanup` and `updated` lines, and without `phase`, `tasks` and `cost` too under 33 rows; the cleanup status then leads the settings line) and its key chips collapse to one `m Actions` line, the Workspaces legend is hidden, and dialogs take the full width. At 80 columns and wider the layout is unchanged, except that the Feature screen's stage timeline stays compact below 107 columns. The board needs at least 40 columns; below that it still runs, but lines are cut. Resizing switches the layout live and keeps the cursor and any text you typed. The agterm iPhone app does not send a tap, so use the keys and swipe: `⏎` (`return`) opens the selected row, `tab`/`⇧tab` move between fields, `return` on Send sends the answer (`return` in a field only moves to Send), `esc` goes back and `.` opens More. In the Inbox the answer form takes the screen while you answer; `esc` returns to the list and keeps what you chose.
 
-**Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.json` is the single source of truth: `flowy-state` regenerates the `Phase:` line and the task table of `state.md` on every write and leaves its free-text sections (`AC → task`, verify checklist, `Next`) alone. `flowy-state sync` reconciles PRs, session liveness and the feature stage; the coordinator's mechanical steps go through `flowy-task-step`; the hooks run `sync` and mark stalled tasks. The canonical stages, phases and what sets each are in [docs/stages.md](docs/stages.md).
+**Where the state comes from.** The agents write `state.json` only through `~/git/flowy/bin/flowy-state` (locked, atomic). `state.json` (with machine values in the ignored `state.local.json`) is the single source of truth: `flowy-state` regenerates the `Phase:` line and the task table of `state.md` on every write and leaves its free-text sections (`AC → task`, verify checklist, `Next`) alone. `flowy-state sync` reconciles PRs, session liveness and the feature stage; the coordinator's mechanical steps go through `flowy-task-step`; the hooks run `sync` and mark stalled tasks. The canonical stages, phases and what sets each are in [docs/stages.md](docs/stages.md).
 
 | Who | Writes |
 |---|---|

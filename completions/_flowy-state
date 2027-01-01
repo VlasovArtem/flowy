@@ -79,13 +79,26 @@ _flowy_state_commands() {
     'claim-next:pick the tick tasks to start'
     'claim-refuse:refuse the open claim of a task'
     'flow-pr-round:start a PR round of a finished flow'
+    'adopt:take over a feature committed on another device'
+    'answer:record the answer to a need'
+    'request:record a request for the orchestrator'
+    'request-done:close a request'
+    'pause:pause a running task'
+    'feature:set feature fields'
+    'attempt:record a new attempt'
+    'events:list task events'
+    'event-done:mark a task event handled'
+    'release:release a merged feature'
+    'close:close a feature'
+    'cleanup:remove leftovers of merged tasks'
+    'check-msg:check a message'
   )
   _describe -t commands 'flowy-state command' cmds
 }
 
 _flowy_state_is_command() {
   case $1 in
-    sync|show|stage|phase|task|link|need|done|init|orchestrator|stall-branch|claim-next|claim-refuse|flow-pr-round) return 0 ;;
+    sync|show|stage|phase|task|link|need|done|init|orchestrator|stall-branch|claim-next|claim-refuse|flow-pr-round|adopt|answer|request|request-done|pause|feature|attempt|events|event-done|release|close|cleanup|check-msg) return 0 ;;
     *) return 1 ;;
   esac
 }

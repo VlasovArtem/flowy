@@ -126,6 +126,7 @@ agents:                             # role -> provider, model, effort (optional)
 tick:                               # optional
   companion_layout: standard        # standard | tui: the task companion shows tail of tick.log, or the task page (docs/runtime.md#tick)
   ci: true                          # false: skip the ci step (a repo without CI)
+  max_fixes: 3                      # integer 1 to 10, default 3: fixes a failed check gets in a tick flow (see below)
 runtime: auto                       # auto (agterm companions when inside agterm, else harness subagents) | agterm | harness
                                     # FLOWY_RUNTIME overrides it per shell; see docs/runtime.md
 review:
@@ -161,8 +162,6 @@ planning:                           # optional; flowy-feature steps 3.4, 4b and 
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
   analysts:  {low: 0, medium: 1, high: 2}   # task-plan analysts after flowy-analyze (script, always runs)
   max_parallel_tasks: 2   # agterm: tasks running at once (flowy-feature step 5; `flowy tick` reads it too); the core path always runs one
-tick:
-  max_fixes: 3         # optional; integer 1 to 10, default 3: fixes a failed check gets in a tick flow (see below)
 adr:
   dir: docs/adr                     # optional; default: the first of docs/adr, docs/adrs, docs/decisions,
                                     # docs/architecture/decisions, doc/adr, adr, documentation/adr (bin/flowy-adr)
@@ -450,7 +449,7 @@ The workflow role wizard uses keyboard model suggestions and supports custom mod
 |---|---|---|---|
 | `claude` | a Claude Code session (`claude --model ... --permission-mode auto --allowedTools ...`) | all | Cost is tracked in `cost.md`. |
 | `codex` | a Codex CLI session (`codex -s danger-full-access -a never -m ...`) | reviewers, `decider`; implementer/fixer possible | The CLI can access the agterm socket. Reviewer briefs still use files. Cost is read from its session logs ([Cost](#cost-costmd)). |
-| `agy` | a sandboxed Antigravity CLI session | `second_reviewer`, `decider` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
+| `agy` | a sandboxed Antigravity CLI session | reviewers, `decider`, `judge`, `spec_lint` | Writes findings through the file named in the brief, without agterm messages. Cost is read from its transcripts ([Cost](#cost-costmd)). |
 | `openai` | one Responses API call with the brief, CLAUDE.md/AGENTS.md, plan, specs and diff | reviewers only | Needs `OPENAI_API_KEY` (or `FLOWY_OPENAI_KEY_ENV`); writes the file named on the brief's `OUTPUT:` line. Takes `RANGE:` and `ACCEPTED:` lines for delta rounds. |
 | `none` | nothing | `second_reviewer` | The review skips the second reviewer. |
 
