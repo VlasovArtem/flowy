@@ -36,43 +36,43 @@ git log --oneline $(git describe --tags --abbrev=0)..HEAD
 
 ## 4. Verify before tagging
 
-Run the test suite (including `tests/test_docs.py`, which checks that `VERSION` matches the newest `CHANGELOG.md` entry and that `### Upgrade` is present):
+Run the complete inventory (including `tests/test_docs.py`, which checks that `VERSION` matches the newest `CHANGELOG.md` entry and that `### Upgrade` is present) through the venv interpreter:
 
 ```sh
-python3 tests/run-parallel --suite unit
-python3 tests/run-parallel --suite integration
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
 ```
 
-Plain `python3 -m unittest discover -s tests -t .` still works, but it is slower and can exit 0 with skipped tests, so release verification needs `tests/run-parallel` (skip-free).
+`--all` needs `textual` and `playwright` plus the browser; see the setup below. A skip fails the suite, so release verification uses `tests/run-parallel` (skip-free) rather than plain `unittest discover`.
 
 ### Running tests locally
 
 One-time setup of the shared virtualenv, used by every checkout and worktree through its absolute interpreter (Python 3.11+):
 
 ```sh
-python3 -m venv /Users/avlasov/.local/share/flowy/flowy-ws/venv
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m pip install textual
+python3 -m venv ~/.local/share/flowy/flowy-ws/venv
+~/.local/share/flowy/flowy-ws/venv/bin/python -m pip install textual playwright
+~/.local/share/flowy/flowy-ws/venv/bin/python -m playwright install chromium
 ```
 
-Install Textual (and any other package the tests import): without it the board tests skip, and a skip fails the suite.
+Install Textual and Playwright (and any other package the tests import): without it the board tests skip, and a skip fails the suite.
 
 These mirror `commands.unit` and `commands.integration` (full), their `pkgs` entries (focused) and `commands.test_one` (single) in the separately tracked workspace `flowy.yaml`:
 
 ```sh
 # Full unit suite
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite unit
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite unit
 
 # Integration suite (without the ALL_ONLY board files; on a PR the browser file runs in its own CI job)
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration
 
 # Complete inventory, including the ALL_ONLY board files: run it before a release and after board changes
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
 
 # Focused: a package or module
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration tests.test_run_parallel
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration tests.test_run_parallel
 
 # Single test
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
+~/.local/share/flowy/flowy-ws/venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
 ```
 
 ## 5. Commit, push, and tag
@@ -85,19 +85,27 @@ git commit -m "chore(release): prepare vX.Y.Z"
 git push origin main
 ```
 
-2. Run `bin/flowy-release --dry-run` to verify the tree, branch, `VERSION`, and `CHANGELOG.md`, then create and push the annotated tag:
+2. Wait until the `ci` check of the pushed commit is `success`:
+
+```sh
+gh run watch
+```
+
+3. Run `bin/flowy-release --dry-run` to verify the tree, branch, `VERSION`, `CHANGELOG.md`, that HEAD is the tip of `origin/main` and that its CI is green, then create and push the annotated tag:
 
 ```sh
 bin/flowy-release --dry-run
 bin/flowy-release --push
 ```
 
-`bin/flowy-release` creates an annotated tag `vX.Y.Z` whose message is the `CHANGELOG.md` section body.
+`bin/flowy-release` creates an annotated tag `vX.Y.Z` whose message is the `CHANGELOG.md` section body. A red or pending check run on the commit (also a nightly `all-tests`) blocks every mode; rerun it until it is green.
 
-## 6. Publish a GitHub Release (optional)
+## 6. GitHub Release
+
+`--push` creates the GitHub Release `vX.Y.Z` (title `flowy X.Y.Z`, the `CHANGELOG.md` section as notes) after the tag is on `origin`, through the shared `gh` runner: the workspace `github.token_cmd` where set, otherwise the maintainer's authenticated `gh`; see [GitHub credentials](config.md#github-credentials). An existing Release is left as it is.
+
+If creating the Release fails, the tag stays on `origin`: rerun `bin/flowy-release --push` while HEAD is still the tag commit. After `main` has moved, the maintainer creates the Release by hand with their authenticated `gh`:
 
 ```sh
-gh release create vX.Y.Z --title "flowy X.Y.Z" --notes-from-tag
+gh release create vX.Y.Z --verify-tag --title "flowy X.Y.Z" --notes-from-tag
 ```
-
-This manual command is run by the maintainer with their own authenticated `gh` login. It is not a workspace workflow command and does not use `github.token_cmd`; see [GitHub credentials](config.md#github-credentials).
