@@ -39,7 +39,7 @@ git log --oneline $(git describe --tags --abbrev=0)..HEAD
 Run the complete inventory (including `tests/test_docs.py`, which checks that `VERSION` matches the newest `CHANGELOG.md` entry and that `### Upgrade` is present) through the venv interpreter:
 
 ```sh
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
 ```
 
 `--all` needs `textual` and `playwright` plus the browser; see the setup below. A skip fails the suite, so release verification uses `tests/run-parallel` (skip-free) rather than plain `unittest discover`.
@@ -49,9 +49,9 @@ Run the complete inventory (including `tests/test_docs.py`, which checks that `V
 One-time setup of the shared virtualenv, used by every checkout and worktree through its absolute interpreter (Python 3.11+):
 
 ```sh
-python3 -m venv /Users/avlasov/.local/share/flowy/flowy-ws/venv
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m pip install textual playwright
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m playwright install chromium
+python3 -m venv ~/.local/share/flowy/flowy-ws/venv
+~/.local/share/flowy/flowy-ws/venv/bin/python -m pip install textual playwright
+~/.local/share/flowy/flowy-ws/venv/bin/python -m playwright install chromium
 ```
 
 Install Textual and Playwright (and any other package the tests import): without it the board tests skip, and a skip fails the suite.
@@ -60,19 +60,19 @@ These mirror `commands.unit` and `commands.integration` (full), their `pkgs` ent
 
 ```sh
 # Full unit suite
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite unit
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite unit
 
 # Integration suite (without the ALL_ONLY board files; on a PR the browser file runs in its own CI job)
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration
 
 # Complete inventory, including the ALL_ONLY board files: run it before a release and after board changes
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --all
 
 # Focused: a package or module
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration tests.test_run_parallel
+~/.local/share/flowy/flowy-ws/venv/bin/python tests/run-parallel --suite integration tests.test_run_parallel
 
 # Single test
-/Users/avlasov/.local/share/flowy/flowy-ws/venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
+~/.local/share/flowy/flowy-ws/venv/bin/python -m unittest tests.test_run_parallel.RunParallelTest.test_all_ok
 ```
 
 ## 5. Commit, push, and tag

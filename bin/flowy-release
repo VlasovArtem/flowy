@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -42,27 +43,56 @@ def ci_problem(runs):
     return None
 
 
-def ci_args(sha):
-    """gh arguments that list the check runs of a commit, one JSON object per line."""
-    return ["api", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100", "--paginate", "--jq",
+def origin_repo(url):
+    """(host, owner, repo) of a GitHub-style remote URL, else None."""
+    m = (re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/@]*@)?([^/:]+)(?::\d+)?/([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+         or re.match(r"^(?:[^/@\s]+@)?([^/:\s]+):([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url))
+    return m.groups() if m else None
+
+
+def repo_flag(repo):
+    """The --repo value for an (host, owner, repo) tuple."""
+    host, owner, name = repo
+    return f"{owner}/{name}" if host.lower() == "github.com" else f"{host}/{owner}/{name}"
+
+
+def ci_args(sha, repo=None):
+    """gh arguments that list every check run of a commit (filter=all), one JSON object per line."""
+    path = f"repos/{repo[1]}/{repo[2]}" if repo else "repos/{owner}/{repo}"
+    args = ["api", f"{path}/commits/{sha}/check-runs?per_page=100&filter=all", "--paginate", "--jq",
             ".check_runs[] | {name,status,conclusion}"]
+    if repo and repo[0].lower() != "github.com":
+        args[1:1] = ["--hostname", repo[0]]
+    return args
 
 
-def view_args(tag):
+def view_args(tag, repo=None):
     """gh arguments that look up the GitHub Release of a tag."""
-    return ["release", "view", tag, "--json", "tagName"]
+    return ["release", "view", tag, *([f"--repo={repo_flag(repo)}"] if repo else []), "--json", "tagName"]
 
 
-def create_args(tag, version, body):
+def create_args(tag, version, body, repo=None):
     """gh arguments that create the GitHub Release of a tag."""
-    return ["release", "create", tag, "--verify-tag", f"--title=flowy {version}", f"--notes={body or f'flowy {version}'}"]
+    return ["release", "create", tag, *([f"--repo={repo_flag(repo)}"] if repo else []), "--verify-tag",
+            f"--title=flowy {version}", f"--notes={body or f'flowy {version}'}"]
+
+
+def bound_repo(root):
+    """The origin repository the gh calls must use, None when origin is no GitHub URL and GH_REPO is unset."""
+    url = git(root, "remote", "get-url", "origin").stdout.strip()
+    repo = origin_repo(url)
+    if repo is None and os.environ.get("GH_REPO"):
+        raise Fail("GH_REPO is set but origin is not a GitHub repository URL")
+    return repo
 
 
 def gh(root, args):
     try:
         return flowy_github.run_gh(args, cwd=root, allow_standalone=True, timeout=60)
     except flowy_github.GitHubError as e:
-        raise Fail(str(e).splitlines()[0] if str(e) else "gh failed")
+        raise Fail(" ".join(str(e).split()) or "gh failed")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise Fail("gh failed: " + (" ".join(str(e).split()) or type(e).__name__))
 
 
 def first_line(r):
@@ -71,7 +101,7 @@ def first_line(r):
 
 
 def check_ci(root, head):
-    r = gh(root, ci_args(head))
+    r = gh(root, ci_args(head, bound_repo(root)))
     if r.returncode:
         raise Fail(f"cannot read CI status ({first_line(r)})")
     runs = []
@@ -95,7 +125,8 @@ def ensure_release(root, tag, version, body):
         raise Fail(f"GitHub Release not created ({why}); tag {tag} stays on origin, rerun flowy-release --push "
                    f"while HEAD is the tag commit (else: gh release create {tag} --verify-tag --notes-from-tag)")
     try:
-        r = gh(root, view_args(tag))
+        repo = bound_repo(root)
+        r = gh(root, view_args(tag, repo))
     except Fail as e:
         not_created(e)
     if r.returncode == 0:
@@ -104,7 +135,7 @@ def ensure_release(root, tag, version, body):
     if "release not found" not in (r.stderr or "").lower():
         not_created(first_line(r))
     try:
-        c = gh(root, create_args(tag, version, body))
+        c = gh(root, create_args(tag, version, body, repo))
     except Fail as e:
         not_created(e)
     if c.returncode:
@@ -173,6 +204,8 @@ def release(args):
         if not main_ref.strip() or main_ref.split()[0] != head:
             raise Fail("HEAD is not origin/main; push main and wait for CI first")
         check_ci(root, head)
+        if git(root, "rev-parse", "HEAD").stdout.strip() != head:
+            raise Fail("HEAD changed while checking; rerun flowy-release")
     if on_origin:
         print(f"pushed {tag} (already on origin)")
         ensure_release(root, tag, v, body)
@@ -181,7 +214,7 @@ def release(args):
         print(f"would tag {tag} at {sha}")
         return 0
     if not retry:
-        r = subprocess.run(["git", "-C", str(root), "tag", "-a", "--cleanup=verbatim", "-F", "-", tag],
+        r = subprocess.run(["git", "-C", str(root), "tag", "-a", "--cleanup=verbatim", "-F", "-", tag, head],
                            input=tag_message(v, body), text=True, capture_output=True)
         if r.returncode:
             raise Fail("git tag failed")
