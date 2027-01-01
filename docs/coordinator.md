@@ -285,8 +285,8 @@ Fields the pure `step` reads or writes that sections 2-4 did not list. The modul
 - `state.coordinator.outbox`: `step` appends its commands itself, without duplicate ids, so state and commands are one value. The loop removes confirmed ones with `outbox_done`.
 - `timers`: `action-timeout` entries have id `to-<action>` and an extra `action` field. A due timer stops the action and records `agent-exited {timeout: true}`. `due_inputs(state, now)` builds the `timer` inputs. Nothing creates `wake` timers yet. Input ids over 100 characters are cut to a prefix plus a hash.
 - `now` must be a naive ISO time.
-- `request` records are `r<seq>` with the number of inputs handled including this one (the first is `r1`), and can carry `waiting` and `refused`. `start-task` may carry `config` and `pr_round: {round, only, escalate}`.
-- `pr-state`: an observation equal to `task.pr_state` is ignored. Merged -> `merged`; closed -> `failed`; CI failed or `unresolved` > 0 -> a PR round (`task.pr_open` is kept until the flow is done).
+- `request` records are `r<seq>` with the number of inputs handled including this one (the first is `r1`), and can carry `waiting` and `refused`. `start-task` may carry `config` and `pr_round: {round, only, escalate, ci, id, checks}`.
+- `pr-state`: an observation equal to `task.pr_state` is ignored. Merged -> `merged`; closed -> `failed`; CI failed or unresolved threads start nothing; a round starts on request (`flowy-pr-fixer`, `request start-task` with `pr_round`).
 - Recovery: `recovery(state, facts)` and `recover(state, facts, now)` take, per open action, `{claim, alive, result, age, code, unproven, pending, capped, recorded, refused}` and give `record`, `stop`, `relaunch` or `leave`.
 - An input that fails for one task blocks that task only (stage `blocked`, a need `stop-<n>-a<attempt>`); a malformed envelope raises `ValueError` and the loop moves it aside.
 - `seen` holds ids only. A repeat of a handled id is a no-op whatever its payload (decided: no payload hash). The `answer` field `k` is ignored.

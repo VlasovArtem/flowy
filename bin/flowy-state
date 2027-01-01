@@ -73,7 +73,9 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
   request <kind> <json> [--planner ADDR]       record a change request, prints its id (r<k>). Kinds:
                                                add-task {"title","what","depends_on":[n,...]},
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
-                                               stalled task, or a task whose flow is stopped, a pause too), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool}
+                                               stalled task, or a task whose flow is stopped, a pause too), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool,
+                                               "pr_round"?:{"only"?:[ids],"escalate"?:bool,"ci"?:bool}} (coordinator: a PR
+                                               round, checked like `flowy tick --pr-round`)
                                                (refused, exit 2, while another start-task request for the task is open)
                                                --planner ADDR (add-task, agterm only): also writes the planner marker
                                                .run/plan-<rid>.session; exit 3 "planner already running: <rid>"
@@ -842,6 +844,9 @@ def check_request(fdir, st, kind, raw):
             die("start-task: text must be a string of at most 2000 characters")
         if type(payload.get("worktree", True)) is not bool:
             die("start-task: worktree must be true or false")
+        if "pr_round" in payload and st.get("engine") != COORDINATOR:
+            die("start-task: pr_round is for a coordinator feature; a tick task runs "
+                "`flowy tick <feature> --pr-round <n>`")
     return payload
 
 
@@ -3016,6 +3021,22 @@ def run_as_input(fdir, cmd, args):
         finally:
             PREVIEW = False
         st = flowy_statefile.load(fdir)
+    if cmd == "request" and len(args) == 2 and args[0] == "start-task":
+        try:
+            payload = json.loads(args[1])
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and "pr_round" in payload:  # the tick's checks, before anything is queued
+            import flowy_pr_round
+            try:
+                rnd = flowy_pr_round.round_request(fdir, st, str(payload["task"]), payload["pr_round"])
+                flow = st["tasks"][str(payload["task"])].get("flow") or {}
+                rnd.update(attempt=flow.get("attempt"), pr=flow.get("pr"))  # the attempt and PR that were checked
+                payload["pr_round"] = rnd
+            except flowy_pr_round.RoundError as exc:
+                print(f"flowy-state: {exc}", file=sys.stderr)
+                sys.exit(1)
+            args = [args[0], json.dumps(payload), *args[2:]]
     import uuid
     event = state_input(fdir.name, "sync" if sync else cmd, [] if sync else args, st, now(), uuid.uuid4().hex)
     return send_input(fdir, cmd, event, out, st, args)

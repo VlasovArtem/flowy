@@ -16,9 +16,11 @@ from tests.state_helper import write_state
 
 sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_notify  # noqa: E402
+import flowy_pr_round  # noqa: E402
 import flowy_step  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_tick_spec  # noqa: E402
@@ -247,6 +249,78 @@ class ExecAgentTest(CommandsCase):
         build.assert_not_called()
         chdir.assert_not_called()
         execvpe.assert_not_called()
+        with self.subTest("a retried shipped task brings its worktree to the branch head once per attempt"):
+            self.write_flow("implement", attempt=2, pr=7)
+            order.reset_mock()
+            with mock.patch.object(flowy_statefile, "adopted", return_value=None), \
+                    mock.patch.object(flowy_tick_spec, "ensure_worktree", order.ensure), \
+                    mock.patch.object(flowy_tick_spec, "build_spec", order.build):
+                order.build.return_value = spec
+                order.ensure.return_value = ("/w", None)
+                flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+                flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+            self.assertEqual([c[0] for c in order.mock_calls], ["ensure", "build", "build"])
+            self.assertEqual(order.ensure.call_args.args, (self.fdir, "1"))
+        for name, kwargs in (("attempt 1 with a PR", {"attempt": 1, "pr": 7}),
+                             ("attempt 2 with a round", {"attempt": 2, "pr": 7, "pr_round": {"round": 1, "only": []}}),
+                             ("attempt 2 without a PR", {"attempt": 2})):
+            with self.subTest(name):
+                self.write_flow("implement" if "pr_round" not in kwargs else "pr-fix", **kwargs)
+                order.reset_mock()
+                with mock.patch.object(flowy_statefile, "adopted", return_value=None), \
+                        mock.patch.object(flowy_tick_spec, "ensure_worktree", order.ensure), \
+                        mock.patch.object(flowy_tick_spec, "build_spec", order.build), \
+                        mock.patch.object(flowy_pr_round, "prepare_round"):
+                    order.build.return_value = spec
+                    flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+                order.ensure.assert_not_called()
+
+    def write_flow(self, kind, attempt=1, **flow_extra):
+        flow = state(kind)["tasks"]["1"]["flow"]
+        flow.update(attempt=attempt, **flow_extra)
+        write_state(self.fdir, {"feature": "f", "tasks": {"1": {"attempt": attempt, "flow": flow,
+                                                              "worktree": str(self.fdir / "wt"), "branch": "flowy/1"}}})
+
+    def test_a_pr_fix_that_cannot_be_prepared_blocks_with_its_reason(self):
+        self.write_flow("pr-fix", attempt=2, pr=7, pr_round={"round": 1, "only": [], "id": "round-1"})
+        folder = self.fdir / "action"
+        folder.mkdir()
+        result = folder / "result.json"
+        spec = {"argv": ["step", "x"], "cwd": str(self.fdir)}
+        cases = {"the preparation fails": (flowy_pr_round.RoundError("worktree dirty"), None, "worktree dirty"),
+                 "the agent cannot run inside agterm": (None, ValueError("Antigravity cannot fix a PR in agterm"),
+                                                        "Antigravity cannot fix a PR in agterm")}
+        for name, (prepare_error, build_error, reason) in cases.items():
+            with self.subTest(name):
+                result.unlink(missing_ok=True)
+                with mock.patch.dict(os.environ, {"FLOWY_RESULT": str(result)}), \
+                        mock.patch.object(flowy_actions, "agterm_inside", return_value=True), \
+                        mock.patch.object(flowy_pr_round, "prepare_round", side_effect=prepare_error), \
+                        mock.patch.object(flowy_tick_spec, "build_spec", side_effect=build_error) as build, \
+                        mock.patch.object(flowy_commands.os, "chdir"), \
+                        mock.patch.object(flowy_commands.os, "execvpe") as execvpe, \
+                        mock.patch("sys.stderr"), self.assertRaises(SystemExit) as stop:
+                    flowy_commands.exec_agent(self.fdir, "1", ACTION)
+                self.assertNotEqual(stop.exception.code, 0)
+                execvpe.assert_not_called()
+                self.assertTrue(result.exists())
+                self.assertEqual(json.loads(result.read_text()),
+                                 {"type": "blocked", "data": {"text": reason, "cause": "prepare"}})
+                if prepare_error:
+                    build.assert_not_called()
+        with self.subTest("a good round is prepared before the spec is built, with agterm"):
+            result.unlink(missing_ok=True)
+            order = mock.Mock()
+            order.build.return_value = spec
+            with mock.patch.dict(os.environ, {"FLOWY_RESULT": str(result)}), \
+                    mock.patch.object(flowy_actions, "agterm_inside", return_value=True), \
+                    mock.patch.object(flowy_pr_round, "prepare_round", order.prepare), \
+                    mock.patch.object(flowy_tick_spec, "build_spec", order.build):
+                flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+            self.assertEqual([c[0] for c in order.mock_calls], ["prepare", "build"])
+            self.assertEqual(order.build.call_args.kwargs.get("agterm"), True)
+            self.assertEqual(order.prepare.call_args.args[:2], (self.fdir, "1"))
+            self.assertFalse(result.exists())
 
     def test_an_action_that_is_not_open_exits_non_zero(self):
         with self.assertRaises(SystemExit) as stop:
