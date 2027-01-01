@@ -1038,6 +1038,28 @@ class StateChangeTest(unittest.TestCase):
         _, commands = step(state_with(), change("sc-1", op="answer", id="nope", text="x"), NOW)
         self.assertEqual([(c["type"], c["ok"]) for c in commands], [("outcome", False)])
 
+    def test_budget_sets_budget_usd_and_refuses_a_value_that_is_not_a_number(self):
+        state = feature_state({1: {}})
+        state["coordinator"]["cost"] = {"total": 20.0}
+        try:
+            new, commands = step(state, change("sc-b1", op="budget", budget=10), NOW)
+        except ValueError as e:
+            self.fail(f"op budget refused: {e}")
+        self.assertEqual(new["budget_usd"], 10.0)
+        self.assertEqual([n["id"] for n in new["needs"]], ["budget"])
+        self.assertEqual(launched(commands), [])
+        try:
+            new, commands = step(new, change("sc-b2", op="budget", budget=None), NOW)
+        except ValueError as e:
+            self.fail(f"op budget refused: {e}")
+        self.assertIsNone(new["budget_usd"])
+        self.assertEqual(new["needs"], [])
+        self.assertEqual(launched(commands), [("1", "branch")])
+        for name, data in (("string", {"budget": "10"}), ("bool", {"budget": True}),
+                           ("nan", {"budget": float("nan")}), ("missing", {})):
+            with self.subTest(name), self.assertRaises(ValueError):
+                step(state, change("sc-b3", op="budget", **data), NOW)
+
     def test_release(self):
         state = feature_state({1: {"stage": "merged"}, 2: {"stage": "released"}, 3: {"stage": "closed"}})
         new, commands = step(state, change("sc-1", op="release"), NOW)

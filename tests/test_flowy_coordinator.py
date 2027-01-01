@@ -471,6 +471,76 @@ class LoopStartTest(LoopCase):
         self.assertEqual(timers[0]["due"], (datetime.fromisoformat(approved_at) + timedelta(seconds=30)).isoformat(timespec="seconds"))
 
 
+def snapshot(fdir, usd):
+    """A cost snapshot in the format of tests.test_flowy_route.RouteTest."""
+    (fdir / "cost").mkdir(exist_ok=True)
+    (fdir / "cost" / "s.json").write_text(json.dumps(
+        {"step": "plan", "session_id": "s", "models": {"m": {"usd": usd, "input": 1}}}))
+
+
+def with_budget(rig, budget, **coordinator):
+    state = rig.state()
+    state["budget_usd"] = budget
+    state["coordinator"].update(coordinator)
+    flowy_store.save(rig.fdir, state)
+
+
+class LoopCostTest(LoopCase):
+    def test_each_step_sees_the_cost_when_a_budget_is_set(self):
+        for name, budget, usd, bad in (("under", 10, 3, False), ("over", 10, 20, False),
+                                       ("unreadable", 10, None, True), ("no budget", None, 20, False)):
+            with self.subTest(name):
+                rig = self.rig(tasks=(1,))
+                if budget is not None:
+                    with_budget(rig, budget)
+                if bad:
+                    (rig.fdir / "cost").mkdir()
+                    (rig.fdir / "cost" / "s.json").write_text("{not json")
+                else:
+                    snapshot(rig.fdir, usd)
+                kick(rig.fdir)
+                rig.loop().run()
+                state = rig.state()
+                needs = [n["id"] for n in state["needs"]]
+                cost = state["coordinator"].get("cost")
+                if name == "under":
+                    self.assertEqual(cost, {"total": 3})
+                    self.assertTrue(rig.world.started)
+                    self.assertNotIn("budget", needs)
+                elif name == "over":
+                    self.assertEqual(cost, {"total": 20})
+                    self.assertEqual(rig.world.started, [])
+                    self.assertIn("budget", needs)
+                elif name == "unreadable":
+                    self.assertIn("error", cost or {})
+                    self.assertEqual(rig.world.started, [])
+                    self.assertIn("budget", needs)
+                else:
+                    self.assertNotIn("cost", state["coordinator"])
+                    self.assertTrue(rig.world.started)
+                    self.assertNotIn("budget", needs)
+
+    def test_an_input_that_sets_the_budget_is_stepped_with_the_fresh_cost(self):
+        rig = self.rig(tasks=(1,))
+        snapshot(rig.fdir, 20)
+        flowy_inbox.write(rig.fdir / "inbox", {"v": "coord-1", "id": "sc-budget", "type": "state-change",
+                                               "feature": "f", "ts": "2026-12-27T14:00:00",
+                                               "data": {"op": "budget", "budget": 10}})
+        rig.loop().run()
+        state = rig.state()
+        self.assertEqual(state.get("budget_usd"), 10.0)
+        self.assertEqual(state["coordinator"].get("cost"), {"total": 20})
+        self.assertIn("budget", [n["id"] for n in state["needs"]])
+        self.assertEqual(rig.world.started, [])
+
+    def test_start_refreshes_the_cost_before_recover(self):
+        rig = self.rig(tasks=(1,))
+        with_budget(rig, 10, cost={"total": 0})
+        snapshot(rig.fdir, 20)
+        rig.loop().start()
+        self.assertEqual(rig.state()["coordinator"].get("cost"), {"total": 20})
+
+
 class LoopLockTest(LoopCase):
     def hold(self, rig):
         fd = os.open(rig.fdir / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o644)
@@ -806,10 +876,15 @@ class RealCase(unittest.TestCase):
 class RealCoordinatorTest(RealCase):
     def test_a_task_runs_to_the_end_with_scripted_agents(self):
         script = self.make()
+        saved = self.state()
+        saved["budget_usd"] = 5  # a real run leaves no cost snapshot: the cost is 0, not an error
+        flowy_store.save(self.fdir, saved)
         started = time.monotonic()
         self.run_to_end(script)
         self.assertLess(time.monotonic() - started, 5 * 6)  # a generous bound; the timing is reported
         state = self.state()
+        self.assertEqual(state["coordinator"].get("cost"), {"total": 0})
+        self.assertNotIn("budget", [n["id"] for n in state["needs"]])
         flow = state["tasks"]["1"]["flow"]
         self.assertEqual((flow["step"], flow["open"], state["tasks"]["1"]["pr"]), ("done", [], 101))
         self.assertEqual((state["coordinator"]["outbox"], state["coordinator"]["timers"]), ([], []))
