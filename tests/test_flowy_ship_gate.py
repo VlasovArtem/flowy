@@ -44,6 +44,10 @@ class ShipGateTest(GateFixture, unittest.TestCase):
             "# F\n\nPhase: running\n\n| Task | Phase | Branch | PR | Validation | Review | Cost |\n"
             "|---|---|---|---|---|---|---|\n| 1 | todo | - | - | - | - | - |\n")
         self.state("init", "--title", "F")
+        st = read_state(self.feature)
+        st["engine"] = "model"
+        st.pop("coordinator", None)
+        (self.feature / "state.json").write_text(json.dumps(st))  # raw-state-ok
         self.state("task", "1", "stage=implementation", f"branch={BRANCH}")
 
         write_executable(self.bindir / "git",
