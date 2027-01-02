@@ -216,8 +216,11 @@ New block (`state.coordinator`):
 |---|---|---|
 | `seen` | list of strings | the last 500 input ids handled |
 | `outbox` | list of commands | commands saved but not yet confirmed as run |
-| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay |
-| `seq` | int | number of inputs handled; used for the next request id `r<seq>` and for the `updated` order |
+| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay, `pr-poll`, and `need-session` (`{id, due, task, need, since}`: the deadline of a need session, due = start + `sessions.need_timeout_seconds`; it fires once and escalates the need) |
+| `seq` | int | number of inputs handled; used for the `updated` order; request ids are `r<k>` with k above `seq` and every stored request number |
+| `need_session` | `{on, timeout}` or `{on: false, why}` | a fact the loop hands to `step` (from `sessions.need`, `sessions.need_timeout_seconds` and the provider check); never saved |
+
+Need sessions (ADR 0083): a stop need `stop-<n>-a<k>` that `step` raises gets an `owner` (`{since, started, timeout}`, later `decision: "retry"` or `ended: <reason>`) when a session starts; the task counts it in `need_sessions` (at most 2). While the `owner` is set and not ended, the need has no `reply`, so `flowy-state wait --any` does not list it. A decision `escalate`, a bad or late result, a timeout (the `need-session` timer) or a refused retry ends the owner and sets `reply: board`, `options` (`retry`, `close task <n>`, `leave it`; a closed PR and a stop that cannot start again offer no `retry`), and one `notify`. Stops that get no session (closed PR, no stored flow, open `budget` need or cost above the stop, held plan approval, `developer required`, `sessions.need` off, a provider without read-only tools, or 2 sessions already) get the same `reply` and `options` at once, with the reason in the `why` field. The board answer is applied by `step` with no model: `retry` or free text (a note) is a `retry` request with `need` in its payload (`start-task` for a stop with no flow), `close task <n>` goes through `flowy-state` (close inputs), `leave it` drops the need. A refused or closed retry raises the need again with the reason.
 
 `step` takes `now` as an argument and stamps `updated`, `since` and `due` from it.
 

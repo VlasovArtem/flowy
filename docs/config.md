@@ -198,6 +198,8 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
 | `coordinator.pr_poll_seconds` | int | >= 30 | 120 |
 | `engine` | enum | model, tick, coordinator | coordinator |
+| `sessions.need` | enum | on, off | on |
+| `sessions.need_timeout_seconds` | int | >= 60 | 900 |
 | `planning.max_parallel_tasks` | int | >= 1 | 2 |
 | `planning.approval_rounds` | int | >= 1 | 2 |
 | `limits.new_tests_per_task` | int | >= 1 | 12 |
@@ -209,6 +211,8 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `tick.ci` | bool | true, false | true |
 
 `coordinator.pr_poll_seconds`: while a task PR is open, the coordinator polls the open task PRs at this interval (at least 30 s and at most 86400 s; at least two `gh` calls per open PR: `gh pr view` and one `gh api graphql` per page of review threads) and starts the dependent task when one is merged.
+
+Need sessions: when a task of a coordinator feature stops (`stop-<n>-a<k>`), the coordinator starts one read-only headless `orchestrator` session for that raise (tools `Read`, `Grep`, `Glob` only) when `sessions.need` is `on`. The session returns `retry` (with an optional note) or `escalate`; the coordinator applies it. A task gets at most 2 need sessions; `sessions.need_timeout_seconds` is the time limit of one, and `sessions.budget_usd.orchestrator` caps its cost. No session starts, and the need goes straight to the developer, when `sessions.need` is `off`, the PR was closed unmerged, the stop has no stored flow to resume, a `budget` need is open or the cost is above the budget stop, the plan approval is held, the stop reason is `developer required`, or the provider cannot limit the session to read-only tools. The developer answers on the board with `retry` (free text is a retry with that text as the note), `close task <n>` or `leave it`; the coordinator applies the answer with no model session.
 
 `engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `coordinator`) with a deprecation warning on stderr.
 

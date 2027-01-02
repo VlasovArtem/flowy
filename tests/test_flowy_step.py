@@ -1578,7 +1578,7 @@ class NeedSessionTest(unittest.TestCase):
         self.assertTrue(need.get("why"), "the reason is in the why field")
         if why:
             self.assertEqual(need["why"], why)
-        self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+        self.assertEqual([c["need"] for c in kinds(commands, "notify") if c["need"]["id"] == need["id"]], [need])
         self.assertNotIn(need["why"], need["text"])  # the text stays as raised
         return new, need
 
@@ -1716,7 +1716,7 @@ class StopAnswerTest(unittest.TestCase):
                 self.assertEqual(req["payload"], dict(want, **({"note": note} if note else {})))
                 self.assertEqual((req["status"], new["tasks"]["1"]["attempt"]), ("done", 2))
                 self.assertIsNone(need_of(new))
-                self.assertEqual(len(kinds(commands, "launch")), 1)
+                self.assertEqual(len(kinds(commands, "launch")), 2)
         with self.subTest("flow stop: leave it"):
             new, commands = self.answer(flow_stop, "leave it")
             self.assertIsNone(need_of(new))

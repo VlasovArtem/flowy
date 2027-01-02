@@ -88,6 +88,9 @@ FEATURE_KEYS = ("branch", "pr", "pr_issues")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 REQUEST_ID_RE = re.compile(r"r[0-9]+")
 DEFAULT_CAP = 2
+RETRY_OPTION, LEAVE_OPTION = "retry", "leave it"
+NEED_SESSION_CAP = 2  # need sessions per task
+STOP_RE = re.compile(r"stop-([0-9]+)-a([0-9]+)")
 
 
 def _reject(why):
@@ -424,15 +427,16 @@ def _next_rid(state):
     return f"r{max(numbers) + 1}"
 
 
-def _on_need_result(run):
-    """The decision of a need session (not implemented yet)."""
+def _add_request(run, kind, payload):
+    """Append an open request with the next id; `run.value` stays as it is. Returns the id."""
+    rid = _next_rid(run.state)
+    run.state.setdefault("requests", []).append(
+        {"id": rid, "kind": kind, "payload": payload, "status": "open", "since": run.now})
+    return rid
 
 
 def _record(run, kind, payload):
-    rid = f"r{(run.state.get('coordinator') or {}).get('seq', 0) + 1}"
-    run.state.setdefault("requests", []).append(
-        {"id": rid, "kind": kind, "payload": payload, "status": "open", "since": run.now})
-    run.value = rid
+    run.value = _add_request(run, kind, payload)
 
 
 def _check_add_task(run, payload):
@@ -1102,6 +1106,11 @@ def _on_timer(run):
         _poll_open(run, timer=True)
         return
     coord["timers"] = [t for t in coord["timers"] if t is not timer]
+    if kind == "need-session":
+        need = _live_need(run, timer.get("need"), timer.get("since"))
+        if need is not None:
+            _to_developer(run, str(timer.get("task")), need, f"need session timed out after {need['owner']['timeout']} s")
+        return
     task = (run.state.get("tasks") or {}).get(str(timer.get("task")))
     if kind == "wake" or not isinstance(task, dict) or _active(task) is None:
         return  # a wake only lets the scheduler run
@@ -1213,6 +1222,243 @@ def _apply_needs(run):
             run.drop_needs(lambda i, nid=nid: i != nid)
 
 
+# --- need sessions and the developer's answers to stop needs (ADR 0083)
+
+def _need_fact(state):
+    """`coordinator.need_session` (`{on, timeout}` or `{on: False, why}`): a fact the loop hands over, never saved."""
+    fact = (state.get("coordinator") or {}).get("need_session")
+    if isinstance(fact, dict) and fact.get("on") is True and type(fact.get("timeout")) is int and fact["timeout"] > 0:
+        return {"on": True, "timeout": fact["timeout"]}
+    if isinstance(fact, dict) and fact.get("on") is False and _text(fact.get("why")):
+        return {"on": False, "why": fact["why"]}
+    return {"on": False, "why": "need sessions are not configured"}
+
+
+def _stop_case(run, n, task):
+    """`closed-pr` (the PR was closed unmerged), `flow` (a stopped flow that a retry continues) or `fresh`."""
+    if task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
+        return "closed-pr"
+    flow = _active(task)
+    if flowy_schedule.stopped(task) and isinstance(flow, dict) and flow.get("before") is not None:
+        return "flow"
+    return "fresh"
+
+
+def _startable(run, n, task):
+    """The task never started and a start would be accepted now (never raises)."""
+    if task.get("attempt") or _dep_list(task["depends"] if task.get("depends") is not None else []) is None:
+        return False
+    try:
+        _check_start(run, n, {})
+    except ValueError:
+        return False
+    return True
+
+
+def _stop_options(run, n, task, case):
+    close = [f"close task {n}", LEAVE_OPTION]
+    if case == "flow" or (case == "fresh" and _startable(run, n, task)):
+        return [RETRY_OPTION, *close]
+    return close
+
+
+def _session_timer_id(nid, since):
+    return _short("ns-", f"{nid}-{re.sub(r'[^0-9]', '', str(since)) or 'x'}")
+
+
+def _replace_need(run, need):
+    needs = run.state.get("needs") or []
+    run.state["needs"] = [need if x.get("id") == need["id"] else x for x in needs]
+
+
+def _notify_index(run, nid):
+    return next((i for i, c in enumerate(run.commands)
+                 if c["type"] == "notify" and (c.get("need") or {}).get("id") == nid), None)
+
+
+def _drop_session_timer(run, nid):
+    coord = run.state.get("coordinator") or {}
+    if "timers" in coord:
+        coord["timers"] = [t for t in coord["timers"] if not (t.get("kind") == "need-session" and t.get("need") == nid)]
+
+
+def _to_developer(run, n, need, why, direct=False):
+    """The need goes to the developer: answerable on the board, with the options of its case and one `notify` (an
+    earlier notify of this need in the same step is replaced in place, so no command id moves)."""
+    task = run.task(n)
+    new = {k: v for k, v in need.items() if k not in ("answer", "answered", "applied")}
+    if isinstance(new.get("owner"), dict):
+        new["owner"] = {k: v for k, v in new["owner"].items() if k != "decision"}
+        new["owner"]["ended"] = why
+    new.update(reply="board", options=_stop_options(run, n, task, _stop_case(run, n, task)))
+    if direct:
+        new["why"] = why
+    else:
+        suffix = f" ({why})"
+        new["text"] = str(need.get("text", ""))[:max(0, MAX_TEXT - len(suffix))] + suffix
+    _replace_need(run, new)
+    _drop_session_timer(run, new["id"])
+    i = _notify_index(run, new["id"])
+    if i is None:
+        run.command("notify", n, need=new)
+    else:
+        run.commands[i] = dict(run.commands[i], need=new)
+    return new
+
+
+def _no_session_reason(run, n, task, fact):
+    """Why the stop need goes straight to the developer, or None when a need session may start."""
+    state = run.state
+    case = _stop_case(run, n, task)
+    flow = _active(task) or {}
+    if case == "closed-pr":
+        return "the pull request was closed unmerged"
+    if case != "flow":
+        return "no stored flow to resume"
+    if flow.get("reason") == "developer required":
+        return "the stop needs a developer"
+    reason = flowy_schedule.budget_stop(_budget(state), _cost(state))
+    if any(x.get("id") == "budget" for x in state.get("needs") or []) or reason is not None:
+        return f"budget: {reason}" if reason else "a budget need is open"
+    if held(state):
+        return "the plan approval is not recorded"
+    if not fact["on"]:
+        return fact["why"]
+    if task.get("need_sessions", 0) >= NEED_SESSION_CAP:
+        return f"the task already had {NEED_SESSION_CAP} need sessions"
+    return None
+
+
+def _need_sessions(run):
+    """Each new stop raise starts one need session, or goes to the developer at once."""
+    state, fact, closing = run.state, _need_fact(run.state), _closing(run.state)
+    for need in list(state.get("needs") or []):
+        m = STOP_RE.fullmatch(str(need.get("id")))
+        if not m or "owner" in need or "reply" in need:
+            continue
+        n = m.group(1)
+        task = (state.get("tasks") or {}).get(n)
+        if not isinstance(task, dict) or task.get("stage") == "closed" or n in closing:
+            continue
+        why = _no_session_reason(run, n, task, fact)
+        if why is not None:
+            _to_developer(run, n, need, why, direct=True)
+            continue
+        nid, since, timeout = need["id"], str(need.get("since")), fact["timeout"]
+        sid = _session_timer_id(nid, since)
+        new = dict(need, owner={"since": since, "started": run.now, "timeout": timeout})
+        _replace_need(run, new)
+        task["need_sessions"] = task.get("need_sessions", 0) + 1
+        cmd = {"id": sid, "type": "need-session", "task": n, "need": nid, "since": since, "timeout": timeout}
+        i = _notify_index(run, nid)
+        if i is None:
+            run.commands.append(cmd)
+        else:
+            run.commands[i] = cmd
+        coord = state.setdefault("coordinator", {})
+        coord["timers"] = [*(coord.get("timers") or []),
+                           {"id": sid, "due": _stamp(_parse(run.now) + timedelta(seconds=timeout)),
+                            "kind": "need-session", "task": n, "need": nid, "since": since}]
+
+
+def _session_open(state, timer):
+    """The timer still belongs to a need session that runs: the need has the same `since` and no decision."""
+    need = next((x for x in state.get("needs") or [] if x.get("id") == timer.get("need")), None)
+    owner = need.get("owner") if isinstance(need, dict) else None
+    return (isinstance(owner, dict) and need.get("since") == timer.get("since")
+            and "ended" not in owner and "decision" not in owner)
+
+
+def _live_need(run, nid, since):
+    """The need whose session is owned, running and of this raise, or None."""
+    need = _find_need(run, nid)
+    if need is None or need.get("since") != since or "reply" in need:
+        return None
+    owner = need.get("owner")
+    return need if isinstance(owner, dict) and "ended" not in owner and "decision" not in owner else None
+
+
+def _on_need_result(run):
+    """The decision of a need session: `retry` is queued as a request, `escalate` goes to the developer."""
+    inp, data = run.inp, run.inp["data"]
+    m = STOP_RE.fullmatch(str(data.get("need")))
+    if not (_text(inp.get("task")) and m and m.group(1) == str(inp["task"]) and _text(data.get("since"))
+            and data.get("decision") in ("retry", "escalate")):
+        _reject("need-result needs a task, a stop need of it, since and a decision of retry or escalate")
+    note, reason = data.get("note"), data.get("reason")
+    for value in (note, reason):
+        if value is not None and not (isinstance(value, str) and len(value) <= MAX_TEXT):
+            _reject(f"note and reason are text of at most {MAX_TEXT} characters")
+    n, nid = str(inp["task"]), data["need"]
+    need = _live_need(run, nid, data["since"])
+    if need is None:
+        return  # gone, another raise, or already decided: resolved, nothing to do
+    task = run.task(n)
+    if data["decision"] == "escalate":
+        _to_developer(run, n, need, f"need session: {reason or 'no reason given'}")
+        return
+    stop = flowy_schedule.budget_stop(_budget(run.state), _cost(run.state))
+    if stop is not None:
+        _to_developer(run, n, need, f"retry not queued: {stop}")
+    elif not flowy_schedule.stopped(task):
+        _to_developer(run, n, need, "the task is no longer stopped")
+    else:
+        payload = {"task": int(n), "need": nid, "seen": {"stopped": True, "attempt": task.get("attempt", 0)}}
+        if note:
+            payload["note"] = note
+        _add_request(run, "retry", payload)
+        _replace_need(run, dict(need, owner=dict(need["owner"], decision="retry")))
+        _drop_session_timer(run, nid)
+
+
+def _apply_stop_answers(run):
+    """The developer's board answer to a stop need, applied without a model."""
+    state = run.state
+    for need in list(state.get("needs") or []):
+        m = STOP_RE.fullmatch(str(need.get("id")))
+        answer = need.get("answer")
+        task = (state.get("tasks") or {}).get(m.group(1)) if m else None
+        if not (m and need.get("reply") == "board" and isinstance(answer, str) and "applied" not in need
+                and isinstance(task, dict)):
+            continue
+        n, nid = m.group(1), need["id"]
+        case = _stop_case(run, n, task)
+        if answer == f"close task {n}":  # closing is flowy-state's: it closes the PR and the issue first
+            run.need(need.get("task"), {k: v for k, v in need.items() if k not in ("answer", "answered")})
+            task["note"] = f"close task {n}: answer through flowy-state, which closes the PR and issue"
+        elif answer == LEAVE_OPTION:
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        elif case == "flow":
+            payload = {"task": int(n), "need": nid, "seen": {"stopped": True, "attempt": task.get("attempt", 0)}}
+            if answer != RETRY_OPTION:
+                payload["note"] = answer[:MAX_TEXT]
+            rid = _add_request(run, "retry", payload)
+            _replace_need(run, {k: v for k, v in dict(need, applied=rid).items() if k != "owner"})
+            _drop_session_timer(run, nid)
+        elif case == "fresh" and answer == RETRY_OPTION and _startable(run, n, task):
+            task.update(stage="todo", note="", updated=run.now)
+            _add_request(run, "start-task", {"task": int(n), "need": nid})
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        else:
+            _to_developer(run, n, need, f"the answer '{answer}' is not one of the options")
+
+
+def _open_need_requests(state):
+    return {r["id"] for r in state.get("requests") or []
+            if r.get("status") == "open" and isinstance((r.get("payload") or {}).get("need"), str)}
+
+
+def _refused_retries(run, before):
+    """A retry or start that the developer's answer or a session asked for was refused or closed: back to the developer."""
+    for r in list(run.state.get("requests") or []):
+        if r["id"] not in before or r.get("status") != "done" or not (r.get("refused") or r.get("closed")):
+            continue
+        need = _find_need(run, r["payload"]["need"])
+        n = str((r["payload"]).get("task"))
+        if need is not None and isinstance(run.state.get("tasks", {}).get(n), dict):
+            _to_developer(run, n, need, f"retry not started: {r.get('refused') or r.get('closed')}")
+
+
 def _request(run, rid):
     return next(r for r in run.state["requests"] if r["id"] == rid)
 
@@ -1283,6 +1529,8 @@ def _retry_pick(run, n, task, payload):
 def _sync_timers(run):
     coord = run.state.setdefault("coordinator", {})
     _sync_pr_poll(run.state, run.now)
+    if "timers" in coord:
+        coord["timers"] = [t for t in coord["timers"] if t.get("kind") != "need-session" or _session_open(run.state, t)]
     if held(run.state):  # no action runs before the approval: its deadline starts with the approval
         _hold_timers(run.state)
         return
@@ -1504,8 +1752,12 @@ def _after(run):
     """Everything the feature level adds after an input, in this order."""
     _block_bad_deps(run)
     _apply_needs(run)
+    _apply_stop_answers(run)
+    before = _open_need_requests(run.state)
     if not run.no_schedule:
         _schedule(run)
+    _refused_retries(run, before)
+    _need_sessions(run)
     _sync_timers(run)
     if run.reply is not None:
         ok, reason = run.reply

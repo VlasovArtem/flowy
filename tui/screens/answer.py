@@ -24,7 +24,7 @@ from .confirm import HINT, ButtonRow
 def record_answer(st: dict, need_id: str, text: str) -> tuple[str | None, str]:
     """Record the answer: (the text as stored, "") or (None, why). Blocks: call from a thread worker."""
     try:
-        closing = re.fullmatch(r"dep-([0-9]+)", need_id) and text.strip() == f"close task {need_id[4:]}"
+        closing = (m := re.fullmatch(r"(?:dep-|stop-)([0-9]+)(?:-a[0-9]+)?", need_id)) and text.strip() == f"close task {m.group(1)}"
         done = agterm.run_flowy_state(pathlib.Path(st["_dir"]), "answer", need_id, "--", text,
                                       **({"timeout": close.TIMEOUT} if closing else {}))
     except subprocess.TimeoutExpired:

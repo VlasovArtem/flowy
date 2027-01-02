@@ -521,6 +521,9 @@ def stop_items(st, seen):
         m = STOP_RE.fullmatch(nid) if isinstance(nid, str) else None
         if not m or need.get("reply") or (nid, need.get("since")) in seen:
             continue
+        owner = need.get("owner")
+        if isinstance(owner, dict) and "ended" not in owner:
+            continue  # a need session owns it (a decision or its timeout ends that)
         task = tasks.get(str(need.get("task")))
         if isinstance(task, dict) and task.get("stage") == "closed":
             continue
@@ -581,10 +584,11 @@ def any_items(st, fdir, agterm, runner, listing):
         if not isinstance(nid, str) or need.get("reply") != "board" or not isinstance(need.get("answer"), str) \
                 or need.get("kind") == "visual-ok":  # a task flow applies a visual-ok answer
             continue
-        dep = re.fullmatch(r"dep-([0-9]+)", nid)
+        dep = re.fullmatch(r"(?:dep-([0-9]+)|stop-([0-9]+)-a[0-9]+)", nid)  # the coordinator applies these answers
+        owned = dep and (dep.group(1) or dep.group(2))
         if nid.startswith("tq-") or nid == "budget" or (
-                dep and isinstance(tasks.get(dep.group(1)), dict)
-                and flowy_schedule.is_tick_task(tasks[dep.group(1)], runner)):
+                owned and isinstance(tasks.get(owned), dict)
+                and flowy_schedule.is_tick_task(tasks[owned], runner)):
             continue
         answers.append(need)
     requests = [r for r in (st.get("requests") if isinstance(st.get("requests"), list) else [])
@@ -2214,7 +2218,7 @@ def close_by_inputs(fdir, actions, lines, live, task, reason, env, replan, need=
 
 
 def close_for_answer(fdir, m, need):
-    """The answer `close task <m>` of a `dep-<m>` need: the dry run and the close in one call (ADR 0026)."""
+    """The answer `close task <m>` of a `dep-<m>` or `stop-<m>-a<k>` need: the dry run and the close in one call (ADR 0026)."""
     env = functools.cache(lambda: github_env(fdir))
 
     def replan():
@@ -2745,7 +2749,7 @@ def run_as_input(fdir, cmd, args):
     if cmd in OTHER_WRITERS:
         refuse_for_coordinator(cmd)
     text = args[2] if len(args) == 3 and args[1] == "--" else (args[1] if len(args) == 2 else None)
-    if cmd == "answer" and text not in (None, "--sent", "--failed") and args and (m := re.fullmatch(r"dep-([0-9]+)", args[0])):
+    if cmd == "answer" and text not in (None, "--sent", "--failed") and args and (m := re.fullmatch(r"(?:dep-|stop-)([0-9]+)(?:-a[0-9]+)?", args[0])):
         need = next((x for x in st.get("needs") or [] if x.get("id") == args[0]), None)
         if need and "answer" not in need and one_line(text) == f"close task {m.group(1)}":
             close_for_answer(fdir, m.group(1), args[0])

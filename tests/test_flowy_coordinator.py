@@ -1009,7 +1009,8 @@ class MainTest(LoopCase):
 
     def test_a_feature_folder_is_found_by_path_and_a_missing_one_is_an_error(self):
         rig = self.rig()
-        self.assertEqual(C.main([str(rig.fdir)]), 0)
+        with mock.patch.object(flowy_need, "role_settings", return_value=("claude", "model", "high")):
+            self.assertEqual(C.main([str(rig.fdir)]), 0)
         self.assertEqual(C.main([str(pathlib.Path(self.tmp) / "nope")]), 2)
         self.assertEqual(C.main([]), 2)
 
