@@ -29,6 +29,10 @@ class ToolTableTest(unittest.TestCase):
             for name in names:
                 self.assertIn(name, FIXTURE["tools"], f"{key}: {name} is not a tool of CLI {FIXTURE['cli_version']}")
         self.assertIsNone(tools.lean("spawn", "custom", []))
+        need = tools.lean("need", "orchestrator", []) or {}
+        self.assertEqual((need.get("tools"), need.get("slash"), need.get("mcp")), ("Read,Grep,Glob", False, False))
+        for name in ("Write", "Edit", "Bash", "Agent", "Skill"):
+            self.assertNotIn(name, tools.TABLE.get("need:orchestrator", []))
         self.assertEqual(tools.CACHE_5M_KINDS, ("decider", "tests", "review", "verify"))
 
     def test_exceptions(self):

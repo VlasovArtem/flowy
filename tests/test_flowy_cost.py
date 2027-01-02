@@ -192,6 +192,33 @@ class FlowyCostTest(unittest.TestCase):
         self.assertEqual(js["coverage"]["codex"]["partial"], 1)
         self.assertIn("API-equivalent total: $1.50", (self.d / "cost.md").read_text())
 
+    def test_need_sessions_are_listed_per_need(self):
+        rows = [{"spawn": "need-1-a", "need": "stop-1-a1", "since": "s1", "step": "need", "role": "orchestrator",
+                 "provider": "claude", "model": "m"},
+                {"spawn": "need-1-b", "need": "stop-1-a1", "since": "s2", "step": "need", "role": "orchestrator",
+                 "provider": "claude", "model": "m"},
+                {"spawn": "need-1-c", "need": "stop-1-a2", "since": "s3", "step": "need", "role": "orchestrator",
+                 "provider": "claude", "model": "m"}]
+        self.ledger(*rows)
+        write(self.d, "tasks/1/cost/a.json", mk("a", 0.5, step="need", spawn="need-1-a", role="orchestrator"))
+        write(self.d, "tasks/1/cost/b.json", mk("b", 0.25, step="need", spawn="need-1-b", role="orchestrator"))
+        write(self.d, "tasks/1/cost/r.json", mk("r", 1.0))
+        by = {r["need"]: r for r in fc.summarize(self.d).get("by_need", [])}
+        self.assertEqual(set(by), {"stop-1-a1", "stop-1-a2"})
+        self.assertEqual((by["stop-1-a1"]["task"], by["stop-1-a1"]["sessions"], by["stop-1-a1"]["usd"]), ("1", 2, 0.75))
+        self.assertEqual((by["stop-1-a2"]["sessions"], by["stop-1-a2"]["usd"]), (1, None))
+        md = render(self.d)
+        table = section(md, "By need:")
+        self.assertTrue(any("stop-1-a1" in r and "0.75" in r for r in table), table)
+        self.assertTrue(any("stop-1-a2" in r and "unpriced" in r for r in table), table)
+        self.assertIn("orchestrator $0.75", md)
+        import flowy_route
+        self.assertEqual(flowy_route.feature_cost(self.d)[0], 1.75)
+        # without need rows there is no such table
+        other = Path(self.tmp.name) / "plain"
+        write(other, "tasks/1/cost/r.json", mk("r", 1.0))
+        self.assertNotIn("By need:", render(other))
+
     def test_sessions_flag(self):
         write(self.d, "tasks/1/cost/a.json", mk("a", 1.0, provider="codex", role="reviewer", duration_s=90))
         write(self.d, "tasks/1/cost/b.json", mk("b", 2.0, provider="claude", role="orchestrator", step="orchestrator"))
