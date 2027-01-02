@@ -21,7 +21,7 @@ SHIPPED = BIN.parent / "skills" / "flowy-lead" / "rules.md"
 def make_run(ws, name, status, issues, started):
     rd = flowy_lead.run_dir(ws, name)
     rd.mkdir(parents=True)
-    (rd / "state.json").write_text(json.dumps(
+    (rd / "state.json").write_text(json.dumps(  # raw-state-ok
         {"run": name, "status": status, "started": started, "issues": {str(n): {"status": "todo"} for n in issues}}))
     (rd / "rules.md").write_text("rules\n")
     return rd

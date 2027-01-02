@@ -22,6 +22,7 @@ import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
 import flowy_need  # noqa: E402
+import flowy_statefile  # noqa: E402
 import flowy_store  # noqa: E402
 
 BIN = pathlib.Path(__file__).resolve().parent
@@ -63,18 +64,56 @@ def ticket_number(state):
 
 
 def rules_path(ws_dir, ticket):
-    """<run>/rules.md of the live run that names the ticket, or None (stub)."""
-    return None
+    """<run>/rules.md of the live run that names the ticket (the newest started), or None; read-only."""
+    found = []
+    for sp in glob.glob(glob.escape(str(runs_root(ws_dir))) + "/*/state.json"):
+        rd = pathlib.Path(sp).parent
+        try:
+            st = load_state(rd)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(st, dict) or not isinstance(st.get("issues"), dict) or str(ticket) not in st["issues"]:
+            continue
+        status = str(st.get("status"))
+        if status != "running" and not status.startswith("paused"):
+            continue
+        if (rd / "rules.md").is_file():
+            found.append((str(st.get("started") or ""), rd / "rules.md"))
+    if not found:
+        return None
+    found.sort(key=lambda f: f[0])
+    if len(found) > 1:
+        print(f"flowy lead: {len(found)} live runs name #{ticket}; using the newest ({found[-1][1].parent.name})",
+              file=sys.stderr)
+    return found[-1][1]
 
 
 def rules_for_feature(fdir):
-    """rules_path for the ticket of a feature folder, or None (stub)."""
-    return None
+    """rules_path for the ticket of a feature folder, or None."""
+    fdir = pathlib.Path(fdir)
+    if fdir.parent.name != "features":
+        return None
+    ticket = ticket_number(flowy_statefile.load(fdir) or {})
+    return rules_path(fdir.parent.parent, ticket) if ticket is not None else None
 
 
 def write_rules(run_dir, plan):
-    """Write <run>/rules.md and return its path (stub)."""
-    return pathlib.Path(run_dir) / "rules.md"
+    """Write <run>/rules.md (the shipped text, then this run's lines) and return its path."""
+    shipped = (pathlib.Path(__file__).resolve().parents[1] / "skills" / "flowy-lead" / "rules.md").read_text()
+    lines = [shipped.rstrip("\n"), "", "## This run", f"run: {plan.get('run')}"]
+    for i in plan.get("issues") or []:
+        lines.append(f"- #{i['number']}: plan approver {i.get('approver')}, merge {i.get('merge')}")
+    if plan.get("questions"):
+        lines.append("")
+        lines.append("Questions with their defaults:")
+        for q in plan["questions"]:
+            lines.append(f"- {q.get('id')} (#{q.get('issue')}): {q.get('text')} -> default {q.get('default')}")
+    if plan.get("out_of_bounds"):
+        lines.append("")
+        lines.append("out of bounds: " + "; ".join(str(x) for x in plan["out_of_bounds"]))
+    path = pathlib.Path(run_dir) / "rules.md"
+    write_atomic(path, "\n".join(lines) + "\n")
+    return path
 
 
 def write_report(run_dir, state, plan):
@@ -407,6 +446,13 @@ def cmd_run(a):
     return flowy_lead_loop.main(a.args)
 
 
+def cmd_rules(a):
+    path = rules_path(ws_dir(), a.ticket)
+    if path:
+        print(path)
+    return 0
+
+
 def _not_yet(_a):
     print(NOT_YET)
     return 2
@@ -433,9 +479,10 @@ def main(argv=None):
     r = sub.add_parser("run", help="run a confirmed plan's issues one at a time in agterm", add_help=False)
     r.add_argument("args", nargs=argparse.REMAINDER)
     r.set_defaults(fn=cmd_run)
-    r = sub.add_parser("rules", help="not available yet")
-    r.add_argument("args", nargs="*")
-    r.set_defaults(fn=_not_yet)
+    r = sub.add_parser("rules", help="print the rules file of the live run that names a ticket (nothing: no run)")
+    r.add_argument("ticket", type=lambda v: int(v) if v.isdigit() else (_ for _ in ()).throw(
+        argparse.ArgumentTypeError("ticket must be digits")))
+    r.set_defaults(fn=cmd_rules)
     a = ap.parse_args(argv)
     if a.cmd == "plan" and not (math.isfinite(a.budget) and a.budget > 0):
         return _err("flowy lead plan: --budget must be a finite number above 0")

@@ -56,6 +56,12 @@ def brief(fdir, state, n, need):
     run = fdir / "tasks" / str(n) / ".run"
     logs = sorted(glob.glob(glob.escape(str(run / "actions")) + "/*/output.log"), key=os.path.getmtime)[-3:]
 
+    try:
+        import flowy_lead  # late: flowy_lead imports this module
+        rules = flowy_lead.rules_for_feature(fdir)
+    except Exception:  # noqa: BLE001 - the rules line never fails the brief
+        rules = None
+
     def build(action_logs, need_limit):
         lines = [
             f"You review why task {n} of a flowy feature stopped. You can only read files (Read, Grep, Glob); you change "
@@ -85,6 +91,8 @@ def brief(fdir, state, n, need):
             f"  exec log: {run / 'exec.log'}",
         ]
         lines += [f"  action log: {p}" for p in action_logs]
+        if rules:
+            lines.append(f"rules: {rules}")
         lines += [f"  coordinator log: {fdir / 'coordinator.log'}",
                   f"  worktree: {_cut(task.get('worktree'), 500)}"]
         return "\n".join(lines) + "\n"

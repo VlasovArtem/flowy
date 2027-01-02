@@ -4,7 +4,7 @@
 
 `flowy lead` runs a milestone's issues one by one while the developer is away. The developer drafts a plan, reads it
 and confirms it; only a confirmed, unchanged plan can be run. This version has `plan`, `confirm`, `status` and `run`;
-`rules` comes later and prints "not available yet".
+`rules` prints the rules file of a live run.
 
 ## Commands
 
@@ -91,3 +91,16 @@ fast-forwards the checkout again first, and waits for the pause and the budget l
 Pause: a feature session whose agterm status is `blocked` (a permission prompt) for 10 minutes pauses the run
 (`paused: permission block <session>`): no session starts, the developer is notified once. It goes on when nothing is
 blocked. The pause cannot trigger when agterm reports no session status.
+
+## Rules for feature sessions
+
+`flowy lead run` writes `<run>/rules.md` at every start: the shipped `skills/flowy-lead/rules.md` plus a `## This run`
+section (run id, approver and merge rule per issue, the questions with defaults, out of bounds). `flowy lead rules
+<ticket>` prints its path when the ticket belongs to a run with status `running` or `paused` (the newest started if
+several; a warning on stderr), else nothing (exit 0). Planning, hand-over and orchestrator sessions run it on start
+(one bullet in the flowy-feature skill); a need session's brief carries a DATA line `rules: <path>`. The start brief
+stays the ticket only.
+
+## Keep awake
+
+While the run loops, `caffeinate -di -w <pid>` keeps the Mac awake when `leader.keep_awake` is true (default; macOS only).
