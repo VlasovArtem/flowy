@@ -114,6 +114,22 @@ class NeedDecisionTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(flowy_need.parse_decision(text), want)
 
+    def test_unsafe_or_misplaced_decisions_are_unreadable_or_cleaned(self):
+        mark = flowy_need.MARK
+        cases = [
+            ("null note", mark + ' {"decision":"retry","note":null}', None),
+            ("secret note", mark + ' {"decision":"retry","note":"ghp_' + "a" * 30 + '"}', None),
+            ("secret reason", mark + ' {"decision":"escalate","reason":"ghp_' + "a" * 30 + '"}', None),
+            ("newline note", mark + ' {"decision":"retry","note":"a\\nb"}', {"decision": "retry", "note": "a b"}),
+            ("newline reason", mark + ' {"decision":"escalate","reason":"l1\\nl2"}',
+             {"decision": "escalate", "reason": "l1 l2"}),
+            ("quoted marker first", mark + ' {"decision":"retry"}\nprose after\n', None),
+        ]
+        for name, text, want in cases:
+            with self.subTest(name):
+                got = flowy_need.parse_decision(text)
+                self.assertEqual(got, want)
+
 
 def fake_run(code=0, out="", err="", raises=None):
     calls = []

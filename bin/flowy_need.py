@@ -44,7 +44,9 @@ def spawn_of(n, need_id, since):
 
 def _cut(value, limit):
     text = flowy_events.one_line(value)
-    return text if len(text) <= limit else text[:limit - 3] + "..."
+    if len(text) <= limit:
+        return text
+    return text[:limit] if limit <= 3 else text[:limit - 3] + "..."
 
 
 def brief(fdir, state, n, need):
@@ -98,31 +100,42 @@ def brief(fdir, state, n, need):
     return text
 
 
+def _clean(value):
+    """The one-line text of a note or reason, or None when it is not a string, is over MAX_NOTE or holds a credential."""
+    if not isinstance(value, str) or len(value) > MAX_NOTE:
+        return None
+    text = flowy_events.one_line(value)
+    try:
+        flowy_events.check_string(text, "text")
+    except flowy_events.EventError:
+        return None
+    return text
+
+
 def parse_decision(text):
-    found = None
-    for line in str(text or "").splitlines():
-        if line.startswith(MARK):
-            found = line[len(MARK):]
-    if found is None:
+    """The decision of the last non-empty line, or None (unreadable). The text is safe for an inbox input."""
+    lines = [x for x in str(text or "").splitlines() if x.strip()]
+    if not lines or not lines[-1].startswith(MARK):
         return None
     try:
-        obj = json.loads(found)
+        obj = json.loads(lines[-1][len(MARK):])
     except ValueError:
         return None
     if not isinstance(obj, dict):
         return None
     if obj.get("decision") == "retry":
-        note = obj.get("note")
-        if note is None:
+        if "note" not in obj:
             return {"decision": "retry"}
-        if not isinstance(note, str) or len(note) > MAX_NOTE:
-            return None
-        return {"decision": "retry", "note": note}
+        note = _clean(obj["note"])
+        return None if note is None else {"decision": "retry", "note": note}
     if obj.get("decision") == "escalate":
-        reason = obj.get("reason")
-        if reason is not None and not isinstance(reason, str):
-            return None
-        return {"decision": "escalate", "reason": (reason or "no reason given")[:MAX_NOTE]}
+        if "reason" not in obj or obj["reason"] is None:
+            return {"decision": "escalate", "reason": "no reason given"}
+        reason = obj["reason"]
+        if isinstance(reason, str) and len(reason) > MAX_NOTE:
+            reason = reason[:MAX_NOTE]
+        reason = _clean(reason)
+        return None if reason is None else {"decision": "escalate", "reason": reason or "no reason given"}
     return None
 
 
@@ -178,6 +191,8 @@ def record_cost(task_dir, session_id, spawn, cwd):
                            env=env, capture_output=True, text=True, timeout=60)
         if r.returncode:
             return f"cost record exited {r.returncode}: {flowy_events.one_line(r.stderr)}"
+        if not glob.glob(os.path.join(glob.escape(str(task_dir)), "cost", glob.escape(session_id) + "*.json")):
+            return f"no cost snapshot of session {session_id} was written"
         return None
     except (OSError, subprocess.SubprocessError) as exc:
         return f"cost record failed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
@@ -199,6 +214,13 @@ def run(fdir, n, need_id, since, timeout, run=None, now=None):
     def finish(decision):
         event = result_input(fdir.name, n, box["attempt"], need_id, since, decision, box["spawn"], box["session"],
                              stamp)
+        try:
+            flowy_inbox.check(event)
+        except flowy_inbox.InboxError as exc:
+            _say(f"need {need_id}: result refused, escalating: {flowy_events.one_line(exc)}")
+            decision = {"decision": "escalate", "reason": "the session result could not be delivered"}
+            event = result_input(fdir.name, n, box["attempt"], need_id, since, decision, box["spawn"],
+                                 box["session"], stamp)
         try:
             flowy_inbox.write(fdir / "inbox", event)
         except (flowy_inbox.InboxError, OSError) as exc:
@@ -267,7 +289,7 @@ def run(fdir, n, need_id, since, timeout, run=None, now=None):
         cwd = worktree if worktree and os.path.isdir(worktree) else (state.get("repo") or str(fdir))
         with open(task_dir / ".run" / "sessions.jsonl", "a") as f:
             f.write(json.dumps(ledger_row(spawn, need_id, since, provider, model, cwd, text, session)) + "\n")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, AssertionError, subprocess.SubprocessError) as exc:
         return escalate(f"cannot start the session: {flowy_events.one_line(exc)}")
     box.update(spawn=spawn, session=session)
     decision, why = None, ""
@@ -275,6 +297,8 @@ def run(fdir, n, need_id, since, timeout, run=None, now=None):
         code, out, err = run(["bash", str(folder / "launch.sh")], timeout, env=env, cwd=cwd)
     except subprocess.TimeoutExpired:
         why = f"timed out after {timeout}s"
+    except UnicodeDecodeError:
+        why = "unreadable output"
     except OSError as exc:
         why = f"cannot run the session: {flowy_events.one_line(exc)}"
     else:
@@ -282,7 +306,7 @@ def run(fdir, n, need_id, since, timeout, run=None, now=None):
             (folder / "output.log").write_text((out or "") + (err or ""))
         except OSError:
             pass
-        if flowy_claude_tools.budget_capped((out or "") + (err or "")):
+        if budget and code != 0 and flowy_claude_tools.budget_capped((out or "") + (err or "")):
             why = "budget cap reached"
         elif code != 0:
             why = f"the session exited {code}"
