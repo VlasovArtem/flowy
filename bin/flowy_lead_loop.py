@@ -27,6 +27,7 @@ import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
 import flowy_launch  # noqa: E402
 import flowy_lead  # noqa: E402
+import flowy_lead_merge  # noqa: E402
 import flowy_lead_plan  # noqa: E402
 import flowy_lead_step as ls  # noqa: E402
 import flowy_notify  # noqa: E402
@@ -423,8 +424,20 @@ def _report(cmd, ctx):
     return {"ok": True}
 
 
+def _baseline(cmd, ctx):
+    """The hashes of the plan files of the feature, taken at its first in-progress (read-only, safe to repeat)."""
+    name, _ = find_folder(ctx.ws_dir, cmd["issue"])
+    if name is None:
+        return {"ok": False, "reason": "no feature folder"}
+    return {"ok": True, "baseline": flowy_lead_merge.baseline(pathlib.Path(ctx.ws_dir) / "features" / name)}
+
+
+def _merge(cmd, ctx):
+    return flowy_lead_merge.merge(ctx, cmd["issue"], cmd["pr"], cmd.get("head"))
+
+
 EXEC = {"ff": _ff, "start": _start, "close-session": _close, "rerun": _rerun, "notify": _notify,
-        "report": _report}
+        "report": _report, "baseline": _baseline, "merge": _merge}
 
 
 def execute(cmd, ctx):
@@ -455,14 +468,14 @@ class Loop:
 
     def setup(self):
         self.rd = flowy_lead.run_dir(self.ws_dir, self.run_name)
-        self.plan, _ = flowy_lead_plan.verify(self.ws_dir, self.run_name)
+        self.plan, self.record = flowy_lead_plan.verify(self.ws_dir, self.run_name)
         self.state = flowy_lead.load_state(self.rd) or ls.new_state(self.plan, self.clock())
         self.ws_name = flowy_lead_plan.ws_name(self.ws_dir)
         self.repo = flowy_lead.ws_get(self.ws_name, "repo") or str(self.ws_dir)
         self.gh = make_gh(self.ws_name)
         self.ctx = types.SimpleNamespace(ws_dir=self.ws_dir, run=self.run_name, run_dir=self.rd, plan=self.plan,
                                          repo=self.repo, ws_name=self.ws_name, base=self.plan["base"],
-                                         state=self.state, gh=self.gh)
+                                         state=self.state, gh=self.gh, record=self.record)
 
     def run(self):
         with keep_awake(self.keep_awake):
@@ -484,11 +497,11 @@ class Loop:
     def pass_(self):
         now = self.clock()
         try:
-            plan, _ = flowy_lead_plan.verify(self.ws_dir, self.run_name)
+            plan, record = flowy_lead_plan.verify(self.ws_dir, self.run_name)
             if plan != self.plan:  # a re-confirmed plan: the rules follow it before anything acts on it
                 flowy_lead.write_rules(self.rd, plan)
-            self.plan = plan
-            self.ctx.plan = self.plan
+            self.plan, self.record = plan, record
+            self.ctx.plan, self.ctx.record = self.plan, self.record
         except flowy_lead_plan.PlanError as exc:
             state, _, decs = ls.halt(self.state, "stopped: plan changed", now, self.plan)
             self.commit(state, decs + [{"ts": now, "issue": None, "what": "plan check", "reason": _one(exc),
@@ -517,6 +530,10 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": "the run stopped"}
             elif cmd["type"] not in EXEC:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
+            elif cmd["type"] == "merge" and self.state.get("status") != "running":
+                # a paused or stopped run writes nothing remote: the intent is released, not executed
+                res = {"id": cmd["id"], "ok": False, "refused": "the run is not running", "released": True,
+                       "reason": "the run is not running"}
             else:
                 res = execute(cmd, self.ctx)
             if cmd["type"] == "report" and not res.get("ok"):
@@ -552,7 +569,9 @@ class Loop:
             ids = [i for i in (sid, f.get("session")) if i]
             f["planner_live"] = None if live is None else any(i in live for i in ids)
             features[str(n)] = f
+        granted, why = flowy_away.check("merge", self.ws_dir)
         return {"checkout": checkout(self.repo, self.plan["base"]), "base_ci": "none",
+                "grant": {"ok": bool(granted), "reason": why},
                 "cost": run_cost(self.ws_dir, self.rd, folders), "features": features, "live_sessions": live}
 
 

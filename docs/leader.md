@@ -92,6 +92,29 @@ Pause: a feature session whose agterm status is `blocked` (a permission prompt) 
 (`paused: permission block <session>`): no session starts, the developer is notified once. It goes on when nothing is
 blocked. The pause cannot trigger when agterm reports no session status.
 
+## Merging
+
+Under a live `merge` grant, for an issue whose merge rule is `script`, the run merges each PR into `git.base` (the
+feature PR, or each task PR of a feature with fewer than 3 tasks): it marks a draft ready, reads the PR again and runs
+`gh pr merge --squash --match-head-commit <head>`. Every condition must hold, checked again right before the write
+with the feature state read under `.close.lock`; the first one that fails is recorded as the reason and nothing is
+written:
+
+- the grant is live with budget left; the recorded plan approval fits the issue's approver (an issue for the
+  `developer` approved by a model is not merged and the run pauses and says so);
+- `0_specs.md`, `1_plan.md` and the ADR drafts equal the baseline taken when the stage first is `in-progress`, and each
+  task plan matches its `plan_hash`;
+- the flow of the task (task PR) or of every live task (feature PR) is `done` with nothing open; the review is clean;
+- the head is the finished head of the task; for a feature PR every commit is the merge of a recorded task PR at its
+  finished head; head and base branches are as recorded, same repository;
+- the changed paths are inside the `Files` tables and `## Paths` (approved scope rows count for both), none under
+  `.github/workflows/`, no `flowy.yaml`;
+- the confirmed required checks are not empty and all successful on the head; no open thread or change request.
+
+Each (PR, head) is tried once; a failed or interrupted merge makes the issue wait for the developer until the head
+changes. Without a grant the issue stays `ready-for-merge` (reason `no merge grant: <why>`) and independent issues
+go on. A rule `developer` is never merged by the run.
+
 ## Rules for feature sessions
 
 `flowy lead run` writes `<run>/rules.md` at every start: the shipped `skills/flowy-lead/rules.md` plus a `## This run`

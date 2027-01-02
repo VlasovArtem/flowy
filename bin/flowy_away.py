@@ -26,7 +26,7 @@ FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost
           "rules_added", "approvals")
 SCOPES = ("approve-plans", "merge")
 MAX_HOURS = 72
-MERGE_NOTE = "note: nothing uses the merge grant yet (#873)"
+MERGE_NOTE = "note: flowy lead merges into git.base under this scope (ADR 0086)"
 
 
 def _now():

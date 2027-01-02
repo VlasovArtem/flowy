@@ -134,15 +134,21 @@ class AwayGrantTest(AwayBase):
         self.assertIn("off", out)
         code, out, err, _ = self.run_main("on", "--for", "2h", "--budget", "5", "--merge")
         self.assertEqual(code, 0, err)
-        self.assertIn("#873", out)
+        self.assertIn("flowy lead", out)
         snapshot(self.ws, "a/cost/s1.json", 1.5)
         code, out, _, _ = self.run_main("status")
         self.assertEqual(code, 0)
         self.assertIn("merge", out)
-        self.assertIn("#873", out)
+        self.assertIn("flowy lead", out)
         self.assertIn("1.5", out)
         self.assertIn("3.5", out)
         self.assertIn(self.grant()["expires"][:16], out)
+
+    def test_merge_scope_note(self):
+        code, out, err, _ = self.run_main("on", "--for", "2h", "--budget", "5", "--merge")
+        self.assertEqual(code, 0, err)
+        self.assertIn("flowy lead merges into git.base", out)
+        self.assertNotIn("nothing uses the merge grant yet", out)
 
     def test_check_scope_time_and_workspace(self):
         self.assertEqual(self.on()[0], 0)
