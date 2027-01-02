@@ -497,7 +497,7 @@ def _foreign_refusal(st: dict) -> str:
     return "adopt the feature first" if st.get("_foreign") else ""
 
 
-def plan_request(st: dict, rid: str, run=subprocess.run) -> tuple[str | None, str]:
+def plan_request(st: dict, rid: str, run=subprocess.run, kind: str = "add-task") -> tuple[str | None, str]:
     """Start a plan-only session for request rid: (session id, "") or (None, why).
 
     One runs per feature. It is never recorded as the orchestrator; <F>/.run/plan-<rid>.session ("pending" until the

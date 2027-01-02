@@ -405,6 +405,23 @@ class DeliverTest(unittest.TestCase):
         self.assert_private(marker)
         self.assertEqual((self.fdir / "state.json").read_text(), before, "the request stays open")  # raw-state-ok
         self.assertFalse(agterm._spawned, "the plan-only session is never remembered as the orchestrator")
+        self.assertIn("ADD-TASK request r1", text)
+        self.assertNotIn("REVISE-PLAN", text)
+        # a revise-plan request: the same launch, its own brief
+        (self.run_dir / "plan-r1.session").unlink()
+        st["requests"] = [{"id": "r1", "kind": "revise-plan", "payload": {"text": "split task 3"}}]
+        write_state(self.fdir, {k: v for k, v in st.items() if not k.startswith("_")})
+        before = (self.fdir / "state.json").read_text()  # raw-state-ok
+        run = FakeRun()
+        self.assertEqual(agterm.plan_request(st, "r1", run=run, kind="revise-plan"), ("NEW-SID", ""))
+        self.assertEqual(run.argvs(), [[SPAWN, "--top", "--role", "planner", "--step", "plan",
+                                        "--profile", "coordinator", "--name", "feat#planner.r1", "--brief", str(brief)]])
+        text = brief.read_text()
+        for part in ("Plan-only session", "REVISE-PLAN request r1", "section of flowy-feature (`planning.md`)"):
+            self.assertIn(part, text)
+        self.assertNotIn("ADD-TASK", text)
+        self.assertEqual(marker.read_text().strip(), "NEW-SID")
+        self.assertEqual((self.fdir / "state.json").read_text(), before)  # raw-state-ok
 
     def test_plan_request_failures(self):
         for name, kwargs, repo, shown in (("spawn fails", {"spawn_rcs": (1,)}, True, "spawn boom"),

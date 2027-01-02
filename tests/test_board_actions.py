@@ -699,6 +699,17 @@ class ActionsTest(BoardCase):
                     flowy.plan.assert_called_once()
                     coordinator.assert_called_once()
                     self.assertEqual(screen_name(app), "FeatureScreen")
+                    flowy.plan.reset_mock()
+                    await tap(pilot, "e")
+                    self.assertEqual(screen_name(app), "ChangePlanDialog")
+                    self.assertEqual(app.screen.query_one("#send", Button).label.plain, "Send to a new session ⌃s")
+                    await fill_revise(pilot)
+                    await press(pilot, "ctrl+s")
+                    flowy.deliver.assert_not_called()
+                    flowy.plan.assert_called_once()
+                    self.assertEqual(flowy.plan.call_args.args[1], "r1")
+                    self.assertEqual(flowy.plan.call_args.kwargs.get("kind"), "revise-plan")
+                    self.assertEqual(screen_name(app), "FeatureScreen")
 
     async def test_request_dialog(self):
         request = {"id": "r3", "kind": "add-task", "status": "open", "since": "2026-05-01T10:00:00",

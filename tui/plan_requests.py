@@ -42,6 +42,16 @@ def open_add_requests(st: dict) -> list[dict]:
             and isinstance(r.get("payload"), dict)]
 
 
+def open_plan_requests(st: dict) -> list[dict]:
+    """The open add-task and revise-plan requests, in recorded order (stub)."""
+    return []
+
+
+def request_summary(request: dict) -> tuple[str, str]:
+    """(title, body) of a request row (stub)."""
+    return "", ""
+
+
 def request_state(st: dict, rid: str, live: dict, complete: bool) -> tuple[str, str | None]:
     """(state, session) of request rid: starting, planning, with orchestrator or not planned."""
     # same liveness rule as agterm._planner_running
