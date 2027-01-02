@@ -458,7 +458,7 @@ class TaskPage(App):
 
     @work(thread=True, exclusive=False)
     def _open_need(self, need_id: str) -> None:
-        """Run the opener (never answers): a failure is one line in tick.log."""
+        """Run the opener (never answers): a failure is one line in the task log."""
         try:
             hint = (self.opener or default_opener)(str(self.fdir), self.n, need_id)
         except Exception as e:  # noqa: BLE001

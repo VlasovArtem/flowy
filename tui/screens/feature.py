@@ -557,6 +557,8 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self.warn("retry: only failed, blocked or stalled tasks" if inside else "needs agterm")
         elif not has_number(cur[0]):
             self.warn(f"retry: task {cur[0]} has no number" if inside else "needs agterm")
+        elif flowy_engine.task_engine(self.st, cur[0]) == "tick":
+            self.warn(flowy_engine.tick_refusal(self.st.get("_dir"), cur[0]))
         elif self._retrying:
             self.warn("retry already running")
         elif rid := self.open_retry(int(cur[0])):
@@ -578,13 +580,13 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def _retry(self, st: dict, n: int) -> None:
         try:
             try:
-                tick = headless.tick_task(st, n)
+                tick = flowy_engine.task_engine(headless._state(st), n) == "tick"
             except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
                 self.app.call_from_thread(self.warn, f"task {n} not retried: {e}", "error")
                 return
             if tick:
                 self.app.call_from_thread(self.warn, flowy_engine.tick_refusal(st.get("_dir"), n))
-            elif agterm.has_agterm(st["_ws"]):
+            elif agterm.has_agterm(st["_ws"]) or agterm.coordinator_feature(st):
                 self.app.call_from_thread(report, self.app, st, *send_request(st, "retry", {"task": n}))
             else:
                 self.app.call_from_thread(self.warn, "needs agterm")

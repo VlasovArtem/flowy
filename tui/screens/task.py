@@ -155,6 +155,8 @@ def start_block(st: dict, n: str, running: tuple[str, str | None, dict[str, dict
            and not (str(need.get("id")).startswith("tq-") and need.get("answer"))
            for need in st.get("needs") or []):
         return "answer its question in the Inbox first", "warning"
+    if not agterm.coordinator_feature(st) and flowy_engine.task_engine(headless._state(st), int(n)) == "tick":
+        return flowy_engine.tick_refusal(st.get("_dir"), int(n)), "warning"  # before any duplicate-request text
     if open_request:
         found = next((r for r in st.get("requests") or [] if str(r.get("id")) == str(open_request)), None)
         waiting = (found or {}).get("waiting")

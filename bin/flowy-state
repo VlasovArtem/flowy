@@ -3892,7 +3892,7 @@ def dispatch(fdir, cmd, args):
                 task = open_task(st, args[0])
             except flowy_events.EventError as e:
                 refuse_event(e)
-            if task.get("runner") == "tick":
+            if flowy_engine.task_engine(st, args[0]) == "tick":
                 refuse_flow("attempt", flowy_engine.tick_refusal(fdir, args[0]))
             task["attempt"] = task.get("attempt", 0) + 1
             stamp_version(task)
