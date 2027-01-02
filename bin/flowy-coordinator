@@ -120,15 +120,22 @@ MAX_PR_POLL = 86400  # a day: larger values would overflow the timer time
 _CONFIG = object()  # `pr_poll` default: read coordinator.pr_poll_seconds from the settings
 
 
+def local_stamp(ns):
+    """time_ns as a naive local ISO time with microseconds: the basis of `flowy_commands.now_iso`."""
+    return (datetime.fromtimestamp(ns // 1_000_000_000)
+            + timedelta(microseconds=ns % 1_000_000_000 // 1000)).isoformat(timespec="microseconds")
+
+
 class Loop:
     def __init__(self, fdir, ctx=None, clock=None, sleep=time.sleep, poll=POLL, hook=None, inspect=probe,
-                 configure=None, pr_poll=_CONFIG, need=_CONFIG):
+                 configure=None, pr_poll=_CONFIG, need=_CONFIG, stamp=None):
         self.configure = configure or flow_config
         self.configs = {}  # flow config per review level, for this process
         self.fdir = pathlib.Path(fdir)
         self.inbox = self.fdir / "inbox"
         self.ctx = ctx or flowy_commands.Context(self.fdir)
         self.clock = clock or flowy_commands.now_iso
+        self.stamp = stamp or local_stamp  # inbox file time_ns -> ISO time in the clock's basis (a test clock injects its own)
         self.sleep, self.poll, self.hook, self.inspect = sleep, poll, hook, inspect
         self.lock_fd = None
         self.need = need  # the need-session fact, None (off) or _CONFIG (read at first use)
@@ -582,15 +589,14 @@ class Loop:
     def written_at(self, path, event):
         """A `need-result` gets the time its file was written as `ts`: the helper stamps its start time, and the step
         compares the finish time with the owner's deadline (a result written late, even while the loop was down,
-        escalates). The file name holds the producer's time_ns; the age of the file is taken from this process's
-        clock so that a test clock stays consistent."""
+        escalates). The file name holds the producer's time_ns; `stamp` converts it straight into the clock's time
+        basis with subsecond precision, so the same file gives the same time however late it is read."""
         m = flowy_inbox.NAME_RE.fullmatch(pathlib.Path(path).name)
         if event.get("type") != "need-result" or not m:
             return event
         try:
-            age = max(0, time.time_ns() - int(m.group(1))) // 1_000_000_000
-            moment = (datetime.fromisoformat(self.clock()) - timedelta(seconds=age)).isoformat(timespec="seconds")
-        except (TypeError, ValueError, OverflowError):
+            moment = self.stamp(int(m.group(1)))
+        except (TypeError, ValueError, OverflowError, OSError):
             return event
         return dict(event, ts=moment)
 

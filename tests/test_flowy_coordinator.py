@@ -70,6 +70,10 @@ class Clock:
         self.sleeps.append(seconds)
         self.t += 10
 
+    def stamp(self, ns):
+        """An inbox file's time_ns in this clock's basis: the real age of the file before the fake now."""
+        return (BASE + timedelta(seconds=self.t, microseconds=-((time.time_ns() - ns) // 1000))).isoformat()
+
 
 def envelope(type_, id_, task, attempt, **data):
     return {"v": "coord-1", "id": id_, "type": type_, "feature": "f", "task": task, "attempt": attempt,
@@ -176,7 +180,8 @@ class Rig:
                                      self.clock.now, self.lines.append)
         return C.Loop(self.fdir, ctx, clock=self.clock.now, sleep=self.clock.sleep, poll=poll, hook=hook,
                       inspect=lambda folder: (False, "gone"),
-                      configure=configure or (lambda fdir, plan: dict(self.config)), pr_poll=pr_poll, need=need)
+                      configure=configure or (lambda fdir, plan: dict(self.config)), pr_poll=pr_poll, need=need,
+                      stamp=self.clock.stamp)
 
     def state(self):
         return flowy_store.load(self.fdir)
@@ -877,6 +882,25 @@ class LoopNeedTest(LoopCase):
         self.assertEqual(retries[0]["payload"]["note"], "rerun lint")
         self.assertNotIn("need_session", state["coordinator"])
         self.assertEqual(len(rig.world.helper_starts), 1)
+
+    def test_a_result_file_gets_one_write_time_however_late_it_is_read(self):
+        """The write time comes from the file name alone, with subsecond precision, in the local time basis of the real
+        clock: reading the same file a moment later (or across a restart) gives the same `ts`."""
+        rig = self.rig()
+        loop = C.Loop(rig.fdir, pr_poll=None, need=None)
+        ns = 1_800_000_000_900_800_000
+        path = rig.fdir / "inbox" / flowy_inbox.name_for(ns, "nr-1")
+        event = {"type": "need-result", "id": "nr-1"}
+        first = loop.written_at(path, event)["ts"]
+        with mock.patch.object(time, "time_ns", return_value=ns + 10 ** 9 * 3600):
+            second = loop.written_at(path, event)["ts"]
+        self.assertEqual(first, second)
+        self.assertEqual(datetime.fromisoformat(first),
+                         datetime.fromtimestamp(ns // 10 ** 9) + timedelta(microseconds=900_800))
+        self.assertEqual(loop.written_at(path, {"type": "result", "id": "r"}), {"type": "result", "id": "r"})
+        owner = {"started": (datetime.fromisoformat(first) - timedelta(seconds=900, microseconds=800_000)).isoformat(
+            timespec="seconds"), "timeout": 900}
+        self.assertTrue(flowy_step._finished_late(owner, first))  # 900.8 s after the start is late, read at any time
 
     def test_a_helper_result_is_timed_by_its_file_so_a_late_one_escalates_after_a_restart(self):
         for age, late in ((0, True), (60, False)):  # seconds between the helper's write and the restarted loop

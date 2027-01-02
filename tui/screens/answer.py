@@ -21,10 +21,13 @@ from . import close
 from .confirm import HINT, ButtonRow
 
 
+STOP_OR_DEP = r"dep-([0-9]+)|stop-([0-9]+)-a[0-9]+"  # the coordinator's dependency and stop needs, as flowy-state matches them
+
+
 def record_answer(st: dict, need_id: str, text: str) -> tuple[str | None, str]:
     """Record the answer: (the text as stored, "") or (None, why). Blocks: call from a thread worker."""
     try:
-        closing = (m := re.fullmatch(r"(?:dep-|stop-)([0-9]+)(?:-a[0-9]+)?", need_id)) and text.strip() == f"close task {m.group(1)}"
+        closing = (m := re.fullmatch(STOP_OR_DEP, need_id)) and text.strip() == f"close task {m.group(1) or m.group(2)}"
         done = agterm.run_flowy_state(pathlib.Path(st["_dir"]), "answer", need_id, "--", text,
                                       **({"timeout": close.TIMEOUT} if closing else {}))
     except subprocess.TimeoutExpired:
@@ -150,8 +153,9 @@ class AnswerForm(Widget):
 
     def note_ignored(self, text: str) -> bool:
         """`leave it` and `close task <n>` of a stop or dependency need of task n are matched exactly."""
-        m = re.fullmatch(r"(?:dep-|stop-)([0-9]+)(?:-a[0-9]+)?", str(self.need.get("id", "")))
-        return bool(m) and text in ("leave it", f"close task {m.group(1)}")
+        m = re.fullmatch(STOP_OR_DEP, str(self.need.get("id", "")))
+        n = m and (m.group(1) or m.group(2))
+        return bool(n) and str(self.need.get("task")) == n and text in ("leave it", f"close task {n}")
 
     def update_preview(self) -> None:
         index = self.query_one(RadioSet).pressed_index if self.query(RadioSet) else -1
