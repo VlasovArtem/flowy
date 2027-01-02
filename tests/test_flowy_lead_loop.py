@@ -21,6 +21,7 @@ import flowy_lead  # noqa: E402
 import flowy_lead_loop as loop  # noqa: E402
 import flowy_lead_plan  # noqa: E402
 import flowy_lead_step as ls  # noqa: E402
+from flowy_launch import script_argv  # noqa: E402
 
 T0 = dt.datetime(2027, 1, 2, 10, 0, 0, tzinfo=dt.timezone.utc)
 RUN = "r1"
@@ -198,7 +199,8 @@ class StartTest(Tmp):
             got = loop.execute(cmd, ctx)
             self.assertTrue(run.called, got)
             argv, kw = run.call_args[0][0], run.call_args[1]
-            self.assertEqual(argv[0], str(BIN / "flowy-spawn"))
+            prefix = script_argv(BIN / "flowy-spawn")
+            self.assertEqual(argv[:len(prefix)], prefix)
             for flag, value in (("--name", f"lead-{RUN}-873"), ("--role", "planner"), ("--step", "lead-start"),
                                 ("--brief", str(ctx.run_dir / "briefs" / "873.md")), ("--cwd", ctx.repo)):
                 self.assertEqual(argv[argv.index(flag) + 1], value, flag)
@@ -518,6 +520,9 @@ AGTERMCTL = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 if a[:2] == ["window", "list"]:
+    if "--json" not in a:
+        print("W1 open")
+        sys.exit(0)
     print(json.dumps({"result": {"windows": [{"id": "W1", "open": True}]}}))
 elif "tree" in a:
     sessions = json.loads(open(os.path.join(os.environ["STUB_DIR"], "tree.json")).read())
@@ -535,6 +540,11 @@ class RunProcessTest(Tmp):
         for d in (home, stub, repo):
             d.mkdir()
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        for args in (["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"],
+                     ["remote", "add", "origin", str(origin)], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
         ws = fh / "workspaces" / "ws"
         ws.mkdir(parents=True)
         (ws / "flowy.yaml").write_text(f"version: 1\nname: ws\nrepo: {repo}\ngithub:\n  repo: o/r\ngit:\n  base: main\n")
@@ -580,5 +590,144 @@ class RunProcessTest(Tmp):
         self.assertEqual(len(calls.read_text().splitlines()), 1)
 
 
+class FixTest(Tmp):
+    """Review fixes: each scenario is one finding of the second review."""
+
+    def ctx(self):
+        rd = self.tmp / "ws" / "leader" / RUN
+        rd.mkdir(parents=True)
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        return types.SimpleNamespace(ws_dir=self.tmp / "ws", run=RUN, run_dir=rd, plan=mkplan(), repo=str(repo),
+                                     ws_name="ws", base="main", state=ls.new_state(mkplan(), at()))
+
+    def test_tree_asks_for_json_windows(self):
+        seen = []
+
+        def fake(args, window, timeout=5):
+            seen.append(list(args))
+            return subprocess.CompletedProcess(args, 0, stdout="W1 open\n" if "--json" not in args else
+                                               json.dumps({"result": {"windows": []}}), stderr="")
+        with mock.patch.object(loop.flowy_actions, "agtermctl", fake):
+            loop.tree()
+        self.assertEqual(seen[0], ["window", "list", "--json"])
+
+    def test_the_failed_check_names_the_run_not_the_latest_check(self):
+        rolled = rollup("FAILURE", 900) + [dict(rollup("SUCCESS", 901)[0], name="lint",
+                                                startedAt="2027-01-02T09:05:00Z")]
+        got = loop.pr_facts(FakeGh(view(statusCheckRollup=rolled), attempt=1), "r", 40)
+        self.assertEqual((got["ci"], got["run"]), ("failed", 900))
+
+    def test_recorded_task_and_action_sessions_are_facts(self):
+        ws = self.tmp / "ws"
+        write_feature(ws, "873_x", {"feature": "873_x", "ticket": "873", "stage": "in-progress",
+                                    "tasks": {"1": {"stage": "todo", "depends": []}}})
+        run = ws / "features" / "873_x" / "tasks" / "1" / ".run"
+        (run / "actions" / "a1").mkdir(parents=True)
+        (run / "task-session.json").write_text(json.dumps({"id": "T1", "closed": False}))
+        (run / "actions" / "a1" / "session.json").write_text(json.dumps({"id": "A1", "closed": False}))
+        self.assertEqual(sorted(loop.feature_facts(ws, 873)["sessions"]), ["A1", "T1"])
+
+    def test_task_prs_into_the_epic_are_no_base_prs_before_the_feature_pr(self):
+        ws = self.tmp / "ws"
+        write_feature(ws, "873_x", {"feature": "873_x", "ticket": "873", "stage": "in-progress", "branch": "epic/873",
+                                    "pr": None, "tasks": {"1": {"stage": "merged", "pr": 5, "depends": []},
+                                                          "2": {"stage": "todo", "depends": []}}})
+        self.assertEqual(loop.feature_facts(ws, 873)["pr_numbers"], [])
+
+    def test_a_refreshed_start_fast_forwards_first(self):
+        ctx = self.ctx()
+        with mock.patch.object(loop, "_ff", return_value={"ok": False, "reason": "checkout has changes"}), \
+                mock.patch("subprocess.run") as run:
+            got = loop.execute({"id": "start-873-2", "type": "start", "issue": 873, "refresh": True}, ctx)
+        self.assertFalse(got["ok"])
+        self.assertFalse(run.called)
+
+    def test_a_restart_does_not_start_while_paused_or_unknown(self):
+        plan = mkplan()
+        st = starting_state(plan)
+        st["status"] = "paused: permission block x"
+        st, cmds, _ = ls.recover(st, facts(live={})["facts"], at(), plan)
+        self.assertNotIn("start", types_of(cmds))
+        self.assertEqual(types_of(st["outbox"]), [])
+        st2 = starting_state(plan)
+        st2, cmds, _ = ls.recover(st2, facts(live={}, cost=11.0)["facts"], at(), plan)
+        self.assertNotIn("start", types_of(cmds))
+        st3 = ls.new_state(plan, at())
+        st3, _, _ = ls.recover(st3, facts(live=None)["facts"], at(), plan)
+        _, cmds, _ = ls.step(st3, facts(live=None), at(), plan)
+        self.assertEqual(types_of(cmds), [])
+
+    def test_a_timed_out_start_finds_its_session_before_a_retry(self):
+        plan = mkplan()
+        st = starting_state(plan)
+        st, cmds, _ = ls.step(st, result(st["outbox"][0], ok=False, reason="timed out", ambiguous=True), at(), plan)
+        live = {"S7": {"name": f"lead-{RUN}-873", "status": "working", "window": "W"}}
+        st, cmds, _ = ls.step(st, facts(live=live), at(61), plan)
+        self.assertEqual(types_of(cmds), [])
+        self.assertEqual(st["issues"]["873"]["status"], "planning")
+        self.assertEqual(st["issues"]["873"]["session"]["started_by"], "name")  # no right to close it
+
+    def test_a_failed_close_is_asked_again(self):
+        plan = mkplan()
+        st = ls.new_state(plan, at())
+        st["issues"]["873"] = {"status": "planning", "session": {"id": "S1", "name": "n", "started_by": "lead"}}
+        f = facts({"873": feat(coordinator_running=True, session=None, base_prs=[
+            {"pr": 4, "state": "open", "head": "h", "draft": False, "ci": "passed", "run": None, "attempt": None,
+             "conflict": False, "behind": False}])}, live={"S1": {"name": "n", "status": "idle", "window": "W"}})
+        st, cmds, _ = ls.step(st, f, at(), plan)
+        self.assertIn("close-session", types_of(cmds))
+        cmd = [c for c in cmds if c["type"] == "close-session"][0]
+        st, _, _ = ls.step(st, result(cmd, ok=False, reason="agterm down"), at(1), plan)
+        st, cmds, _ = ls.step(st, f, at(60), plan)
+        self.assertIn("close-session", types_of(cmds))
+
+    def test_a_dropped_rerun_waits_for_the_developer(self):
+        plan = mkplan()
+        st = ls.new_state(plan, at())
+        st["issues"]["873"] = {"status": "ready-for-merge", "intent": {"id": "rerun-873-1"}}
+        st["outbox"] = [{"id": "rerun-873-1", "type": "rerun", "issue": 873, "pr": 4, "run": 9, "head": "h"}]
+        st["reruns"] = {"4": {"h": {"attempt": 1}}}
+        st, _, _ = ls.recover(st, facts(live={})["facts"], at(), plan)
+        self.assertIn("not confirmed", st["reruns"]["4"]["h"]["refused"])
+
+    def test_a_done_run_still_writes_its_report(self):
+        ws = self.tmp / "ws"
+        lp = loop.Loop(ws, RUN)
+        lp.setup = lambda: None
+        ctx = self.ctx()
+        plan = mkplan()
+        lp.rd, lp.plan, lp.ctx, lp.state = ctx.run_dir, plan, ctx, ls.new_state(plan, at())
+        lp.state["status"] = "done"
+        lp.state["outbox"] = [{"id": "report-0-1", "type": "report", "issue": None}]
+        ctx.state = lp.state
+        with mock.patch.object(loop.flowy_lead_plan, "verify", return_value=(plan, None)), \
+                mock.patch.object(loop.flowy_lead, "save_state"):
+            self.assertTrue(lp.pass_())
+        self.assertTrue((ctx.run_dir / "report.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class FfRefusalGitTest(Tmp):
+    """Boundary: a real temporary repo (integration)."""
+
+    ctx = FixTest.ctx
+
+    def test_ff_refuses_without_origin_and_when_ahead(self):
+        repo = self.tmp / "repo"
+        ctx = self.ctx()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        self.assertFalse(loop.execute({"id": "ff-1", "type": "ff"}, ctx)["ok"])
+        origin = self.tmp / "o.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True)
+        g("commit", "-q", "--allow-empty", "-m", "a")
+        g("remote", "add", "origin", str(origin))
+        g("push", "-q", "origin", "main")
+        self.assertTrue(loop.execute({"id": "ff-2", "type": "ff"}, ctx)["ok"])
+        g("commit", "-q", "--allow-empty", "-m", "b")
+        got = loop.execute({"id": "ff-3", "type": "ff"}, ctx)
+        self.assertFalse(got["ok"], got)

@@ -84,6 +84,9 @@ Restart: the intent is saved before a command runs. After a restart the leader l
 ticket with its recorded session, then the stored start result, then a live session named `lead-<run>-<n>`, and adopts
 it. With no session list (unknown liveness) it starts nothing and keeps the issue held; only when none is found does
 it start once. A persisted `ff` is retried, a persisted `rerun` is not repeated.
+A session found only by its name is never closed by the leader. A start after a retry or a restart fetches and
+fast-forwards the checkout again first, and waits for the pause and the budget like any other start. A persisted
+`rerun` makes the issue wait for the developer (nobody knows whether `gh` ran).
 
 Pause: a feature session whose agterm status is `blocked` (a permission prompt) for 10 minutes pauses the run
 (`paused: permission block <session>`): no session starts, the developer is notified once. It goes on when nothing is

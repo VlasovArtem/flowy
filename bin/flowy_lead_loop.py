@@ -19,9 +19,11 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_actions  # noqa: E402
+import flowy_away  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
+import flowy_launch  # noqa: E402
 import flowy_lead  # noqa: E402
 import flowy_lead_plan  # noqa: E402
 import flowy_lead_step as ls  # noqa: E402
@@ -121,6 +123,24 @@ def _plan_rows(fdir):
     return rows
 
 
+def _recorded_sessions(task_dir):
+    """Ids of the sessions the task recorded (task-session.json, actions/<id>/session.json), read-only."""
+    found = []
+    paths = [task_dir / ".run" / "task-session.json"]
+    try:
+        paths += sorted((task_dir / ".run" / "actions").glob("*/session.json"))
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and not rec.get("closed") and isinstance(rec.get("id"), str) and rec["id"]:
+            found.append(rec["id"])
+    return found
+
+
 def _open_need_tasks(state):
     found = set()
     for need in state.get("needs") or []:
@@ -157,6 +177,7 @@ def feature_facts(ws_dir, ticket, known=None):
         sid = _session_id(t.get("session"))
         if sid:
             sessions.append(sid)
+        sessions += _recorded_sessions(fdir / "tasks" / str(n))
     for n, t in raw.items():
         if not isinstance(t, dict):
             continue
@@ -168,8 +189,8 @@ def feature_facts(ws_dir, ticket, known=None):
                                        tasks.get(d, {}).get("flow_done") is True for d in deps)
     live_tasks = [t for t in tasks.values() if t["stage"] != "closed"]
     branch = state.get("branch") or None
-    if branch and _pr_number(state.get("pr")) is not None:
-        prs = [_pr_number(state.get("pr"))]
+    if branch:  # task PRs go into the feature branch: only the feature PR counts, and only once it is recorded
+        prs = [p for p in (_pr_number(state.get("pr")),) if p is not None]
     else:
         prs = [p for p in (_pr_number((t or {}).get("pr")) for t in raw.values() if isinstance(t, dict))
                if p is not None]
@@ -181,6 +202,20 @@ def feature_facts(ws_dir, ticket, known=None):
 
 
 # ---- PR, checkout, agterm facts -----------------------------------------------------------------------------------
+
+def _failed_run(rollup):
+    """The Actions run id of the latest check that failed (not of the latest check: a green lint run must not hide it)."""
+    best = None
+    for c in rollup or []:
+        if not isinstance(c, dict) or c.get("__typename") == "StatusContext" or "context" in c:
+            continue
+        if c.get("status") != "COMPLETED" or c.get("conclusion") in flowy_commands.OK_CONCLUSIONS:
+            continue
+        found = flowy_commands.RUN_RE.search(str(c.get("detailsUrl") or ""))
+        if found and (best is None or str(c.get("startedAt") or "") >= best[0]):
+            best = (str(c.get("startedAt") or ""), int(found.group(1)))
+    return best[1] if best else None
+
 
 def pr_facts(gh, repo, pr):
     """Facts of one PR: state, head, CI (with the Actions run and its attempt), conflict and behind."""
@@ -199,8 +234,8 @@ def pr_facts(gh, repo, pr):
         out["error"] = _one(exc)
         return out
     merged = bool(view.get("mergedAt")) or view.get("state") == "MERGED"
-    run_head = str(run).split("@")[0]  # ci_of names a run `<Actions run id>@<start time>`
-    run_id = int(run_head) if run_head.isdigit() else None
+    run_id = _failed_run(view.get("statusCheckRollup")) if ci == "failed" else None
+    out["base"] = view.get("baseRefName") if isinstance(view.get("baseRefName"), str) else None
     out.update(state="merged" if merged else str(view.get("state") or "unknown").lower(),
                head=view.get("headRefOid"), draft=bool(view.get("isDraft")), ci=ci, run=run_id,
                conflict=view.get("mergeable") == "CONFLICTING", behind=view.get("mergeStateStatus") == "BEHIND")
@@ -243,7 +278,7 @@ def checkout(repo, base):
 def tree():
     """{session id: {name, status, window, live}} over every open agterm window; None when anything cannot be read."""
     try:
-        r = flowy_actions.agtermctl(["window", "list"], None)
+        r = flowy_actions.agtermctl(["window", "list", "--json"], None)
         if r.returncode:
             return None
         wl = json.loads(r.stdout)
@@ -264,22 +299,24 @@ def tree():
 
 
 def run_cost(ws_dir, run_dir, folders):
-    """Sum of models[*].usd of the cost snapshots under the run's feature folders and the run folder."""
-    total = 0.0
-    paths = []
+    """Sum of models[*].usd of the cost snapshots under the run's feature folders and the run folder, each folder
+    read under the shared recorder lock (as flowy_away.recorded_cost); None when no consistent total can be read."""
+    dirs = []
     for folder in folders:
-        paths += glob.glob(os.path.join(glob.escape(str(pathlib.Path(ws_dir) / "features" / folder)),
-                                        "**", "cost", "*.json"), recursive=True)
-    paths += glob.glob(os.path.join(glob.escape(str(run_dir)), "cost", "*.json"))
-    for path in paths:
-        try:
-            data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-            for m in (data.get("models") or {}).values():
-                usd = m.get("usd") if isinstance(m, dict) else None
-                if isinstance(usd, (int, float)) and not isinstance(usd, bool):
-                    total += usd
-        except (OSError, ValueError, AttributeError):
-            continue
+        dirs += sorted(pathlib.Path(ws_dir, "features", folder).glob("**/cost"))
+    dirs.append(pathlib.Path(run_dir) / "cost")
+    total = 0.0
+    try:
+        for cdir in dirs:
+            if not cdir.is_dir():
+                continue
+            for snap in flowy_away._snapshots_locked(cdir):
+                for m in snap["models"].values():
+                    usd = m.get("usd") if isinstance(m, dict) else None
+                    if isinstance(usd, (int, float)) and not isinstance(usd, bool):
+                        total += usd
+    except (OSError, flowy_away.CostReadError):
+        return None
     return total
 
 
@@ -289,7 +326,7 @@ def _ff(cmd, ctx):
     base = ctx.base
     remote = _git(ctx.repo, "remote", "get-url", "origin")
     if remote.returncode:
-        return {"ok": True, "note": "no origin remote: nothing to fast-forward"}
+        return {"ok": False, "reason": "the checkout has no origin remote to fetch the base from"}
     fetched = _git(ctx.repo, "fetch", "origin", base)
     if fetched.returncode:
         return {"ok": False, "reason": f"git fetch failed: {_one(fetched.stderr)}"}
@@ -303,23 +340,30 @@ def _ff(cmd, ctx):
     merged = _git(ctx.repo, "merge", "--ff-only", f"origin/{base}")
     if merged.returncode:
         return {"ok": False, "reason": f"cannot fast-forward to origin/{base}: {_one(merged.stderr or merged.stdout)}"}
+    head, want = _git(ctx.repo, "rev-parse", "HEAD"), _git(ctx.repo, "rev-parse", f"origin/{base}")
+    if head.returncode or want.returncode or head.stdout.strip() != want.stdout.strip():
+        return {"ok": False, "reason": f"checkout is not at origin/{base} (it is ahead)"}
     return {"ok": True}
 
 
 def _start(cmd, ctx):
     n = cmd["issue"]
+    if cmd.get("refresh"):  # a delayed or recovered launch: the checkout may have changed since the first ff
+        ff = _ff(cmd, ctx)
+        if not ff.get("ok"):
+            return {"ok": False, "reason": f"fast-forward refused: {ff.get('reason', '')}"}
     name = f"lead-{ctx.run}-{n}"
     brief = pathlib.Path(ctx.run_dir) / "briefs" / f"{n}.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text(f"Run /flowy-feature {n}\nRules: flowy lead rules {n}\n")
     spawn = os.environ.get("FLOWY_LEAD_SPAWN") if os.environ.get("FLOWY_TEST") == "1" else None
-    argv = [spawn or str(BIN / "flowy-spawn"), "--top", "--unbound", "--name", name, "--role", "planner",
+    argv = [*flowy_launch.script_argv(spawn or BIN / "flowy-spawn"), "--top", "--unbound", "--name", name, "--role", "planner",
             "--step", "lead-start", "--brief", str(brief), "--cwd", str(ctx.repo)]
     env = dict(os.environ, FLOWY_TASK_DIR=str(ctx.run_dir), FLOWY_WS=str(ctx.ws_name))
     try:
         r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "reason": "flowy-spawn timed out after 60 s"}
+        return {"ok": False, "reason": "flowy-spawn timed out after 60 s", "ambiguous": True}
     if r.returncode:
         return {"ok": False, "reason": _one(r.stderr or r.stdout) or f"flowy-spawn exited {r.returncode}"}
     lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
@@ -346,7 +390,10 @@ def _notify(cmd, ctx):
 
 
 def _report(cmd, ctx):
-    flowy_lead.write_report(ctx.run_dir, ctx.state, ctx.plan)
+    try:
+        flowy_lead.write_report(ctx.run_dir, ctx.state, ctx.plan)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "reason": _one(f"report.md not written: {exc}")}
     return {"ok": True}
 
 
@@ -377,6 +424,7 @@ class Loop:
         self.sleep = sleep or time.sleep
         self.first = True
         self.folders = {}
+        self.report_error = None
 
     def setup(self):
         self.rd = flowy_lead.run_dir(self.ws_dir, self.run_name)
@@ -415,14 +463,16 @@ class Loop:
             self.commit(state, decs + [{"ts": now, "issue": None, "what": "plan check", "reason": _one(exc),
                                         "by": "script"}])
         else:
-            facts = self.gather()
-            if self.first:
-                self.first = False
-                state, _, decs = ls.recover(self.state, facts, now)
+            if self.state.get("status") != "done":  # a done run only drains what it left (its report)
+                facts = self.gather()
+                if self.first:
+                    self.first = False
+                    state, _, decs = ls.recover(self.state, facts, now, self.plan)
+                    self.commit(state, decs)
+                state, _, decs = ls.step(self.state, {"type": "facts", "facts": facts}, now, self.plan)
                 self.commit(state, decs)
-            state, _, decs = ls.step(self.state, {"type": "facts", "facts": facts}, now, self.plan)
-            self.commit(state, decs)
         self.drain()
+        self.first = False
         return self.finished()
 
     def drain(self):
@@ -438,6 +488,8 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
             else:
                 res = execute(cmd, self.ctx)
+            if cmd["type"] == "report" and not res.get("ok"):
+                self.report_error = res.get("reason") or "report.md not written"
             if cmd["type"] == "start" and res.get("ok") and cmd.get("issue") is not None:
                 # the id is on disk before step sees it: a death in between must not start a second session
                 kept = json.loads(json.dumps(self.state))
@@ -462,7 +514,8 @@ class Loop:
             if iss["status"] in ls.FINISHED:
                 continue
             numbers = f.pop("pr_numbers")
-            f["base_prs"] = [pr_facts(self.gh, self.repo, p) for p in numbers]
+            prs = [pr_facts(self.gh, self.repo, p) for p in numbers]
+            f["base_prs"] = [p for p in prs if p.get("base") in (None, self.plan["base"])]  # into git.base only
             sess = iss.get("session")
             sid = sess.get("id") if isinstance(sess, dict) else sess
             ids = [i for i in (sid, f.get("session")) if i]
@@ -511,8 +564,12 @@ def main(argv):
         with flowy_lead.RunLock(rd):
             state, decs = _open_state(rd, plan, a.leader_model, _now())
             flowy_lead.save_state(rd, state, decs)
-            if state.get("status") != "done":
-                Loop(ws, a.run, poll=a.poll).run()
+            if state.get("status") != "done" or state.get("outbox"):
+                loop = Loop(ws, a.run, poll=a.poll)
+                loop.run()
+                if loop.report_error:
+                    print(f"flowy lead run: {loop.report_error}", file=sys.stderr)
+                    return 1
     except flowy_lead.LockHeld as exc:
         print(f"flowy lead run: {exc}", file=sys.stderr)
         return 1

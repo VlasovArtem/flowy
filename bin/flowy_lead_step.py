@@ -150,7 +150,7 @@ def _on_ff(ctx, cmd, ev):
 def _on_start(ctx, cmd, ev):
     n = cmd["issue"]
     iss = ctx.st["issues"][str(n)]
-    for key in ("intent", "start_result", "hold"):
+    for key in ("intent", "start_result", "hold", "start_ambiguous"):
         iss.pop(key, None)
     if ev.get("ok"):
         iss["session"] = {"id": ev.get("session"), "name": ev.get("name"), "started_by": "lead"}
@@ -159,6 +159,8 @@ def _on_start(ctx, cmd, ev):
         ctx.set(n, "planning")
         return
     iss["start_attempts"] = k = iss.get("start_attempts", 0) + 1
+    if ev.get("ambiguous"):  # a timeout: the session may exist; the retry looks for it first
+        iss["start_ambiguous"] = True
     reason = ev.get("reason", "")
     if k < len(START_DELAYS) + 1:
         iss["next_try"] = _plus(ctx.now, START_DELAYS[k - 1])
@@ -172,6 +174,9 @@ def _on_start(ctx, cmd, ev):
 def _on_close(ctx, cmd, ev):
     if not ev.get("ok"):
         ctx.decide(cmd.get("issue"), "close-session failed", ev.get("reason", ""))
+        sess = (ctx.st["issues"].get(str(cmd.get("issue"))) or {}).get("session")
+        if isinstance(sess, dict) and sess.get("id") == cmd.get("session"):
+            sess.pop("closing", None)  # the next poll asks again
 
 
 def _on_notify(ctx, cmd, ev):
@@ -342,7 +347,8 @@ def _check_stop(ctx, facts, active):
         return _stop(ctx, "done")
     if facts.get("base_ci") == "failed":
         return _stop(ctx, "stopped: red base CI")
-    if facts.get("cost", 0) >= ctx.plan["budget_usd"] and not active:
+    cost = facts.get("cost", 0)
+    if cost is not None and cost >= ctx.plan["budget_usd"] and not active:
         return _stop(ctx, "stopped: run budget spent")
     for entry in ctx.plan["issues"]:
         i = issues[str(entry["number"])]
@@ -360,7 +366,10 @@ def _maybe_start(ctx, facts, active):
     # the previous issue must be finished or waiting for the developer (a ready PR, a wait), never half-done
     if active or any(i["status"] in STARTED for i in issues.values()):
         return
-    if facts.get("cost", 0) >= ctx.plan["budget_usd"]:
+    cost = facts.get("cost", 0)
+    if cost is None or cost >= ctx.plan["budget_usd"]:  # unknown cost: no start until a consistent total exists
+        return
+    if ctx.st.get("launch_hold"):  # the first listing after a restart was incomplete: a session may exist already
         return
     checkout = facts.get("checkout")
     if not checkout:
@@ -396,7 +405,8 @@ def _find_session(state, facts, n):
         return {"id": stored, "name": live[stored].get("name"), "started_by": "lead"}
     for sid, info in (live or {}).items():
         if info.get("name") == f"lead-{state.get('run')}-{n}":
-            return {"id": sid, "name": info.get("name"), "started_by": "lead"}
+            # a name alone proves no ownership: it stops a second start, it gives no right to close the session
+            return {"id": sid, "name": info.get("name"), "started_by": "name"}
     return None
 
 
@@ -405,39 +415,64 @@ def _drop(ctx, n, types):
     ctx.st["issues"][str(n)].pop("intent", None)
 
 
-def _adopt(ctx, n, facts):
-    """An issue with a start out (or held): adopt the session that exists, hold while liveness is unknown, else start."""
+def _adopt(ctx, n, facts, launch):
+    """An issue with a start out (or held): adopt the session that exists, hold while liveness is unknown.
+
+    Nothing found and liveness known: a feature folder without a recorded session waits for the developer; else
+    `launch` emits one start (with a fresh fast-forward), otherwise the issue is due for the start rule at once."""
     iss = ctx.st["issues"][str(n)]
     found = _find_session(ctx.st, facts, n)
     _drop(ctx, n, ("start",))
     if found:
         iss.pop("hold", None)
         iss.pop("start_result", None)
+        for key in ("start_attempts", "next_try", "start_ambiguous"):
+            iss.pop(key, None)
         iss["session"] = found
         ctx.set(n, "planning")
     elif facts.get("live_sessions") is None:
         iss["hold"] = True
         ctx.set(n, "starting", "session liveness unknown")
+    elif (facts.get("features") or {}).get(str(n)):
+        iss.pop("hold", None)
+        reason = "a feature folder exists without a recorded session"
+        ctx.set(n, "waiting", reason, wait="session")
+        ctx.emit("notify", int(n), title=f"flowy lead: #{n} needs a look", body=reason)
     else:
         iss.pop("hold", None)
-        iss.pop("reason", None)
-        ctx.emit("start", int(n))
+        ctx.set(n, "starting")
+        if launch:
+            ctx.emit("start", int(n), refresh=True)
+        else:
+            iss.setdefault("next_try", ctx.now)
 
 
-def recover(state, facts, now):
+def recover(state, facts, now, plan=None):
     """(state, commands, decisions) after a restart: adopt or keep a started session, never start a second one.
 
-    Every persisted start is dropped from the outbox; only when nothing is found and liveness is known, one new
-    start is made. A persisted ff or rerun is dropped too (ff is retried by the start rule, a rerun is recorded)."""
-    ctx = _Ctx(copy.deepcopy(state), None, now)
+    Every persisted start is dropped from the outbox; only when nothing is found, liveness is known and the run
+    may start (running, budget left), one new start is made; otherwise the start rule sees the issue later.
+    A persisted ff is dropped (the start rule retries it); a persisted rerun is dropped and its record waits for the
+    developer, as nobody knows whether gh ran."""
+    ctx = _Ctx(copy.deepcopy(state), plan, now)
+    if facts.get("live_sessions") is None:
+        ctx.st["launch_hold"] = True  # no new launch until a complete listing (step clears it)
+    cost = facts.get("cost", 0)
+    launch = ctx.st["status"] == "running" and cost is not None and (plan is None or cost < plan["budget_usd"])
     for n, iss in list(ctx.st["issues"].items()):
         mine = [c for c in ctx.st["outbox"] if str(c.get("issue")) == n]
-        if iss.get("session") is None and (iss.get("hold") or any(c["type"] == "start" for c in mine)):
-            _adopt(ctx, n, facts)
+        backoff = iss["status"] == "starting" and not iss.get("intent") and (iss.get("next_try") or iss.get("start_attempts"))
+        if iss.get("session") is None and (iss.get("hold") or backoff or any(c["type"] == "start" for c in mine)):
+            _adopt(ctx, n, facts, launch)
         elif any(c["type"] == "ff" for c in mine):
             _drop(ctx, n, ("ff",))
             if iss["status"] == "starting":
                 ctx.set(n, "todo")
+        for c in mine:
+            if c["type"] == "rerun":
+                rec = ctx.st["reruns"].get(str(c.get("pr")), {}).get(c.get("head"))
+                if rec is not None and not rec.get("done") and not rec.get("refused"):
+                    rec["refused"] = f"rerun on {c.get('head')} was not confirmed before a restart"
         if any(c["type"] == "rerun" for c in mine):
             _drop(ctx, n, ("rerun",))
     return ctx.st, ctx.cmds, ctx.decs
@@ -451,7 +486,7 @@ def _planning_rules(ctx, facts):
         iss = ctx.st["issues"][str(n)]
         sess = _sess(iss)
         feat = features.get(str(n))
-        if sess is None or iss["status"] not in ("planning", "running"):
+        if sess is None or iss["status"] in FINISHED:
             continue
         if iss["status"] == "planning" and feat is None and live is not None and sess["id"] not in live:
             ctx.set(n, "waiting", "feature session ended before the feature folder existed", wait="session")
@@ -468,18 +503,22 @@ def _planning_rules(ctx, facts):
 
 
 def _retry_starts(ctx, facts):
-    """An issue that waits for its next try starts again when the time has come."""
+    """An issue that waits for its next try looks for the session it may have made, then starts again."""
+    cost = facts.get("cost", 0)
     for entry in ctx.plan["issues"]:
         n = entry["number"]
         iss = ctx.st["issues"][str(n)]
         if iss["status"] != "starting" or iss.get("intent") or iss.get("hold") or not iss.get("next_try"):
             continue
-        if facts.get("cost", 0) >= ctx.plan["budget_usd"]:
+        if cost is not None and cost >= ctx.plan["budget_usd"]:
             for key in ("start_attempts", "next_try"):
                 iss.pop(key, None)
             ctx.set(n, "todo")
-        elif iss["next_try"] <= ctx.now:
-            ctx.emit("start", n)
+        elif cost is not None and iss["next_try"] <= ctx.now:
+            if facts.get("live_sessions") is not None:
+                _adopt(ctx, str(n), facts, True)  # a failed start may have made the session: find it first
+            elif not iss.get("start_ambiguous"):
+                ctx.emit("start", n, refresh=True)
 
 
 def _resolve_holds(ctx, facts):
@@ -487,7 +526,7 @@ def _resolve_holds(ctx, facts):
         return
     for n, iss in list(ctx.st["issues"].items()):
         if iss.get("hold") and iss.get("session") is None:
-            _adopt(ctx, n, facts)
+            _adopt(ctx, n, facts, False)  # the start rule starts it once the run is running and under budget
 
 
 def _blocked_name(facts, iss, feat):
@@ -543,6 +582,8 @@ def step(state, event, now, plan):
     elif event.get("type") == "facts" and (ctx.st["status"] == "running" or ctx.st["status"].startswith("paused")):
         facts = event.get("facts") or {}
         features = facts.get("features") or {}
+        if facts.get("live_sessions") is not None:
+            ctx.st.pop("launch_hold", None)
         _resolve_holds(ctx, facts)
         _update_issues(ctx, features)
         _planning_rules(ctx, facts)

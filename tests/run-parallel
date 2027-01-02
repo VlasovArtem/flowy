@@ -219,7 +219,7 @@ MIXED_UNIT_TESTS = {
     "test_flowy_away": ("AwayGrantTest.*", "RulesTest.*"),
     "test_flowy_lead_plan": ("PlanTest.*", "ProposalTest.*", "ConfirmTest.*"),
     "test_flowy_lead_step": ("StepTest.*", "ActiveWorkTest.*", "StoreTest.*"),
-    "test_flowy_lead_loop": ("FactsTest.*", "StartTest.*", "RecoverTest.*", "PauseTest.*", "RunCliTest.test_run_refusals"),
+    "test_flowy_lead_loop": ("FactsTest.*", "StartTest.*", "RecoverTest.*", "PauseTest.*", "FixTest.*", "RunCliTest.test_run_refusals"),
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),
     "test_flowy_state_more": ("StateTest.*",),
     "test_flowy_engine": ("ResolverTest.*",),
