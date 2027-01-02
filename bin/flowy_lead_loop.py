@@ -346,6 +346,22 @@ def _ff(cmd, ctx):
     return {"ok": True}
 
 
+def start_brief(ticket):
+    """The brief text of a feature start (stub)."""
+    return ""
+
+
+class keep_awake:  # noqa: N801 - a context manager (stub)
+    def __init__(self, setting, platform=sys.platform, popen=subprocess.Popen):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 def _start(cmd, ctx):
     n = cmd["issue"]
     if cmd.get("refresh"):  # a delayed or recovered launch: the checkout may have changed since the first ff

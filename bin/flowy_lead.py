@@ -62,6 +62,21 @@ def ticket_number(state):
     return int(found.group(1)) if found else None
 
 
+def rules_path(ws_dir, ticket):
+    """<run>/rules.md of the live run that names the ticket, or None (stub)."""
+    return None
+
+
+def rules_for_feature(fdir):
+    """rules_path for the ticket of a feature folder, or None (stub)."""
+    return None
+
+
+def write_rules(run_dir, plan):
+    """Write <run>/rules.md and return its path (stub)."""
+    return pathlib.Path(run_dir) / "rules.md"
+
+
 def write_report(run_dir, state, plan):
     """A minimal <run>/report.md: the run status and one row per issue (task 9 completes it)."""
     rows = ["| Issue | Status | Reason |", "|---|---|---|"]

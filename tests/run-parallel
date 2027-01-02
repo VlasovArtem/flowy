@@ -141,6 +141,7 @@ UNIT_FILES = frozenset((
     "test_flowy_lead_plan",
     "test_flowy_lead_step",
     "test_flowy_lead_loop",
+    "test_flowy_lead_rules",
     "test_flowy_away_review",
     "test_flowy_labels",
     "test_flowy_names",
