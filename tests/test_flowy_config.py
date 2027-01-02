@@ -89,15 +89,15 @@ class MergeTest(Base):
             eff = flowy_config.effective(self.ws)
             self.assertEqual(set(eff), set(flowy_config.KEYS))
             self.assertTrue(all(src == "default" for _, src in eff.values()))
-            self.assertEqual(eff["engine"], ("model", "default"))
+            self.assertEqual(eff["engine"], ("coordinator", "default"))
             self.assertEqual(eff["board.stale_after"], ("30m", "default"))
 
     def test_engine_precedence_and_legacy_source(self):
         cases = (
-            ("engine: tick\nplanning:\n  runner: model\n", None, ("tick", "workspace")),
-            ("planning:\n  runner: tick\n", "engine: model\n", ("tick", "workspace (planning.runner)")),
-            ("repo: /x\n", "engine: tick\n", ("tick", "global")),
-            ("repo: /x\n", None, ("model", "default")),
+            ("engine: tick\nplanning:\n  runner: model\n", None, ("coordinator", "workspace")),
+            ("planning:\n  runner: tick\n", "engine: model\n", ("coordinator", "workspace (planning.runner)")),
+            ("repo: /x\n", "engine: tick\n", ("coordinator", "global")),
+            ("repo: /x\n", None, ("coordinator", "default")),
         )
         for ws_text, global_text, want in cases:
             with self.subTest(ws=ws_text, glob=global_text):
@@ -113,14 +113,20 @@ class MergeTest(Base):
 
     def test_engine_accepts_coordinator_and_rejects_other_values(self):
         self.assertEqual(flowy_config.KEYS["engine"].allowed, ("model", "tick", "coordinator"))
-        self.assertEqual(flowy_config.KEYS["engine"].default, "model")
+        self.assertEqual(flowy_config.KEYS["engine"].default, "coordinator")
         for value in ("model", "tick", "coordinator"):
             with self.subTest(workspace=value):
                 self.ws_yaml(f"repo: /x\nengine: {value}\n")
-                self.assertEqual(flowy_config.effective(self.ws, keys=["engine"])["engine"], (value, "workspace"))
+                want = "coordinator" if value == "tick" else value
+                with contextlib.redirect_stderr(io.StringIO()):
+                    got = flowy_config.effective(self.ws, keys=["engine"])["engine"]
+                self.assertEqual(got, (want, "workspace"))
         with self.subTest("global"):
             self.ws_yaml("repo: /x\n")
             self.global_yaml("engine: coordinator\n")
+            self.assertEqual(flowy_config.effective(self.ws, keys=["engine"])["engine"], ("coordinator", "global"))
+        with self.subTest("global tick"), contextlib.redirect_stderr(io.StringIO()):
+            self.global_yaml("engine: tick\n")
             self.assertEqual(flowy_config.effective(self.ws, keys=["engine"])["engine"], ("coordinator", "global"))
         with self.subTest("legacy key"), contextlib.redirect_stderr(io.StringIO()):
             self.ws_yaml("planning:\n  runner: coordinator\n")
@@ -134,15 +140,21 @@ class MergeTest(Base):
         with self.subTest("default does not change"):
             (self.ws / "flowy.yaml").unlink()
             (self.xdg / "flowy" / "config.yaml").unlink()
-            self.assertEqual(flowy_config.get("engine", self.ws), "model")
+            self.assertEqual(flowy_config.get("engine", self.ws), "coordinator")
 
     def test_legacy_warning_once_per_process(self):
         self.ws_yaml("planning:\n  runner: tick\n")
         r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('engine', ws)); print(c.get('engine', ws))\n")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split(), ["tick", "tick"])
+        self.assertEqual(r.stdout.split(), ["coordinator", "coordinator"])
         lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
-        self.assertEqual(lines, ["planning.runner is deprecated, use engine"])
+        self.assertEqual(lines, [flowy_config.TICK_WARNING])
+        with self.subTest("engine: tick"):
+            self.ws_yaml("engine: tick\n")
+            r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('engine', ws)); print(c.get('engine', ws))\n")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split(), ["coordinator", "coordinator"])
+            self.assertEqual([ln for ln in r.stderr.splitlines() if ln.strip()], [flowy_config.TICK_WARNING])
 
     def test_malformed_global_and_invalid_engine_raise(self):
         gp = self.global_yaml("cleanup: [\n")
@@ -167,8 +179,8 @@ class MergeTest(Base):
         self.ws_yaml("planning:\n  runner: tick\ntick:\n  companion_layout: fancy\n")
         self.global_yaml('cleanup:\n  auto: "true"\n')
         r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('engine', ws))\n")
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "tick"), r.stderr)
-        self.assertEqual(r.stderr.strip(), "planning.runner is deprecated, use engine")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "coordinator"), r.stderr)
+        self.assertEqual(r.stderr.strip(), flowy_config.TICK_WARNING)
         r = self.py(f"ws = Path({str(self.ws)!r})\nprint(c.get('cleanup.interval_minutes', ws))\n")
         self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.strip()), (0, "10", ""))
         for key in ("cleanup.auto", "tick.companion_layout"):
@@ -324,7 +336,7 @@ class MigrateTest(Base):
         self.assertEqual(path.read_bytes(), before)
         self.assertTrue(flowy_config.migrate_engine(path))
         text = path.read_text()
-        self.assertIn("engine: tick", text)
+        self.assertIn("engine: coordinator", text)
         self.assertNotIn("runner", text)
         self.assertIn("max_parallel_tasks: 3", text)
         self.assertIn("# keep me", text)
@@ -343,7 +355,27 @@ class MigrateTest(Base):
             flowy_config.migrate_engine(path)
             text = path.read_text()
             self.assertIn("runner: x", text)
-            self.assertIn("engine: tick", text)
+            self.assertIn("engine: coordinator", text)
+        with self.subTest("engine tick is rewritten"):
+            write(self.ws, "flowy.yaml", "# c\nrepo: /x\nengine: tick\n")
+            self.assertIn("engine tick as coordinator", flowy_config.migrate_engine(path, dry_run=True))
+            flowy_config.migrate_engine(path)
+            text = path.read_text()
+            self.assertIn("engine: coordinator", text)
+            self.assertNotIn("tick", text)
+            self.assertIn("# c", text)
+        with self.subTest("engine tick with planning.runner model"):
+            write(self.ws, "flowy.yaml", "engine: tick\nplanning:\n  runner: model\n  max_parallel_tasks: 3\n")
+            self.assertTrue(flowy_config.migrate_engine(path))
+            text = path.read_text()
+            self.assertIn("engine: coordinator", text)
+            self.assertNotIn("runner", text)
+            self.assertIn("max_parallel_tasks: 3", text)
+        with self.subTest("engine model is untouched"):
+            write(self.ws, "flowy.yaml", "# c\nengine: model\n")
+            before = path.read_bytes()
+            self.assertEqual(flowy_config.migrate_engine(path), "")
+            self.assertEqual(path.read_bytes(), before)
         with self.subTest("invalid legacy value"):
             write(self.ws, "flowy.yaml", "# c\nrepo: /x\nplanning:\n  runner: fast\n")
             before = path.read_bytes()
@@ -475,7 +507,7 @@ class CliTest(Base):
         code, out, err = self.flowy("ws", "tick.max_fixes")
         self.assertEqual((code, out.strip()), (0, "5"), err)
         code, out, err = self.flowy("ws", "engine")
-        self.assertEqual((code, out.strip()), (0, "model"), err)
+        self.assertEqual((code, out.strip()), (0, "coordinator"), err)
         code, out, err = self.flowy("ws", "tick.ci")
         self.assertEqual((code, out.strip()), (0, "true"), err)
         write(self.xdg, "flowy/config.yaml", "tick:\n  ci: false\n")

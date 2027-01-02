@@ -336,6 +336,20 @@ class TickTest(Fixture, unittest.TestCase):
                 f.write(f"planning:\n  runner: {runner}\n" if legacy else f"engine: {runner}\n")
             if max_fixes is not None:
                 f.write(f"tick:\n  max_fixes: {max_fixes}\n")
+        self.store_engine(runner)
+
+    def store_engine(self, runner):
+        """The feature's engine is the stored one (ADR 0080): the configured runner is written into state.json too."""
+        if not (self.feature / "state.json").exists():
+            return
+        state = read_state(self.feature, home=self.t)
+        if runner in ("model", "tick"):
+            state["engine"] = runner
+        elif runner is None or runner == "":
+            state.pop("engine", None)
+        else:
+            return
+        write_state(self.feature, state, home=self.t)
 
     def todo(self, runner="tick", max_fixes=None, steps=("lint", "build", "unit"), legacy=False):
         """A fresh fixture whose task 3 was never started."""

@@ -134,7 +134,7 @@ class StateBase(unittest.TestCase):
         features_dir = ws_root / "features"
         fdir = features_dir / feat
         fdir.mkdir(parents=True, exist_ok=True)
-        (ws_root / "flowy.yaml").write_text("name: " + ws + "\n")
+        (ws_root / "flowy.yaml").write_text("name: " + ws + "\nengine: model\n")
         call_log = self.dir / "flowy_calls.txt"
         body = (
             "#!/usr/bin/env python3\n"
@@ -1931,7 +1931,7 @@ class WorkspaceRepoTest(StateBase):
         a, b = self.dir / "a", self.dir / "b"
         a.mkdir()
         b.mkdir()
-        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {a}\n")
+        (ws / "flowy.yaml").write_text(f"name: myws\nengine: model\nrepo: {a}\n")
         (ws / "flowy.local.yaml").write_text(f"repo: {b}\n")
         (fdir / "state.md").write_text(MD)
         r = self._run_raw("myws", "feat", "init", "--title", "Demo", env=env, cwd=str(self.dir))
@@ -1968,7 +1968,7 @@ class LocalFileTest(StateBase):
         git(repo, "commit", "-q", "--allow-empty", "-m", "x")
         wt = self.dir / "wt"
         git(repo, "worktree", "add", "-q", "-b", "side", str(wt))
-        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {repo}\n")
+        (ws / "flowy.yaml").write_text(f"name: myws\nengine: model\nrepo: {repo}\n")
         old = {"feature": "feat", "stage": "in-progress", "repo": str(wt),
                "orchestrator": {"session": "OS", "pane": "OP"}, "orchestrator_since": "2026-01-01T00:00:00",
                "tasks": {"1": {"stage": "todo", "session": "TS", "worktree": "/some/wt"}},

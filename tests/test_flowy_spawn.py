@@ -66,6 +66,7 @@ class HeadlessSpawnTest(unittest.TestCase):
             "flowy.yaml",
             "\n".join([
                 f"repo: {self.repo}",
+                "engine: model",
                 "agents:",
                 "  coordinator:",
                 "    provider: claude",

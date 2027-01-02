@@ -254,7 +254,7 @@ class CleanupCase(unittest.TestCase):
     # workspace, state and GitHub data
 
     def configure(self, cleanup=None, git=None):
-        cfg = {"git": git or {"base": self.base}, "github": {"repo": REPO}, "repo": str(self.repo)}
+        cfg = {"engine": "model", "git": git or {"base": self.base}, "github": {"repo": REPO}, "repo": str(self.repo)}
         if cleanup is not None:
             cfg["cleanup"] = cleanup
         (self.ws / "flowy.yaml").write_text(json.dumps(cfg))  # JSON is YAML

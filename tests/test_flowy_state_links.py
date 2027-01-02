@@ -26,7 +26,7 @@ class StateLinksTest(unittest.TestCase):
         self.ws = self.root / "myws"
         self.dir = self.ws / "features" / "feat"
         self.dir.mkdir(parents=True)
-        (self.ws / "flowy.yaml").write_text("name: myws\n")
+        (self.ws / "flowy.yaml").write_text("name: myws\nengine: model\n")
         register_workspace(self, self.ws)
         self.log = self.root / "fake.log"
 

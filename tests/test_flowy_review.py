@@ -157,7 +157,7 @@ class FlowyReviewRunTest(unittest.TestCase):
         shutil.copytree(BIN, engine / "bin", ignore=shutil.ignore_patterns("__pycache__"))
         ws = engine / "workspaces" / "w"
         ws.mkdir(parents=True)
-        (ws / "flowy.yaml").write_text(f"repo: {self.repo}\n{review_yaml}")
+        (ws / "flowy.yaml").write_text(f"repo: {self.repo}\nengine: model\n{review_yaml}")
         self.review_bin = engine / "bin"
         self.ws_env = {"FLOWY_WS": "w"}
 

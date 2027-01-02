@@ -150,7 +150,7 @@ class CloseHelpers:
         wsdir = self.dir.parent / "ws"
         self.dir = wsdir / "features" / "demo"
         self.dir.mkdir(parents=True)
-        (wsdir / "flowy.yaml").write_text("name: ws\n")
+        (wsdir / "flowy.yaml").write_text("name: ws\nengine: model\n")
         self.wsroot = wsdir.parent / "wsroot"  # the registry: workspaces/ws -> wsdir (ADR 0071)
         self.wsroot.mkdir()
         register_workspace(self, wsdir, root=self.wsroot)

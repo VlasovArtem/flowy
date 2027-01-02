@@ -518,19 +518,25 @@ class WaitAnyTest(Base):
         self.assertEqual((self.dir / "state.json").read_bytes(), raw)  # raw-state-ok
 
     def test_wait_any_fails_on_an_invalid_engine(self):
+        """The engine of an existing feature is the stored one: a bad workspace setting fails nothing here (ADR 0080)."""
         inputs = self.module.flowy_schedule_inputs
-        seeds = {"answered polled need": lambda: self.seed([self.polled("q1", "blue", task="2", to="S1")], [],
-                                                           {"2": {"stage": "implementation", "runner": "tick"}}),
-                 "empty state": lambda: self.seed()}
-        for name, seed in seeds.items():
-            with self.subTest(state=name):
-                seed()
-                start = time.monotonic()
-                code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness",
-                                            runner=inputs.InputError("engine: invalid value 'bogus'"))
-                self.assertEqual((code, out), (1, ""))
-                self.assertIn("bogus", self.last_stderr)
-                self.assertLess(time.monotonic() - start, 4, "fails at once, no wait")
+        bad = inputs.InputError("engine: invalid value 'bogus'")
+        with self.subTest("empty state"):
+            self.seed()
+            start = time.monotonic()
+            code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness", runner=bad)
+            self.assertEqual((code, out), (124, ""))
+            self.assertNotIn("bogus", self.last_stderr)
+            self.assertLess(time.monotonic() - start, 4, "no real wait")
+        with self.subTest("a stored tick feature leaves out its tq- answers and the dep of a tick task"):
+            self.seed([self.polled("tq-3-1", task="3"), self.polled("dep-4")], [],
+                      {"3": {"stage": "implementation", "runner": "tick"}, "4": {"stage": "todo"}})
+            st = self.state()
+            st["engine"] = "tick"
+            self.write_state(st)
+            code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness", runner=bad)
+            self.assertEqual((code, out), (124, ""))
+            self.assertNotIn("bogus", self.last_stderr)
 
     def test_wait_any_shows_a_new_answer_during_the_wait(self):
         self.seed([self.polled("h1", "x", to="S9:left")], [])

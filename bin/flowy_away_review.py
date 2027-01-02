@@ -23,6 +23,7 @@ import flowy_agents  # noqa: E402
 import flowy_answers  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_labels  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_statefile  # noqa: E402
@@ -261,7 +262,7 @@ def _preflight(fdir):
     ok, why = flowy_away.check("approve-plans", workspace_dir=fdir.resolve().parent.parent)
     if not ok:
         return None, why
-    if st.get("engine") == "coordinator":
+    if flowy_engine.feature_engine(st) == "coordinator":
         return None, "the feature runs in a coordinator: the developer approves"
     need = next((x for x in st.get("needs") or [] if x.get("id") == "approve-plan"), None)
     if need is None or "answer" in need:

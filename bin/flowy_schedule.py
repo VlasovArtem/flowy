@@ -75,13 +75,17 @@ def running(tasks, runner, live):
     return out
 
 
-def parse_cap(value, runtime):
-    """The cap: 1 unless the runtime is agterm, else planning.max_parallel_tasks (2 when not set)."""
+def cap_value(value):
+    """The task cap: `value` validated, 2 when None."""
     if value is not None and (type(value) is not int or value < 1):
         raise ValueError(f"{CAP_KEY} must be a whole number from 1 up, got {value!r}")
-    if runtime != "agterm":
-        return 1
     return 2 if value is None else value
+
+
+def parse_cap(value, runtime):
+    """The cap: 1 unless the runtime is agterm, else planning.max_parallel_tasks (2 when not set)."""
+    cap = cap_value(value)
+    return cap if runtime == "agterm" else 1
 
 
 def stopped(task):

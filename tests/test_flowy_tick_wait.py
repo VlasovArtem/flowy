@@ -28,7 +28,7 @@ class FeatureWaitTest(unittest.TestCase):
     def setUp(self):
         self.tick = load_tick()
         self.feature = Path("feature")
-        self.state = {"tasks": {"1": {"stage": "merged", "runner": "tick"}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "merged", "runner": "tick"}}}
 
     def run_wait(self, clock, rows=()):
         out = io.StringIO()
@@ -53,7 +53,7 @@ class FeatureWaitTest(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_feature_wait_times_out_after_last_pass(self):
-        self.state = {"tasks": {"1": {"stage": "todo"}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "todo"}}}
         code, output, _, run_tick, sleep = self.run_wait([0, 0, 0, 0, 2])
         self.assertEqual((code, output), (124, ""))
         run_tick.assert_called_once()
@@ -66,7 +66,7 @@ class FeatureWaitTest(unittest.TestCase):
             clock.advance(0.75 if clock.now == 0 else 0.8)
 
         tick = FakeCommandAdapter(finish_pass, finish_pass)
-        self.state = {"tasks": {"1": {"stage": "todo"}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "todo"}}}
         with (mock.patch.dict(os.environ, {"FLOWY_WAIT": "2", "FLOWY_TEST": "1"}),
               mock.patch.object(self.tick.time, "monotonic", side_effect=clock.monotonic),
               mock.patch.object(self.tick.time, "sleep", side_effect=clock.sleep),
@@ -85,7 +85,7 @@ class FeatureWaitTest(unittest.TestCase):
         self.assertGreater(clock.now, 2)
 
     def test_waiting_flow_has_no_report_line_before_timeout(self):
-        self.state = {"tasks": {"1": {"stage": "implementation", "runner": "tick", "attempt": 1,
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "implementation", "runner": "tick", "attempt": 1,
                                        "flow": {"step": "waiting"}}}}
         code, output, _, run_tick, sleep = self.run_wait([0, 0, 0, 0, 2])
         self.assertEqual((code, output), (124, ""))
@@ -93,7 +93,7 @@ class FeatureWaitTest(unittest.TestCase):
         sleep.assert_called_once_with(2)
 
     def test_unhandled_flow_event_is_reported(self):
-        self.state = {"tasks": {"1": {"stage": "blocked", "runner": "tick", "attempt": 1}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "blocked", "runner": "tick", "attempt": 1}}}
         row = {"id": "flow-1-1", "task": "1", "type": "blocked",
                "data": {"text": "needs input", "pr": 7}}
         code, output, _, run_tick, sleep = self.run_wait([0, 0, 0], rows=[row])
@@ -102,7 +102,7 @@ class FeatureWaitTest(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_handled_flow_event_is_not_reported(self):
-        self.state = {"tasks": {"1": {"stage": "todo", "runner": "tick", "handled": ["flow-1-1"]}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "todo", "runner": "tick", "handled": ["flow-1-1"]}}}
         row = {"id": "flow-1-1", "task": "1", "type": "blocked", "data": {"text": "needs input"}}
         code, output, _, run_tick, sleep = self.run_wait([0, 0, 0, 0, 2], rows=[row])
         self.assertEqual((code, output), (124, ""))
@@ -110,7 +110,7 @@ class FeatureWaitTest(unittest.TestCase):
         sleep.assert_called_once_with(2)
 
     def test_feature_wait_reports_failed_advance(self):
-        self.state = {"tasks": {"1": {"stage": "todo"}, "2": {"stage": "todo"}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "todo"}, "2": {"stage": "todo"}}}
 
         def fail(_feature, failed, **_kwargs):
             self.state["tasks"]["2"]["attempt"] = 1
@@ -132,7 +132,7 @@ class FeatureWaitTest(unittest.TestCase):
         self.assertLess(output.index("task 2: started"), output.index("could not advance task(s) 1"), output)
 
     def test_a_refused_start_is_reported_once_until_it_is_handled(self):
-        self.state = {"tasks": {"1": {"stage": "todo", "runner": "tick", "attempt": 0}}}
+        self.state = {"engine": "tick", "tasks": {"1": {"stage": "todo", "runner": "tick", "attempt": 0}}}
         row = {"id": "start-1-1-9", "task": "1", "type": "refused", "data": {"text": "no plan"}}
         code, output, _, _, _ = self.run_wait([0, 0, 0], rows=[row])
         self.assertEqual((code, output.strip()), (0, "start-1-1-9 task 1: start refused: no plan"))
@@ -140,7 +140,7 @@ class FeatureWaitTest(unittest.TestCase):
     def test_a_start_and_a_merge_since_the_last_pass_are_reported_in_task_order(self):
         before = {"1": {"stage": "pr-review", "runner": "tick"}, "2": {"stage": "todo", "runner": "tick"}}
         after = {"1": {"stage": "merged", "runner": "tick"}, "2": {"stage": "todo", "runner": "tick", "attempt": 1}}
-        states = [{"tasks": before}, {"tasks": after}]  # the read before the first pass, and the one after it
+        states = [{"engine": "tick", "tasks": before}] * 2 + [{"engine": "tick", "tasks": after}]  # the runner read, the read before the first pass, and the one after it
         out = io.StringIO()
         with (mock.patch.dict(os.environ, {"FLOWY_WAIT": "60", "FLOWY_TEST": "1"}),
               mock.patch.object(self.tick.time, "monotonic", return_value=0),
@@ -209,7 +209,7 @@ class TaskWaitTest(unittest.TestCase):
 
         def read_state(_feature):
             task = shown.pop(0) if len(shown) > 1 else shown[0]
-            return {"tasks": {"3": task}, "needs": [{"id": "tq-3-1"}] if question else []}
+            return {"engine": "tick", "tasks": {"3": task}, "needs": [{"id": "tq-3-1"}] if question else []}
 
         with (mock.patch.dict(os.environ, {"FLOWY_WAIT": str(seconds)}),
               mock.patch.object(self.tick.time, "monotonic", side_effect=clock.monotonic),
@@ -287,7 +287,7 @@ class PassSyncTest(unittest.TestCase):
 
     def run_pass(self, **kwargs):
         with (mock.patch.object(self.tick, "sync_feature", autospec=True) as sync,
-              mock.patch.object(self.tick, "read_state", autospec=True, return_value={"tasks": {}}),
+              mock.patch.object(self.tick, "read_state", autospec=True, return_value={"engine": "tick", "tasks": {}}),
               mock.patch.object(self.tick, "apply_needs", autospec=True, return_value=False),
               mock.patch.object(self.tick, "start_picks", autospec=True, return_value=0),
               mock.patch.object(self.tick, "snapshot_pages", autospec=True),

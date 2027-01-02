@@ -16,6 +16,7 @@ import json, os, pathlib, shlex, subprocess, sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from flowy_launch import script_argv  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 OPS = {"&&", "||", ";", "|", "&", "\n"}
 WRAPPERS = {"rtk", "command", "exec", "time", "nohup"}
@@ -125,7 +126,7 @@ def feature_dirs(cwd, branch):
 def coordinator_feature(fdir):
     """Whether the feature's state.json says `engine: coordinator`."""
     try:
-        return flowy_statefile.load(fdir, repo=False).get("engine") == "coordinator"
+        return flowy_engine.feature_engine(flowy_statefile.load(fdir, repo=False)) == "coordinator"
     except (OSError, ValueError, AttributeError):
         return False
 

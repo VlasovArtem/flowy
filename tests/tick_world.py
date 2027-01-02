@@ -109,6 +109,19 @@ class World:
         if cap is not None:
             config.setdefault("planning", {})["max_parallel_tasks"] = cap
         (self.ws_dir / "flowy.yaml").write_text(json.dumps(config))
+        self.store_engine(runner)
+
+    def store_engine(self, runner):
+        """The feature's engine is the stored one (ADR 0080): the configured runner is written into state.json too;
+        a value that is neither model nor tick leaves the stored engine as it is."""
+        state = self.read()
+        if runner is None:
+            state.pop("engine", None)
+        elif runner in ("model", "tick"):
+            state["engine"] = runner
+        else:
+            return
+        write_state(self.feature, state, home=self.t)
 
     def behave(self, **table):
         """Per kind (or `<n>:<kind>` through **{...}) a list of steps, one per call (the last repeats): None (success), "none" (no result),
@@ -169,7 +182,7 @@ class World:
             with mock.patch.object(flowy_schedule_inputs, "_warned", False):  # a process of its own warns again
                 try:
                     r = run_state(argv[1], *argv[2:], env=dict(os.environ) if env is None else env,
-                                  tools=self.tools())
+                                  tools=self.tools(), clock=getattr(self, "clock", None))
                 except Exception as exc:  # as a process: a traceback and exit 1
                     return done(argv, 1, "", f"{type(exc).__name__}: {exc}\n")
             return done(argv, r.returncode, r.stdout, r.stderr)
