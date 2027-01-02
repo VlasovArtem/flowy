@@ -74,7 +74,8 @@ class Gh:
             view = dict(self.views[n])
             if n in self.files:
                 view["changedFiles"] = len(self.files[n])
-            return 0, json.dumps(view), ""
+            wanted = args[args.index("--json") + 1].split(",")  # like gh: only the requested fields come back
+            return 0, json.dumps({k: v for k, v in view.items() if k in wanted}), ""
         if args[0] == "api":
             self.events.append("gh api")
             joined = " ".join(args)
@@ -311,6 +312,74 @@ class GateTest(unittest.TestCase):
                     self.assertEqual(got[1], reason)
                     self.assertIs(got[2].get("pause"), True)
 
+    def _task_pr_fixture(self, fix):
+        """Turn the fixture into a task PR 41 into main (no feature branch) while task 3 has not started."""
+        state = flowy_statefile.load(fix.fdir, repo=False)
+        state.pop("branch")
+        state.pop("pr")
+        state["tasks"]["1"]["stage"] = "pr-review"
+        state["tasks"]["3"].update(stage="todo")
+        for key in ("plan_hash", "flow", "finished"):
+            state["tasks"]["3"].pop(key)
+        write_state(fix.fdir, state)
+        fix.gh.views[41] = dict(fix.gh.views[40], headRefOid="h1", headRefName="feat/5-1")
+        fix.gh.files[41] = ["bin/a.py"]
+        return state
+
+    def test_a_task_pr_does_not_wait_for_a_task_that_has_not_started(self):
+        with fixture() as fix, grant():
+            self._task_pr_fixture(fix)
+            ok, reason, _ = lm.gate(fix.ctx, 5, 41)
+            self.assertTrue(ok, reason)
+
+    def test_the_finish_evidence_is_positive(self):
+        for name, edit in (("missing finished", lambda t: t.pop("finished")),
+                           ("stale attempt", lambda t: t["finished"].update(attempt=0)),
+                           ("open list missing", lambda t: t["finished"].pop("open")),
+                           ("review limit", lambda t: t.update(review_limit=True))):
+            with self.subTest(name), fixture() as fix, grant():
+                state = flowy_statefile.load(fix.fdir, repo=False)
+                edit(state["tasks"]["2"])
+                write_state(fix.fdir, state)
+                self.assertRefused(lm.gate(fix.ctx, 5, 40), "task 2")
+
+    def test_an_open_request_of_a_task_refuses(self):
+        with fixture() as fix, grant():
+            state = flowy_statefile.load(fix.fdir, repo=False)
+            state["requests"] = [{"status": "open", "payload": {"task": 2, "kind": "pr-fix"}}]
+            write_state(fix.fdir, state)
+            self.assertRefused(lm.gate(fix.ctx, 5, 40), "open request")
+
+    def test_the_baseline_needs_both_core_files(self):
+        with fixture() as fix, grant():
+            (fix.fdir / "0_specs.md").unlink()
+            with self.assertRaises(OSError):
+                lm.baseline(fix.fdir)
+            self.assertFalse(lm.gate(fix.ctx, 5, 40)[0])
+        with fixture() as fix, grant():
+            fix.ctx.state["issues"]["5"]["baseline"].pop("0_specs.md")
+            self.assertRefused(lm.gate(fix.ctx, 5, 40), "baseline")
+        with fixture() as fix, grant():
+            (fix.fdir / "adr" / "0086-x.md").chmod(0)
+            try:
+                with self.assertRaises(OSError):
+                    lm.baseline(fix.fdir)
+            finally:
+                (fix.fdir / "adr" / "0086-x.md").chmod(0o644)
+
+    def test_a_malformed_file_entry_refuses(self):
+        with fixture(pr_files=[""]) as fix, grant():
+            self.assertRefused(lm.gate(fix.ctx, 5, 40), "file name")
+        with fixture() as fix, grant():
+            real = fix.gh.__call__
+
+            def gh(args, cwd, timeout):
+                if args[0] == "api" and "/files" in " ".join(args):
+                    return 0, json.dumps([{"filename": "bin/a.py", "status": "renamed"}] * 3), ""
+                return real(args, cwd, timeout)
+            fix.ctx.gh = gh
+            self.assertRefused(lm.gate(fix.ctx, 5, 40), "previous_filename")
+
 
 def DEFAULT_FILES_ROWS():
     return {n: [(p, "edit") for p in ps] for n, ps in DEFAULT_FILES.items()}
@@ -448,6 +517,27 @@ class MergeTest(unittest.TestCase):
                 got = lm.merge(fix.ctx, 5, 40)
             self.assertFalse(got["ok"])
             self.assertIn("holds the close lock", got["refused"])
+            self.assertEqual(fix.gh.merges(), [])
+
+    def test_a_review_or_base_change_after_ready_blocks(self):
+        for name, over, word in (("change request", {"reviewDecision": "CHANGES_REQUESTED"}, "change request"),
+                                 ("retarget", {"baseRefName": "other"}, "base branch")):
+            with self.subTest(name), fixture(draft=True) as fix, grant():
+                fix.gh.after_ready = over
+                got = lm.merge(fix.ctx, 5, 40)
+                self.assertFalse(got["ok"])
+                self.assertIn(word, got["refused"])
+                self.assertIn("already marked ready", got["refused"])
+                self.assertEqual(fix.gh.merges(), [])
+
+    def test_the_grant_is_checked_right_before_ready(self):
+        with fixture(draft=True) as fix:
+            answers = iter([OK, (False, "grant expired")])
+            with mock.patch.object(flowy_away, "check", autospec=True, side_effect=lambda *a, **k: next(answers)), \
+                 mock.patch.object(flowy_merge, "ship_gate", autospec=True):
+                got = lm.merge(fix.ctx, 5, 40)
+            self.assertIn("grant expired", got["refused"])
+            self.assertEqual(fix.gh.readies(), [])
             self.assertEqual(fix.gh.merges(), [])
 
 

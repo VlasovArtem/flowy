@@ -209,6 +209,35 @@ def _on_baseline(ctx, cmd, ev):
         ctx.st["issues"][str(cmd["issue"])]["baseline"] = ev["baseline"]
 
 
+def _tried(st, pr, head):
+    """True when (PR, head) was ever tried: the latest record or the history of every head tried on the PR."""
+    rec = (st.get("merges") or {}).get(str(pr)) or {}
+    return bool(head) and (rec.get("head") == head or head in (st.get("merge_heads") or {}).get(str(pr), []))
+
+
+def _mark_tried(st, pr, head):
+    st.setdefault("merges", {})[str(pr)] = {"head": head, "tried": True}
+    heads = st.setdefault("merge_heads", {}).setdefault(str(pr), [])
+    if head not in heads:
+        heads.append(head)
+
+
+def _clear_tried(st, pr, head):
+    """Forget only the refused (PR, head); the other heads tried on the PR stay tried."""
+    pr = str(pr)
+    heads = [h for h in (st.get("merge_heads") or {}).get(pr, []) if h != head]
+    if heads:
+        st["merge_heads"][pr] = heads
+    else:
+        (st.get("merge_heads") or {}).pop(pr, None)
+    rec = (st.get("merges") or {}).get(pr)
+    if isinstance(rec, dict) and rec.get("head") == head:
+        if heads:
+            st["merges"][pr] = {"head": heads[-1], "tried": True}
+        else:
+            st["merges"].pop(pr)
+
+
 def _on_merge(ctx, cmd, ev):
     """The (PR, head) stays recorded as tried after `merged` and `failed`; a `refused` one is evaluated again."""
     n, pr, head = cmd["issue"], str(cmd["pr"]), cmd.get("head")
@@ -217,8 +246,9 @@ def _on_merge(ctx, cmd, ev):
         ctx.decide(n, "merged", f"#{pr} at {head}")
         return
     if ev.get("refused") is not None:
-        if (ctx.st.get("merges") or {}).get(pr, {}).get("head") == head:
-            ctx.st["merges"].pop(pr)
+        _clear_tried(ctx.st, pr, head)
+        if ev.get("released"):  # not dispatched (the run was not running): reconsidered when it runs again
+            return
         reason = str(ev["refused"])
         if ev.get("pause"):
             if ctx.st["status"] == "running":
@@ -316,10 +346,9 @@ def _update_issues(ctx, features):
 
 
 def _merge_rule(ctx, facts, features):
-    """Merge each open PR into the base of a `ready-for-merge` issue whose rule is script (AC-7, AC-8): one command
-    per (PR, head), recorded before it runs; the gate itself is flowy_lead_merge's."""
+    """Reasons of a `ready-for-merge` issue that is not merged by the script (AC-7): its merge rule, a missing grant;
+    a merge that failed waits for a new head. Nothing is queued here (see _merge_schedule)."""
     grant = facts.get("grant") if isinstance(facts.get("grant"), dict) else {"ok": False, "reason": "no grant read"}
-    merges = ctx.st.setdefault("merges", {})
     for entry in ctx.plan["issues"]:
         n = entry["number"]
         iss = ctx.st["issues"][str(n)]
@@ -328,7 +357,7 @@ def _merge_rule(ctx, facts, features):
             continue
         open_prs = _open_prs(feat)
         if iss["status"] == "waiting" and iss.get("wait") == MERGE_WAIT:
-            if not any((merges.get(str(p["pr"])) or {}).get("head") != p.get("head") for p in open_prs):
+            if all(_tried(ctx.st, p["pr"], p.get("head")) for p in open_prs):
                 continue
             ctx.set(n, "ready-for-merge")
         if iss["status"] != "ready-for-merge" or not open_prs:
@@ -340,13 +369,31 @@ def _merge_rule(ctx, facts, features):
             continue
         if not grant.get("ok"):
             ctx.set(n, "ready-for-merge", f"no merge grant: {grant.get('reason', '')}")
+
+
+def _merge_schedule(ctx, facts, features):
+    """Queue one `merge` per open base PR head that was not tried yet, recorded before it runs (intent first).
+
+    Runs after the pause and stop rules and only in a running run: a merge is never queued for a run that paused or
+    stopped in the same pass. The gate itself is flowy_lead_merge's; every eligible pair is queued, so a refused PR
+    never starves the next one."""
+    grant = facts.get("grant") if isinstance(facts.get("grant"), dict) else {}
+    if ctx.st["status"] != "running" or not grant.get("ok"):
+        return
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        iss = ctx.st["issues"][str(n)]
+        feat = features.get(str(n))
+        if feat is None or iss["status"] != "ready-for-merge" or entry.get("merge") != "script":
             continue
-        for p in open_prs:
+        if any(c["type"] == "merge" and c.get("issue") == n for c in ctx.st["outbox"]):
+            continue
+        for p in _open_prs(feat):
             head = p.get("head")
-            if head and p.get("ci") == "passed" and (merges.get(str(p["pr"])) or {}).get("head") != head:
-                merges[str(p["pr"])] = {"head": head, "tried": True}  # intent first: a restart never repeats it
+            # ci "none" goes to the gate too: it records why (no required check has run on the head)
+            if head and p.get("ci") in ("passed", "none") and not _tried(ctx.st, p["pr"], head):
+                _mark_tried(ctx.st, p["pr"], head)  # intent first: a restart never repeats it
                 ctx.emit("merge", n, pr=p["pr"], head=head)
-                break
 
 
 def _any_active(ctx, features):
@@ -675,6 +722,7 @@ def step(state, event, now, plan):
         _skip_dependents(ctx)
         active = _any_active(ctx, features)
         _check_stop(ctx, facts, active)
+        _merge_schedule(ctx, facts, features)
         if ctx.st["status"] == "running":
             _maybe_start(ctx, facts, active)
     return ctx.st, ctx.cmds, ctx.decs

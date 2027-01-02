@@ -499,6 +499,10 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": "the run stopped"}
             elif cmd["type"] not in EXEC:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
+            elif cmd["type"] == "merge" and self.state.get("status") != "running":
+                # a paused or stopped run writes nothing remote: the intent is released, not executed
+                res = {"id": cmd["id"], "ok": False, "refused": "the run is not running", "released": True,
+                       "reason": "the run is not running"}
             else:
                 res = execute(cmd, self.ctx)
             if cmd["type"] == "report" and not res.get("ok"):

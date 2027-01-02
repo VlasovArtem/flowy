@@ -396,6 +396,52 @@ class MergeStepTest(unittest.TestCase):
             self.assertEqual(st["issues"]["5"]["status"], "done")
             self.assertNotIn("merge", [c["type"] for c in cmds])
 
+    def test_scheduling_follows_the_stop_rules_and_keeps_history(self):
+        ok = {"ok": True, "reason": "ok"}
+        plan = mkplan(((5, []),))
+        plan["issues"][0]["merge"] = "script"
+        two = feature(tasks={"1": task("pr-review"), "2": task("pr-review")},
+                      base_prs=[pr(41, head="h1"), pr(42, head="h2")])
+
+        def merges(cmds):
+            return [(c["pr"], c["head"]) for c in cmds if c["type"] == "merge"]
+        with self.subTest("a budget stop queues no merge"):
+            st = running_state(plan, i5="ready-for-merge")
+            st, cmds, _ = ls.step(st, facts({"5": two}, grant=ok, cost=99.0), NOW, plan)
+            self.assertEqual(merges(cmds), [])
+            self.assertEqual([c for c in st["outbox"] if c["type"] == "merge"], [])
+            self.assertTrue(st["status"].startswith("stopped"))
+        with self.subTest("every eligible PR is queued, ci none too"):
+            st = running_state(plan, i5="ready-for-merge")
+            one = feature(tasks={"1": task("pr-review"), "2": task("pr-review")},
+                          base_prs=[pr(41, head="h1"), pr(42, head="h2", ci="none")])
+            st, cmds, _ = ls.step(st, facts({"5": one}, grant=ok), NOW, plan)
+            self.assertEqual(merges(cmds), [(41, "h1"), (42, "h2")])
+        with self.subTest("history per head: a refused head clears only itself"):
+            st = running_state(plan, i5="ready-for-merge")
+
+            def at(head):
+                return feature(tasks={"1": task("pr-review")}, base_prs=[pr(40, head=head)], branch="epic/f")
+            st, cmds, _ = ls.step(st, facts({"5": at("a1")}, grant=ok), NOW, plan)
+            first = cmds[-1]
+            st, _, _ = ls.step(st, {"type": "result", "id": first["id"], "ok": False, "failed": "boom"}, NOW, plan)
+            st, cmds, _ = ls.step(st, facts({"5": at("b2")}, grant=ok), NOW, plan)
+            second = [c for c in cmds if c["type"] == "merge"][0]
+            st, _, _ = ls.step(st, {"type": "result", "id": second["id"], "ok": False, "reason": "no",
+                                    "refused": "no"}, NOW, plan)
+            st, cmds, _ = ls.step(st, facts({"5": at("a1")}, grant=ok), NOW, plan)
+            self.assertEqual(merges(cmds), [])
+            st, cmds, _ = ls.step(st, facts({"5": at("b2")}, grant=ok), NOW, plan)
+            self.assertEqual(merges(cmds), [(40, "b2")])
+        with self.subTest("a released merge sets no reason"):
+            st = running_state(plan, i5="ready-for-merge")
+            st, cmds, _ = ls.step(st, facts({"5": at("a1")}, grant=ok), NOW, plan)
+            cmd = cmds[-1]
+            st, _, _ = ls.step(st, {"type": "result", "id": cmd["id"], "ok": False, "refused": "x",
+                                    "released": True}, NOW, plan)
+            self.assertNotIn("40", st["merges"])
+            self.assertNotIn("merge refused", st["issues"]["5"].get("reason", ""))
+
 
 class ActiveWorkTest(unittest.TestCase):
     def test_active_work_is_judged_by_facts(self):

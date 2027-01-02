@@ -27,6 +27,8 @@ import flowy_statefile  # noqa: E402
 SCOPE_WHY = "approved scope answer"
 VIEW_FIELDS = f"{flowy_commands.VIEW_FIELDS},headRefName,isCrossRepository,changedFiles"
 TIMEOUT = 60
+CORE = ("0_specs.md", "1_plan.md")
+TASK_VIEW_FIELDS = f"{VIEW_FIELDS},mergeCommit"
 NO_BASELINE = "no baseline of the plan files is recorded"
 
 
@@ -45,24 +47,19 @@ def _sha(data):
 
 
 def baseline(fdir):
-    """{"0_specs.md": sha, "1_plan.md": sha, "adr/<name>": sha...} of the raw bytes (missing files are left out)."""
+    """{"0_specs.md": sha, "1_plan.md": sha, "adr/<name>": sha...} of the raw bytes.
+
+    Both core files must be readable and so must every existing ADR draft: an OSError propagates (a missing `adr`
+    folder only means there are no drafts)."""
     fdir = pathlib.Path(fdir)
-    found = {}
-    for name in ("0_specs.md", "1_plan.md"):
-        try:
-            found[name] = _sha((fdir / name).read_bytes())
-        except OSError:
-            pass
+    found = {name: _sha((fdir / name).read_bytes()) for name in CORE}
     adr = fdir / "adr"
     try:
         names = sorted(p.name for p in adr.iterdir() if p.is_file())
-    except OSError:
+    except FileNotFoundError:
         names = []
     for name in names:
-        try:
-            found[f"adr/{name}"] = _sha((adr / name).read_bytes())
-        except OSError:
-            pass
+        found[f"adr/{name}"] = _sha((adr / name).read_bytes())
     return found
 
 
@@ -100,8 +97,8 @@ def pr_files(gh, repo, pr):
         return None
 
 
-def _view(ctx, pr):
-    code, text, err = ctx.gh(["pr", "view", str(pr), "--json", VIEW_FIELDS], ctx.repo, TIMEOUT)
+def _view(ctx, pr, fields=VIEW_FIELDS):
+    code, text, err = ctx.gh(["pr", "view", str(pr), "--json", fields], ctx.repo, TIMEOUT)
     if code:
         raise Refuse(f"gh pr view {pr} failed: {_one(err) or f'exit {code}'}")
     try:
@@ -166,15 +163,17 @@ def _approver(entry, state, issue):
         raise Refuse(f"the approver rule of #{issue} is not known")
 
 
-def _unchanged(ctx, issue, fdir, state):
+def _unchanged(ctx, issue, fdir, state, tasks):
     base = (ctx.state.get("issues", {}).get(str(issue)) or {}).get("baseline")
-    if not isinstance(base, dict) or not base:
+    if not isinstance(base, dict) or not all(name in base for name in CORE):
         raise Refuse(NO_BASELINE)
     now = baseline(fdir)
     for name in sorted(set(base) | set(now)):
         if base.get(name) != now.get(name):
             raise Refuse(f"{name} changed since the baseline")
     for n, t in sorted(_live_tasks(state).items()):
+        if n not in tasks and not t.get("plan_hash") and t.get("stage") == "todo":
+            continue  # not started yet, so no hash exists; the coordinator records it at its start (AC-8)
         try:
             got = _sha((fdir / "tasks" / n / "0_plan.md").read_bytes())
         except OSError:
@@ -186,15 +185,27 @@ def _unchanged(ctx, issue, fdir, state):
 def _flows(ctx, fdir, state, tasks):
     import flowy_lead_loop
     needs = flowy_lead_loop._open_need_tasks(state)
+    requests = {str(r["payload"].get("task")) for r in state.get("requests") or []
+                if isinstance(r, dict) and r.get("status") == "open" and isinstance(r.get("payload"), dict)}
     for n, t in sorted(tasks.items()):
         flow = t.get("flow")
         if not isinstance(flow, dict) or flow.get("step") != "done":
             raise Refuse(f"task {n}: the flow is not done")
-        fin = t.get("finished") if isinstance(t.get("finished"), dict) else {}
-        if flow.get("open") or fin.get("open"):
+        if flow.get("open") != []:
             raise Refuse(f"task {n} has an open action")
+        attempt = t.get("attempt")
+        fin = t.get("finished")
+        if not (type(attempt) is int and type(flow.get("attempt")) is int and isinstance(fin, dict)
+                and type(fin.get("attempt")) is int and fin["attempt"] == attempt):
+            raise Refuse(f"task {n}: the review of the current attempt is not recorded as finished")
+        if fin.get("open") != []:
+            raise Refuse(f"task {n}: the review left open findings")
+        if t.get("review_limit"):
+            raise Refuse(f"task {n}: the review stopped at its round limit")
         if n in needs:
             raise Refuse(f"task {n} has an open need")
+        if n in requests:
+            raise Refuse(f"task {n} has an open request")
     for n in sorted(tasks):
         try:
             flowy_merge.ship_gate(fdir, n)
@@ -215,8 +226,8 @@ def _local(ctx, issue, pr, fdir, state):
     if entry.get("merge") != "script":
         raise Refuse(f"the merge rule of #{issue} is not script")
     _approver(entry, state, issue)
-    _unchanged(ctx, issue, fdir, state)
     kind, tasks = _relevant(state, pr)
+    _unchanged(ctx, issue, fdir, state, tasks)
     _flows(ctx, fdir, state, tasks)
     return kind, tasks
 
@@ -236,7 +247,7 @@ def _heads(ctx, fdir, state, kind, tasks, view, pr):
     seen = {}
     for n, t in tasks.items():
         if isinstance(t.get("pr"), int):
-            seen[n] = _view(ctx, t["pr"])
+            seen[n] = _view(ctx, t["pr"], TASK_VIEW_FIELDS)
     by_merge = {(v.get("mergeCommit") or {}).get("oid"): n for n, v in seen.items() if v.get("mergeCommit")}
     for c in commits:
         sha = c.get("sha")
@@ -294,7 +305,12 @@ def _paths(ctx, fdir, tasks, view, pr):
         raise Refuse(f"the changed files list has {len(files)} entries, the PR says {view.get('changedFiles')}")
     names = []
     for f in files:
-        names += [x for x in (f.get("filename"), f.get("previous_filename")) if isinstance(x, str) and x]
+        name, old = f.get("filename"), f.get("previous_filename")
+        if not (isinstance(name, str) and name) or (old is not None and not (isinstance(old, str) and old)):
+            raise Refuse(f"the changed files of #{pr} hold an entry without a usable file name")
+        if f.get("status") in ("renamed", "copied") and old is None:
+            raise Refuse(f"the changed files of #{pr} hold a rename without previous_filename: {name}")
+        names += [name] + ([old] if old else [])
     for name in names:
         if name.startswith(".github/workflows/"):
             raise Refuse(f"CI workflow change: {name}")
@@ -333,6 +349,8 @@ def _checks(ctx, view):
 
 
 def _threads(ctx, view, pr):
+    if not isinstance(view.get("reviewDecision"), str):
+        raise Refuse("the review decision of the PR is missing")
     if view.get("reviewDecision") == "CHANGES_REQUESTED":
         raise Refuse("the PR has a change request")
     bases = []
@@ -401,19 +419,32 @@ def _locked(ctx, issue, pr, facts, expect):
     head = facts["head"]
     if expect and expect != head:
         raise Refuse(f"head moved since the merge was decided ({expect} -> {head})")
-    if facts["draft"]:
-        code, _, err = ctx.gh(["pr", "ready", str(pr)], ctx.repo, TIMEOUT)
-        if code:
-            return {"ok": False, "failed": _one(err) or f"gh pr ready exited {code}", "reason": "gh pr ready failed"}
-    view = _view(ctx, pr)
-    if view.get("headRefOid") != head:
-        raise Refuse("head moved after ready" if facts["draft"] else "head moved before the merge")
-    if view.get("isDraft") or view.get("state") != "OPEN":
-        raise Refuse(f"#{pr} is still a draft or not open")
-    _checks(ctx, view)
-    ok, why = flowy_away.check("merge", ctx.ws_dir)
-    if not ok:
-        raise Refuse(why)
+    readied = False
+    try:
+        ok, why = flowy_away.check("merge", ctx.ws_dir)  # a grant that ended during the reads or the lock wait
+        if not ok:
+            raise Refuse(why)
+        if facts["draft"]:
+            code, _, err = ctx.gh(["pr", "ready", str(pr)], ctx.repo, TIMEOUT)
+            if code:
+                return {"ok": False, "failed": _one(err) or f"gh pr ready exited {code}",
+                        "reason": "gh pr ready failed"}
+            readied = True
+        view = _view(ctx, pr)
+        if view.get("headRefOid") != head:
+            raise Refuse("head moved after ready" if facts["draft"] else "head moved before the merge")
+        if view.get("isDraft") or view.get("state") != "OPEN":
+            raise Refuse(f"#{pr} is still a draft or not open")
+        _branches(ctx, state, kind, tasks, view)
+        _checks(ctx, view)
+        _threads(ctx, view, pr)
+        ok, why = flowy_away.check("merge", ctx.ws_dir)
+        if not ok:
+            raise Refuse(why)
+    except Refuse as exc:
+        if readied:
+            raise Refuse(f"{exc.reason} (the PR was already marked ready)", exc.pause) from None
+        raise
     code, _, err = ctx.gh(["pr", "merge", str(pr), "--squash", "--match-head-commit", head], ctx.repo, 120)
     if code:
         line = next((x for x in (err or "").splitlines() if x.strip()), "") or f"gh pr merge exited {code}"
