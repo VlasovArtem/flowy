@@ -57,6 +57,31 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
+class LockHeld(Exception):
+    pass
+
+
+class RunLock:
+    """Stub: the non-blocking run lock is not written yet."""
+
+    def __init__(self, run_dir):
+        self.run_dir = pathlib.Path(run_dir)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def load_state(run_dir):
+    return None
+
+
+def save_state(run_dir, state, decisions):
+    return None
+
+
 def ws_get(name, key):
     """`flowy ws <key>` of the flowy next to this file; "" when unset or unreadable."""
     try:
