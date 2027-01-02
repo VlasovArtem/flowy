@@ -18,7 +18,18 @@ What happens after a handled input, in this order: the needs of closed dependenc
 not set or bad; dependencies that are merged or released; the open plan approval; open start and retry requests in
 order; the budget `budget_usd` against `coordinator.cost`, for automatic picks only), a PR round that a stored PR
 observation still wants, and the timers (`coordinator.timers`: an `action-timeout` per open action, due = now +
-the action's timeout; a `wake` is consumed when it fires). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
+the action's timeout; a `wake` is consumed when it fires; a recurring `pr-poll` while a task PR is open, every
+`coordinator.pr_poll` seconds (a fact the loop hands over and never saves), one `poll-pr` per open task PR; its firings
+are not kept in `seen`, the `due` of the input must match the stored timer). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
+
+Merge of task PRs (ADR 0084). With the fact `coordinator.merge_task_prs` (true; the loop hands it over, never saved)
+every input ends by emitting one `merge-pr` command per task that qualifies: the stored PR observation is open, its
+base is the feature `branch`, it is not `changes requested`, CI passed, no unresolved thread; the flow is `done`
+at stage `pr-review` with no open finding recorded at its end (`task.finished`, of this attempt) and no review
+limit stop (`task.review_limit`); no request or need of the task is open, and the task is not held by a close
+(`coordinator.closing`). A missing or mistyped fact means no merge. `task.merge.head` is the last head tried and
+`task.merge_tried` every head tried: one attempt per head commit. The rule runs in `_after` before `_schedule` (the
+plan said after): an open request the scheduler would close must still refuse the merge of this input.
 
 Errors. A rejected input raises ValueError (the loop moves it to inbox/rejected/): garbage, an unknown task, a
 request that is malformed or does not apply. A *task level* fault does not raise, it blocks that one task (AC-4):
@@ -54,7 +65,7 @@ error: it adds its id to `seen`, bumps `seq`, sets the feature `updated`, and re
 import hashlib
 import re
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import flowy_feature_pr_state
 import flowy_flow
@@ -64,7 +75,7 @@ ID_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")  # same as flowy_events.ID_RE
 VERSION = "coord-1"
 SEEN_MAX = 500
 MAX_TEXT = 2000  # same as flowy_events.MAX_TEXT
-TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer")
+TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer", "need-result")
 ENDED = ("done", "blocked", "failed")
 PAUSE_REASON = "paused by the developer"  # same as PAUSE_REASON (this module imports no I/O)
 TASK_KEYS = ("stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends",
@@ -78,12 +89,20 @@ FLOW_ONLY = ("config", "last", "before")
 TERMINAL = flowy_schedule.TERMINAL  # merged, released, closed
 PR_STATES = ("open", "merged", "closed")
 PR_CIS = ("pending", "passed", "failed", "none")
-TIMER_KINDS = ("action-timeout", "wake")
+TIMER_KINDS = ("action-timeout", "wake", "pr-poll", "need-session", "wrapup")
+WRAPUP_TIMEOUT = 1200  # seconds the wrap-up helper has to send its result (above the sum of its own step limits)
+WRAPUP_RETRY = 300  # seconds before a failed wrap-up runs again
+WRAPUP_MAX = 5  # attempts of one wrap-up
+PR_POLL_ID = "pr-poll"
+DEFAULT_PR_POLL = 120  # seconds between the polls of the open task PRs (coordinator.pr_poll_seconds)
 NEED_KEYS = ("id", "text", "task", "options", "reply", "to", "poll", "kind")
 FEATURE_KEYS = ("branch", "pr", "pr_issues")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 REQUEST_ID_RE = re.compile(r"r[0-9]+")
 DEFAULT_CAP = 2
+RETRY_OPTION, LEAVE_OPTION = "retry", "leave it"
+NEED_SESSION_CAP = 2  # need sessions per task
+STOP_RE = re.compile(r"stop-([0-9]+)-a([0-9]+)")
 
 
 def _reject(why):
@@ -225,9 +244,20 @@ def _decide(run, n, task, event):
     new["config"] = config
     if new["step"] in ("blocked", "failed"):
         new["before"] = flow
+    _record_end(task, event, new)
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     run.commit(n, task, stored, new, actions, skip=event["action"])
     return valid
+
+
+def _record_end(task, event, new):
+    """What the merge rule needs of the end of a flow (ADR 0084): the open findings and a stop at the review limit."""
+    if event.get("type") == "final-checked" and new.get("step") == "done":
+        found = [f.get("id") for f in new.get("unresolved") or []
+                 if isinstance(f, dict) and f.get("severity") in ("critical", "major")]
+        task["finished"] = {"attempt": task.get("attempt", 0), "open": sorted(str(i) for i in found)}
+    elif new.get("step") in ("blocked", "failed") and str(new.get("reason", "")).startswith("review limit"):
+        task["review_limit"] = True
 
 
 def _flow_event(run, n, typ, action, data):
@@ -412,11 +442,24 @@ def _retry(run, n, task):
     run.commit(n, task, stored, new, actions)
 
 
-def _record(run, kind, payload):
-    rid = f"r{(run.state.get('coordinator') or {}).get('seq', 0) + 1}"
+def _next_rid(state):
+    """The id of the next request: `r<k>`, k above the sequence number and every stored request number."""
+    numbers = [(state.get("coordinator") or {}).get("seq", 0)]
+    numbers += [int(r["id"][1:]) for r in state.get("requests") or []
+                if isinstance(r, dict) and isinstance(r.get("id"), str) and REQUEST_ID_RE.fullmatch(r["id"])]
+    return f"r{max(numbers) + 1}"
+
+
+def _add_request(run, kind, payload):
+    """Append an open request with the next id; `run.value` stays as it is. Returns the id."""
+    rid = _next_rid(run.state)
     run.state.setdefault("requests", []).append(
         {"id": rid, "kind": kind, "payload": payload, "status": "open", "since": run.now})
-    run.value = rid
+    return rid
+
+
+def _record(run, kind, payload):
+    run.value = _add_request(run, kind, payload)
 
 
 def _check_add_task(run, payload):
@@ -679,12 +722,44 @@ def _pollable(task):
     return bool(task.get("pr")) and task.get("stage") not in TERMINAL
 
 
-def _op_sync(run, data):
-    """The merged pull requests come back as `pr-state` inputs: poll the ones that are still open."""
+def _timer_pollable(task):
+    """A task the timer polls: `_pollable`, and not known to be closed (an explicit sync still detects a reopen)."""
+    return _pollable(task) and (task.get("pr_state") or {}).get("state") != "closed"
+
+
+def _poll_open(run, timer=False):
+    """One `poll-pr` per task whose pull request is still open (`timer`: leave out the known closed ones)."""
     for n in _numbers(run.state.get("tasks") or {}):
         task = run.task(n)
-        if _pollable(task):
+        if (_timer_pollable if timer else _pollable)(task):
             run.command("poll-pr", n, pr=task["pr"])
+
+
+def _pr_poll_seconds(state):
+    """The interval fact the loop hands over (`coordinator.pr_poll`); None when it is missing (no poll timer)."""
+    coord = state.get("coordinator") or {}
+    if "pr_poll" not in coord:
+        return None
+    value = coord["pr_poll"]
+    return value if type(value) is int and value >= 1 else DEFAULT_PR_POLL
+
+
+def _sync_pr_poll(state, now):
+    """Keep one recurring `pr-poll` timer while a task PR is open; take it away when none is."""
+    coord = state.setdefault("coordinator", {})
+    seconds = _pr_poll_seconds(state)
+    timers = [t for t in coord.get("timers") or [] if t.get("kind") != "pr-poll"]
+    stored = [t for t in coord.get("timers") or [] if t.get("kind") == "pr-poll"]
+    tasks = state.get("tasks") or {}
+    if seconds is not None and any(isinstance(t, dict) and _timer_pollable(t) for t in tasks.values()):
+        timers += stored or [{"id": PR_POLL_ID, "kind": "pr-poll", "due": _stamp(_parse(now) + timedelta(seconds=seconds))}]
+    if timers or "timers" in coord:
+        coord["timers"] = timers
+
+
+def _op_sync(run, data):
+    """The merged pull requests come back as `pr-state` inputs: poll the ones that are still open."""
+    _poll_open(run)
     _feature_pr(run)  # a failed or timed out update is tried again
 
 
@@ -941,7 +1016,153 @@ def _op_cleanup(run, data):
             task["worktree"] = ""
 
 
-OPS = {"close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
+def _wrapup_signature(state):
+    """The id of the set of merged tasks a wrap-up is for; None while a task is live or the feature is over."""
+    if state.get("stage") in ("released", "closed"):
+        return None
+    tasks = state.get("tasks") or {}
+    live = [n for n in _numbers(tasks) if isinstance(tasks[n], dict) and tasks[n].get("stage") != "closed"]
+    if not live or any(tasks[n].get("stage") not in ("merged", "released") for n in live):
+        return None
+    return hashlib.sha256(repr([[n, tasks[n].get("pr")] for n in live]).encode()).hexdigest()[:16]
+
+
+def _wrapup_timer(run, timer):
+    coord = run.state.setdefault("coordinator", {})
+    coord["timers"] = [t for t in coord.get("timers") or [] if t.get("kind") != "wrapup"] + ([timer] if timer else [])
+
+
+def _wrapup_start(run, sig, attempt):
+    t = _feature_pr_task(run.state)
+    run.state.setdefault("coordinator", {})["wrapup"] = {"signature": sig, "attempts": attempt, "status": "running"}
+    _wrapup_save(run)
+    run.command("wrapup", t, signature=sig, attempt=attempt)
+    _wrapup_timer(run, {"id": f"wrapup-{sig}-{attempt}", "kind": "wrapup", "task": t,
+                        "due": _stamp(_parse(run.now) + timedelta(seconds=WRAPUP_TIMEOUT))})
+
+
+def _wrapup_failed(run, reason):
+    record = run.state["coordinator"]["wrapup"]
+    sig, attempt = record["signature"], record["attempts"]
+    record["reason"] = " ".join(str(reason).split())[:MAX_TEXT]
+    t = _feature_pr_task(run.state)
+    if attempt < WRAPUP_MAX:
+        record["status"] = "waiting"
+        _wrapup_timer(run, {"id": f"wrapup-{sig}-{attempt}-retry", "kind": "wrapup", "task": t,
+                            "due": _stamp(_parse(run.now) + timedelta(seconds=WRAPUP_RETRY))})
+        _wrapup_save(run)
+        return
+    record["status"] = "failed"
+    _wrapup_timer(run, None)
+    _wrapup_save(run)
+    run.command("notify", t, title=f"{run.state.get('feature')}: wrap-up failed",
+                need={"id": f"wrapup-{sig}", "text": f"wrap-up failed after {WRAPUP_MAX} attempts: {record['reason']}"[:MAX_TEXT]})
+
+
+def _wrapup_save(run):
+    """Copy the stored record's outcome into `coordinator.wrapup_history` (signature -> attempts, status, reason).
+    It keeps every signature (no eviction): a set that comes back goes on with its attempt numbers and retry
+    budget, and a `done` or `failed` set is never launched again."""
+    coord = run.state.setdefault("coordinator", {})
+    record = coord.get("wrapup")
+    if not (isinstance(record, dict) and _text(record.get("signature")) and type(record.get("attempts")) is int):
+        return
+    history = coord.get("wrapup_history") if isinstance(coord.get("wrapup_history"), dict) else {}
+    entry = {"attempts": record["attempts"], "status": record.get("status")}
+    if record.get("reason"):
+        entry["reason"] = record["reason"]
+    history[record["signature"]] = entry
+    coord["wrapup_history"] = history
+
+
+def _wrapup_drop(run):
+    """Stop a wrap-up record that is still running or waiting (it is obsolete or held): its status becomes `dropped`
+    (a helper that is still deferred or running sees it and stops) and its timer goes."""
+    record = run.state.setdefault("coordinator", {}).get("wrapup")
+    if isinstance(record, dict):
+        record["status"] = "dropped"
+    _wrapup_timer(run, None)
+    _wrapup_save(run)
+
+
+def _wrapup_resume(run, sig):
+    """Start or resume the wrap-up of `sig`. A signature that ended (`done`, `failed`) gets its record back and
+    nothing runs; one that used its `WRAPUP_MAX` attempts fails (one notification); else the next attempt number
+    starts, so the result id `wrapup-<sig>-<attempt>` of each launch is new."""
+    coord = run.state.setdefault("coordinator", {})
+    history = coord.get("wrapup_history") if isinstance(coord.get("wrapup_history"), dict) else {}
+    record = coord.get("wrapup") if isinstance(coord.get("wrapup"), dict) else {}
+    past = history.get(sig) if isinstance(history.get(sig), dict) else {}
+    last = past.get("attempts") if type(past.get("attempts")) is int else 0
+    if record.get("signature") == sig and type(record.get("attempts")) is int:
+        last = max(last, record["attempts"])
+    if past.get("status") in ("done", "failed"):
+        coord["wrapup"] = {"signature": sig, "attempts": last, "status": past["status"]}
+        if past.get("reason"):
+            coord["wrapup"]["reason"] = past["reason"]
+        _wrapup_timer(run, None)
+        return
+    if last >= WRAPUP_MAX:
+        reason = past.get("reason") or record.get("reason") or "the last attempt was interrupted"
+        coord["wrapup"] = {"signature": sig, "attempts": last, "status": "running", "reason": reason}
+        _wrapup_failed(run, reason)
+        return
+    _wrapup_start(run, sig, last + 1)
+
+
+def _wrapup(run):
+    """All tasks merged and no wrap-up for this set yet: start one (a record of the same set is never restarted).
+    A running or waiting record whose set is gone (a task was added, the feature ended) is dropped with its timer."""
+    sig = _wrapup_signature(run.state)
+    record = (run.state.get("coordinator") or {}).get("wrapup")
+    if record and record.get("status") in ("running", "waiting") and record.get("signature") != sig:
+        _wrapup_drop(run)
+        record = None
+    if sig is not None and held(run.state):
+        if record and record.get("status") in ("running", "waiting"):
+            _wrapup_drop(run)  # the plan approval is missing again: it starts anew after the approval
+        return
+    if sig is not None and (sig != (record or {}).get("signature") or record.get("status") == "dropped"):
+        _wrapup_resume(run, sig)
+
+
+def _cleanup_owed(state):
+    """The first merged or released task whose cleanup is not done or off (a missing status is owed)."""
+    tasks = state.get("tasks") or {}
+    for n in _numbers(tasks):
+        task = tasks[n]
+        if isinstance(task, dict) and task.get("stage") in ("merged", "released") \
+                and (task.get("cleanup") or {}).get("status") not in ("done", "off"):
+            return n
+    return None
+
+
+def _op_wrapup(run, data):
+    sig, attempt, ok = data.get("signature"), data.get("attempt"), data.get("ok")
+    if not (_text(sig) and type(attempt) is int and attempt >= 1 and type(ok) is bool):
+        _reject("wrapup needs signature, attempt (a number from 1) and ok")
+    for key in ("reason", "report"):
+        if key in data and not (isinstance(data[key], str) and len(data[key]) <= MAX_TEXT and "\n" not in data[key]):
+            _reject(f"{key} must be one line of text of at most {MAX_TEXT} characters")
+    record = (run.state.get("coordinator") or {}).get("wrapup") or {}
+    if not (record.get("signature") == sig and record.get("attempts") == attempt and record.get("status") == "running"):
+        return
+    if _wrapup_signature(run.state) != sig:  # the set of merged tasks changed meanwhile: the result is obsolete
+        _wrapup_drop(run)
+        return
+    if not ok:
+        _wrapup_failed(run, data.get("reason") or "the wrap-up failed")
+        return
+    record["status"] = "done"
+    record.pop("reason", None)
+    _wrapup_timer(run, None)
+    _wrapup_save(run)
+    run.command("notify", _feature_pr_task(run.state), title=f"{run.state.get('feature')}: wrap-up done",
+                need={"id": f"wrapup-{sig}",
+                      "text": f"{run.state.get('feature')}: all tasks merged, wrap-up done ({data.get('report', '')})"})
+
+
+OPS = {"wrapup": _op_wrapup, "close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
        "cleanup": _op_cleanup, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "event-done": _op_event_done, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}
@@ -1007,6 +1228,12 @@ def _on_pr_state(run):
     n = inp["task"]
     task = run.task(n)
     obs = {k: data[k] for k in ("head", "state", "ci", "unresolved")}
+    for key, ok in (("base", _text), ("draft", lambda v: type(v) is bool),
+                    ("review", lambda v: isinstance(v, str) and len(v) <= 40)):
+        if key in data:
+            if not ok(data[key]):
+                _reject(f"pr-state {key} is not usable")
+            obs[key] = data[key]
     if (task.get("pr") != data["pr"] or task.get("stage") in TERMINAL or task.get("pr_state") == obs
             or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
         return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
@@ -1036,6 +1263,55 @@ def _apply_pr_state(run, n, task, pr):
                      "text": f"task {n} failed: PR #{pr} closed unmerged"})
 
 
+def _merge_refusal(state, n):
+    """Why task n's PR is not merged now, or None when every condition holds (ADR 0084; a missing fact refuses)."""
+    coord = state.get("coordinator")
+    task = (state.get("tasks") or {}).get(n)
+    if not (isinstance(coord, dict) and coord.get("merge_task_prs") is True and isinstance(task, dict)):
+        return "merging is off"
+    branch, obs = state.get("branch"), task.get("pr_state")
+    if not (_text(branch) and isinstance(obs, dict)):
+        return "no feature branch or no PR observation"
+    if not (obs.get("state") == "open" and obs.get("base") == branch and type(obs.get("draft")) is bool
+            and isinstance(obs.get("review"), str) and obs["review"] != "CHANGES_REQUESTED"
+            and obs.get("ci") == "passed" and obs.get("unresolved") == 0 and _text(obs.get("head"))):
+        return "the PR is not ready to merge"
+    if str(n) in _closing(state):
+        return "the task is being closed"
+    flow = _active(task)
+    attempt = task.get("attempt")
+    if not (flow is not None and flow.get("step") == "done" and flow.get("open") == [] and task.get("stage") == "pr-review"
+            and type(task.get("pr")) is int and type(attempt) is int and type(flow.get("attempt")) is int):
+        return "the flow is not done"
+    if any(r.get("status") == "open" and isinstance(r.get("payload"), dict) and str(r["payload"].get("task")) == str(n)
+           for r in state.get("requests") or [] if isinstance(r, dict)):
+        return "a request of the task is open"
+    if any(isinstance(x, dict) and str(x.get("task")) == str(n) for x in state.get("needs") or []):
+        return "a need of the task is open"
+    fin = task.get("finished")
+    if not (isinstance(fin, dict) and type(fin.get("attempt")) is int and fin["attempt"] == attempt
+            and fin.get("open") == []):
+        return "the review left open findings or is not recorded"
+    if task.get("review_limit"):
+        return "the review stopped at its round limit"
+    tried, heads = task.get("merge"), task.get("merge_tried")
+    if (isinstance(tried, dict) and tried.get("head") == obs["head"]) or (
+            isinstance(heads, list) and obs["head"] in heads):
+        return "a merge of this head was tried"
+    return None
+
+
+def _merge_ready_tasks(run):
+    for n in _numbers(run.state.get("tasks") or {}):
+        if _merge_refusal(run.state, n) is None:
+            task = run.task(n)
+            head = task["pr_state"]["head"]
+            run.command("merge-pr", n, pr=task["pr"], head=head, base=run.state["branch"])
+            task["merge"] = {"head": head, "ts": run.now}
+            tried = task.get("merge_tried")  # every head ever tried: a return to an older head is not tried again
+            task["merge_tried"] = (tried if isinstance(tried, list) else []) + [head]
+
+
 def _on_timer(run):
     data = run.inp["data"]
     tid, kind = data.get("timer"), data.get("kind")
@@ -1045,7 +1321,33 @@ def _on_timer(run):
     timer = next((t for t in coord.get("timers") or [] if t.get("id") == tid and t.get("kind") == kind), None)
     if timer is None:  # it fired already, or its action closed and took it away
         return
+    if kind == "pr-poll":
+        if not _text(data.get("due")):
+            _reject("a pr-poll timer needs data.due")
+        if timer.get("due") != data["due"]:
+            return  # a replay of an earlier firing
+        coord["timers"] = [t for t in coord["timers"] if t is not timer]
+        _poll_open(run, timer=True)
+        owed = _cleanup_owed(run.state)
+        if owed is not None:
+            run.command("cleanup", owed, what="merged")
+        return
     coord["timers"] = [t for t in coord["timers"] if t is not timer]
+    if kind == "wrapup":
+        record = coord.get("wrapup") or {}
+        if record.get("status") in ("running", "waiting") and (_wrapup_signature(run.state) != record.get("signature")
+                                                               or held(run.state)):
+            _wrapup_drop(run)  # obsolete or held: `_wrapup` starts a fresh one when it is due
+        elif record.get("status") == "running":
+            _wrapup_failed(run, f"no wrap-up result within {WRAPUP_TIMEOUT} s")
+        elif record.get("status") == "waiting":
+            _wrapup_start(run, record["signature"], record["attempts"] + 1)
+        return
+    if kind == "need-session":
+        need = _live_need(run, timer.get("need"), timer.get("since"))
+        if need is not None:
+            _to_developer(run, str(timer.get("task")), need, f"need session timed out after {need['owner']['timeout']} s")
+        return
     task = (run.state.get("tasks") or {}).get(str(timer.get("task")))
     if kind == "wake" or not isinstance(task, dict) or _active(task) is None:
         return  # a wake only lets the scheduler run
@@ -1157,6 +1459,259 @@ def _apply_needs(run):
             run.drop_needs(lambda i, nid=nid: i != nid)
 
 
+# --- need sessions and the developer's answers to stop needs (ADR 0083)
+
+def _need_fact(state):
+    """`coordinator.need_session` (`{on, timeout}` or `{on: False, why}`): a fact the loop hands over, never saved."""
+    fact = (state.get("coordinator") or {}).get("need_session")
+    if isinstance(fact, dict) and fact.get("on") is True and type(fact.get("timeout")) is int \
+            and 1 <= fact["timeout"] <= 86400:
+        return {"on": True, "timeout": fact["timeout"]}
+    if isinstance(fact, dict) and fact.get("on") is False and _text(fact.get("why")):
+        return {"on": False, "why": fact["why"]}
+    return {"on": False, "why": "need sessions are not configured"}
+
+
+def _stop_case(run, n, task):
+    """`closed-pr` (the PR was closed unmerged), `flow` (a stopped flow that a retry continues) or `fresh`."""
+    if task.get("stage") == "failed" and flowy_schedule.CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
+        return "closed-pr"
+    flow = _active(task)
+    if flowy_schedule.stopped(task) and isinstance(flow, dict) and flow.get("before") is not None:
+        return "flow"
+    return "fresh"
+
+
+def _startable(run, n, task):
+    """The task never started and a start would be accepted now (never raises)."""
+    if task.get("attempt") or _dep_list(task["depends"] if task.get("depends") is not None else []) is None:
+        return False
+    try:
+        _check_start(run, n, {})
+    except ValueError:
+        return False
+    return True
+
+
+def _stop_options(run, n, task, case):
+    close = [f"close task {n}", LEAVE_OPTION]
+    if case == "flow" or (case == "fresh" and _startable(run, n, task)):
+        return [RETRY_OPTION, *close]
+    return close
+
+
+def _session_timer_id(nid, since):
+    return _short("ns-", f"{nid}-{re.sub(r'[^0-9]', '', str(since)) or 'x'}")
+
+
+def _replace_need(run, need):
+    needs = run.state.get("needs") or []
+    run.state["needs"] = [need if x.get("id") == need["id"] else x for x in needs]
+
+
+def _notify_index(run, nid):
+    return next((i for i, c in enumerate(run.commands)
+                 if c["type"] == "notify" and (c.get("need") or {}).get("id") == nid), None)
+
+
+def _drop_session_timer(run, nid):
+    coord = run.state.get("coordinator") or {}
+    if "timers" in coord:
+        coord["timers"] = [t for t in coord["timers"] if not (t.get("kind") == "need-session" and t.get("need") == nid)]
+
+
+def _to_developer(run, n, need, why, direct=False):
+    """The need goes to the developer: answerable on the board, with the options of its case and one `notify` (an
+    earlier notify of this need in the same step is replaced in place, so no command id moves)."""
+    task = run.task(n)
+    new = {k: v for k, v in need.items() if k not in ("answer", "answered", "applied")}
+    if isinstance(new.get("owner"), dict):
+        new["owner"] = {k: v for k, v in new["owner"].items() if k != "decision"}
+        new["owner"]["ended"] = why
+    new.update(reply="board", options=_stop_options(run, n, task, _stop_case(run, n, task)))
+    if direct:
+        new["why"] = why
+    else:
+        suffix = f" ({why[:MAX_TEXT // 2]})"
+        new["text"] = str(need.get("text", ""))[:max(0, MAX_TEXT - len(suffix))] + suffix
+    _replace_need(run, new)
+    _drop_session_timer(run, new["id"])
+    i = _notify_index(run, new["id"])
+    if i is None:
+        run.command("notify", n, need=new)
+    else:
+        run.commands[i] = dict(run.commands[i], need=new)
+    return new
+
+
+def _no_session_reason(run, n, task, fact):
+    """Why the stop need goes straight to the developer, or None when a need session may start."""
+    state = run.state
+    case = _stop_case(run, n, task)
+    flow = _active(task) or {}
+    if case == "closed-pr":
+        return "the pull request was closed unmerged"
+    if case != "flow":
+        return "no stored flow to resume"
+    if flow.get("reason") == "developer required":
+        return "the stop needs a developer"
+    reason = flowy_schedule.budget_stop(_budget(state), _cost(state))
+    if any(x.get("id") == "budget" for x in state.get("needs") or []) or reason is not None:
+        return f"budget: {reason}" if reason else "a budget need is open"
+    if held(state):
+        return "the plan approval is not recorded"
+    if not fact["on"]:
+        return fact["why"]
+    if task.get("need_sessions", 0) >= NEED_SESSION_CAP:
+        return f"the task already had {NEED_SESSION_CAP} need sessions"
+    return None
+
+
+def _need_sessions(run):
+    """Each new stop raise starts one need session, or goes to the developer at once."""
+    state, fact, closing = run.state, _need_fact(run.state), _closing(run.state)
+    for need in list(state.get("needs") or []):
+        m = STOP_RE.fullmatch(str(need.get("id")))
+        if not m or "owner" in need or "reply" in need:
+            continue
+        n = m.group(1)
+        task = (state.get("tasks") or {}).get(n)
+        if not isinstance(task, dict) or task.get("stage") == "closed" or n in closing:
+            continue
+        why = _no_session_reason(run, n, task, fact)
+        if why is not None:
+            _to_developer(run, n, need, why, direct=True)
+            continue
+        nid, since, timeout = need["id"], str(need.get("since")), fact["timeout"]
+        sid = _session_timer_id(nid, since)
+        new = dict(need, owner={"since": since, "started": run.now, "timeout": timeout})
+        _replace_need(run, new)
+        task["need_sessions"] = task.get("need_sessions", 0) + 1
+        cmd = {"id": sid, "type": "need-session", "task": n, "need": nid, "since": since, "timeout": timeout}
+        i = _notify_index(run, nid)
+        if i is None:
+            run.commands.append(cmd)
+        else:
+            run.commands[i] = cmd
+        coord = state.setdefault("coordinator", {})
+        coord["timers"] = [*(coord.get("timers") or []),
+                           {"id": sid, "due": _stamp(_parse(run.now) + timedelta(seconds=timeout)),
+                            "kind": "need-session", "task": n, "need": nid, "since": since}]
+
+
+def _session_open(state, timer):
+    """The timer still belongs to a need session that runs: the need has the same `since` and no decision."""
+    need = next((x for x in state.get("needs") or [] if x.get("id") == timer.get("need")), None)
+    owner = need.get("owner") if isinstance(need, dict) else None
+    return (isinstance(owner, dict) and need.get("since") == timer.get("since")
+            and "ended" not in owner and "decision" not in owner)
+
+
+def _live_need(run, nid, since):
+    """The need whose session is owned, running and of this raise, or None."""
+    need = _find_need(run, nid)
+    if need is None or need.get("since") != since or "reply" in need:
+        return None
+    owner = need.get("owner")
+    return need if isinstance(owner, dict) and "ended" not in owner and "decision" not in owner else None
+
+
+def _finished_late(owner, ts):
+    """The result was written after the saved deadline (a restart can apply it later than the timer is due)."""
+    try:
+        moment = datetime.fromisoformat(ts)
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+        deadline = _parse(owner["started"]) + timedelta(seconds=owner["timeout"])
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return False
+    return moment > deadline
+
+
+def _on_need_result(run):
+    """The decision of a need session: `retry` is queued as a request, `escalate` goes to the developer."""
+    inp, data = run.inp, run.inp["data"]
+    m = STOP_RE.fullmatch(str(data.get("need")))
+    if not (_text(inp.get("task")) and m and m.group(1) == str(inp["task"]) and _text(data.get("since"))
+            and data.get("decision") in ("retry", "escalate")):
+        _reject("need-result needs a task, a stop need of it, since and a decision of retry or escalate")
+    note, reason = data.get("note"), data.get("reason")
+    for value in (note, reason):
+        if value is not None and not (isinstance(value, str) and len(value) <= MAX_TEXT):
+            _reject(f"note and reason are text of at most {MAX_TEXT} characters")
+    n, nid = str(inp["task"]), data["need"]
+    need = _live_need(run, nid, data["since"])
+    if need is None:
+        return  # gone, another raise, or already decided: resolved, nothing to do
+    task = run.task(n)
+    if _finished_late(need["owner"], inp.get("ts")):
+        _to_developer(run, n, need, f"need session finished after its time limit of {need['owner'].get('timeout')} s")
+        return
+    if data["decision"] == "escalate":
+        _to_developer(run, n, need, f"need session: {reason or 'no reason given'}")
+        return
+    stop = flowy_schedule.budget_stop(_budget(run.state), _cost(run.state))
+    if stop is not None:
+        _to_developer(run, n, need, f"retry not queued: {stop}")
+    elif not flowy_schedule.stopped(task):
+        _to_developer(run, n, need, "the task is no longer stopped")
+    else:
+        payload = {"task": int(n), "need": nid, "seen": {"stopped": True, "attempt": task.get("attempt", 0)}}
+        if note:
+            payload["note"] = note
+        _add_request(run, "retry", payload)
+        _replace_need(run, dict(need, owner=dict(need["owner"], decision="retry")))
+        _drop_session_timer(run, nid)
+
+
+def _apply_stop_answers(run):
+    """The developer's board answer to a stop need, applied without a model."""
+    state = run.state
+    for need in list(state.get("needs") or []):
+        m = STOP_RE.fullmatch(str(need.get("id")))
+        answer = need.get("answer")
+        task = (state.get("tasks") or {}).get(m.group(1)) if m else None
+        if not (m and need.get("reply") == "board" and isinstance(answer, str) and "applied" not in need
+                and isinstance(task, dict)):
+            continue
+        n, nid = m.group(1), need["id"]
+        case = _stop_case(run, n, task)
+        if answer == f"close task {n}":  # closing is flowy-state's: it closes the PR and the issue first
+            run.need(need.get("task"), {k: v for k, v in need.items() if k not in ("answer", "answered")})
+            task["note"] = f"close task {n}: answer through flowy-state, which closes the PR and issue"
+        elif answer == LEAVE_OPTION:
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        elif case == "flow":
+            payload = {"task": int(n), "need": nid, "seen": {"stopped": True, "attempt": task.get("attempt", 0)}}
+            if answer != RETRY_OPTION:
+                payload["note"] = answer[:MAX_TEXT]
+            rid = _add_request(run, "retry", payload)
+            _replace_need(run, {k: v for k, v in dict(need, applied=rid).items() if k != "owner"})
+            _drop_session_timer(run, nid)
+        elif case == "fresh" and answer == RETRY_OPTION and _startable(run, n, task):
+            task.update(stage="todo", note="", updated=run.now)
+            _add_request(run, "start-task", {"task": int(n), "need": nid})
+            run.drop_needs(lambda i, nid=nid: i != nid)
+        else:
+            _to_developer(run, n, need, f"the answer '{answer}' is not one of the options")
+
+
+def _open_need_requests(state):
+    return {r["id"] for r in state.get("requests") or []
+            if r.get("status") == "open" and isinstance((r.get("payload") or {}).get("need"), str)}
+
+
+def _refused_retries(run, before):
+    """A retry or start that the developer's answer or a session asked for was refused or closed: back to the developer."""
+    for r in list(run.state.get("requests") or []):
+        if r["id"] not in before or r.get("status") != "done" or not (r.get("refused") or r.get("closed")):
+            continue
+        need = _find_need(run, r["payload"]["need"])
+        n = str((r["payload"]).get("task"))
+        if need is not None and isinstance(run.state.get("tasks", {}).get(n), dict):
+            _to_developer(run, n, need, f"retry not started: {r.get('refused') or r.get('closed')}")
+
+
 def _request(run, rid):
     return next(r for r in run.state["requests"] if r["id"] == rid)
 
@@ -1205,7 +1760,7 @@ def _approval_refusal(state):
     return "plan approval not recorded: answer the approve-plan need first"
 
 
-HELD = ("launch", "feature-pr")  # outbox commands that wait for the plan approval (no agent starts, nothing is published)
+HELD = ("launch", "feature-pr", "wrapup")  # outbox commands that wait for the plan approval (no agent starts, nothing is published)
 
 
 def held(state):
@@ -1226,6 +1781,9 @@ def _retry_pick(run, n, task, payload):
 
 def _sync_timers(run):
     coord = run.state.setdefault("coordinator", {})
+    _sync_pr_poll(run.state, run.now)
+    if "timers" in coord:
+        coord["timers"] = [t for t in coord["timers"] if t.get("kind") != "need-session" or _session_open(run.state, t)]
     if held(run.state):  # no action runs before the approval: its deadline starts with the approval
         _hold_timers(run.state)
         return
@@ -1258,8 +1816,14 @@ def due_inputs(state, now):
         if late:
             # the due time is in the id: a timer that is re-added for an action that stays open fires again
             stamp = re.sub(r"[^0-9]", "", str(t.get("due"))) or "x"
-            out.append({"v": VERSION, "id": _short("timer-", f"{t['id']}-{stamp}"), "type": "timer", "feature": state.get("feature"),
-                        "task": str(t.get("task")), "ts": now, "data": {"timer": t["id"], "kind": t["kind"]}})
+            item = {"v": VERSION, "id": _short("timer-", f"{t['id']}-{stamp}"), "type": "timer",
+                    "feature": state.get("feature"), "task": str(t.get("task")), "ts": now,
+                    "data": {"timer": t["id"], "kind": t["kind"]}}
+            if t["kind"] == "pr-poll":
+                item["data"]["due"] = t.get("due")
+                if t.get("task") is None:
+                    del item["task"]
+            out.append(item)
     return out
 
 
@@ -1407,6 +1971,7 @@ def recover(state, facts, now, events=None):
     run = _Run(state, {"id": "recover-needs", "type": "state-change"}, now)  # the budget need follows the fresh cost
     _apply_needs(run)
     commands += run.commands
+    _sync_pr_poll(state, now)
     seen = set()
     commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
     _outbox_add(state, commands)
@@ -1433,15 +1998,20 @@ def _check_envelope(inp, state):
 
 
 HANDLERS = {"result": _on_result, "answer": _on_answer, "request": _on_request, "pr-state": _on_pr_state,
-            "state-change": _on_state_change, "timer": _on_timer}
+            "state-change": _on_state_change, "timer": _on_timer, "need-result": _on_need_result}
 
 
 def _after(run):
     """Everything the feature level adds after an input, in this order."""
     _block_bad_deps(run)
     _apply_needs(run)
+    _apply_stop_answers(run)
+    before = _open_need_requests(run.state)
+    _merge_ready_tasks(run)  # before the scheduler closes a request of the task: an open request refuses
     if not run.no_schedule:
         _schedule(run)
+    _refused_retries(run, before)
+    _need_sessions(run)
     _sync_timers(run)
     if run.reply is not None:
         ok, reason = run.reply
@@ -1460,6 +2030,14 @@ def _close_sessions(old, run):
                                  "what": "session"})
 
 
+def _stale_attempt(state, inp):
+    """A `pr-state` of an earlier attempt is ignored and its id is not kept: the same observation may be true later."""
+    if inp["type"] != "pr-state" or "attempt" not in inp:
+        return False
+    task = (state.get("tasks") or {}).get(str(inp.get("task")))
+    return isinstance(task, dict) and inp["attempt"] != task.get("attempt", 0)
+
+
 def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordinator.md)
     """Handle one input. Returns (new state, new commands); neither argument is changed.
 
@@ -1473,6 +2051,12 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
     seen = (state.get("coordinator") or {}).get("seen") or []
     if input["id"] in seen:
         return deepcopy(state), []  # a replay changes nothing (AC-2)
+    if input["type"] == "timer" and (input["data"] or {}).get("kind") == "pr-poll" and _text(input["data"].get("timer")) \
+            and _text(input["data"].get("due")):
+        stored = [t for t in (state.get("coordinator") or {}).get("timers") or []
+                  if t.get("id") == input["data"]["timer"] and t.get("kind") == "pr-poll"]
+        if not any(t.get("due") == input["data"]["due"] for t in stored):
+            return deepcopy(state), []  # a replay of an earlier firing, or the timer is gone: nothing changes
     handler = HANDLERS[input["type"]]
     run = _Run(deepcopy(state), deepcopy(input), now)
     try:
@@ -1482,8 +2066,10 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
         _block(run, exc.task, exc)
     _after(run)
     _close_sessions(state, run)
+    _wrapup(run)
     coord = run.state.setdefault("coordinator", {})
-    coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
+    if not (input["type"] == "timer" and input["data"].get("kind") == "pr-poll") and not _stale_attempt(state, input):
+        coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
     coord["seq"] = coord.get("seq", 0) + 1
     run.state["updated"] = now
     _outbox_add(run.state, run.commands)

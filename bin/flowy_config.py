@@ -64,7 +64,11 @@ KEYS: dict[str, Key] = {
     "cleanup.delete_remote_branch": Key("bool", (True, False), False),
     "cleanup.auto": Key("bool", (True, False), False),
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
+    "coordinator.pr_poll_seconds": Key("int", ">= 30", 120),
+    "coordinator.merge_task_prs": Key("bool", (True, False), False),
     "engine": Key("enum", ("model", "tick", "coordinator"), "coordinator"),
+    "sessions.need": Key("enum", ("on", "off"), "on"),
+    "sessions.need_timeout_seconds": Key("int", ">= 60", 900),
     "planning.max_parallel_tasks": Key("int", ">= 1", 2),
     "planning.approval_rounds": Key("int", ">= 1", 2),
     "limits.new_tests_per_task": Key("int", ">= 1", 12),
@@ -592,6 +596,10 @@ def _allowed_text(key: str) -> str:
     if spec.type == "enum":
         return " | ".join(spec.allowed)
     if spec.type == "int":
+        if key == "coordinator.pr_poll_seconds":
+            return "integer >= 30"
+        if key == "sessions.need_timeout_seconds":
+            return "integer 60 to 86400"
         return "integer 1 to 10" if key == "tick.max_fixes" else "integer >= 1"
     return "a number and s, m, h or d, for example 30m"
 
@@ -618,7 +626,7 @@ def validate(key: str, value: object, where: str = "") -> object:
     elif spec.type == "enum":
         ok = isinstance(value, str) and value in spec.allowed
     elif spec.type == "int":
-        ok = type(value) is int and value >= 1 and (key != "tick.max_fixes" or value <= 10)
+        ok = type(value) is int and value >= {"coordinator.pr_poll_seconds": 30, "sessions.need_timeout_seconds": 60}.get(key, 1) and (key != "tick.max_fixes" or value <= 10) and (key != "sessions.need_timeout_seconds" or value <= 86400)
     elif spec.type == "duration":
         ok = isinstance(value, str) and bool(_DURATION.match(value))
     if not ok:

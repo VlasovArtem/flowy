@@ -2,6 +2,12 @@
 
 **Unreleased**
 
+- Under agterm a coordinator feature runs without an orchestrator session: the planning session opens the queue and ends, and the board starts a plan-only session for Revise plan as for Add task (#569).
+- Opt-in merge of task PRs into the feature branch: `coordinator.merge_task_prs` (default false) lets the coordinator mark ready and squash-merge a finished, green, reviewed task PR (#569; ADR 0084).
+- The coordinator cleans up merged tasks with `cleanup.auto` and does the wrap-up (feature PR ready, `cost.md`, `report.md`, commit, one notification) without a model (#569); a feature whose tasks are all merged gets one wrap-up at its next input.
+- The coordinator starts one read-only need session per stop raise, applies its `retry` or `escalate`, and applies the developer's board answers to stop needs (`retry`, free text as a note, `close task <n>`, `leave it`) with no model; new keys `sessions.need` and `sessions.need_timeout_seconds` (#569; ADR 0083).
+- Need session helper: one read-only `orchestrator` session per stop raise returns `retry` or `escalate`; cost per need in `cost.md` (#569; ADR 0083).
+- The coordinator polls open task PRs every `coordinator.pr_poll_seconds` (default 120) and stays running while one is open (#569).
 - The coordinator is the default engine and the tick is removed (#771; ADR 0082). `flowy tick`, `bin/flowy-tick` and the `flowy-state` commands only the tick used (`flow-start`, `decide`, `flow-continue`, `flow-pr-round`, `claim-next`, `claim-refuse`, `needs-plan`, `event --done`) are gone; a task's `runner=` accepts `model` only. Upgrade steps:
   - Finish or close every tick feature before updating (flowy 0.19.0 is the last release with the tick). An idle feature (every task `todo`, `merged`, `released` or `closed`) can move instead: `flowy-state <F> engine coordinator`.
   - `engine: tick` and `planning.runner: tick` are read as `coordinator` with a warning. Run `flowy workspace update <name>` for each workspace to rewrite the setting.

@@ -1,4 +1,4 @@
-"""Open add-task requests as the board shows them: which are open, who plans them, and the ended-feature warning."""
+"""Open add-task and revise-plan requests as the board shows them: which are open, who plans them, and the ended-feature warning."""
 from __future__ import annotations
 
 import json
@@ -31,15 +31,24 @@ def ended_now(st: dict) -> str:
     return f"feature is {stage}: its plan cannot change" if stage in ENDED else ""
 
 
-def open_add_requests(st: dict) -> list[dict]:
-    """The open add-task requests with a usable id and payload, in recorded order."""
+def open_plan_requests(st: dict) -> list[dict]:
+    """The open add-task and revise-plan requests with a usable id and payload, in recorded order."""
     requests = st.get("requests")
     if not isinstance(requests, list):
         return []
     return [r for r in requests
-            if isinstance(r, dict) and r.get("kind") == "add-task" and r.get("status") == "open"
+            if isinstance(r, dict) and r.get("kind") in ("add-task", "revise-plan") and r.get("status") == "open"
             and isinstance(r.get("id"), str) and re.fullmatch(r"r[0-9]+", r["id"])
             and isinstance(r.get("payload"), dict)]
+
+
+def request_summary(request: dict) -> tuple[str, str]:
+    """(title, body) of a request row: an add-task's title and what, a revise-plan's fixed title and text."""
+    payload = request.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if request.get("kind") == "revise-plan":
+        return "revise plan", str(payload.get("text") or "")
+    return " ".join(str(payload.get("title") or "").split()), str(payload.get("what") or "")
 
 
 def request_state(st: dict, rid: str, live: dict, complete: bool) -> tuple[str, str | None]:

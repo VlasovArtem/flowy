@@ -10,7 +10,7 @@ import flowy_events
 import flowy_store
 
 VERSION = "coord-1"
-TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer")
+TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer", "need-result")
 NAME_RE = re.compile(r"([0-9]{20})-([A-Za-z0-9._-]{1,100})\.json")
 REJECTED = "rejected"
 

@@ -935,6 +935,26 @@ class CoordinatorCloseTest(CloseHelpers, unittest.TestCase):
         self.assertEqual(([st["tasks"][n]["stage"] for n in "23"], st["stage"]), (["closed", "closed"], "closed"))
         self.assertNotIn("closing", st["coordinator"])
 
+    def test_the_close_task_answer_of_a_stop_need_closes_through_close(self):
+        need = {"id": "stop-3-a1", "text": "task 3 blocked: red repeats", "task": "3", "since": OLD, "reply": "board",
+                "options": ["retry", "close task 3", "leave it"]}
+        tasks = {3: {"stage": "blocked", "issue": 13, "attempt": 1}}
+        self.feature(tasks, needs=[dict(need)])
+        r = self.run_state("answer", "stop-3-a1", "--", "close task 3")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr)
+        self.assertEqual(self.verbs(), ["issue close 13", "issue comment 13"])
+        self.assertEqual(self.ops(), ["close-hold", "close"])
+        self.assertEqual(self.inputs[0][2].get("need"), "stop-3-a1")
+        self.assertEqual([d["tasks"] for _, _, d in self.inputs], [["3"], ["3"]])
+        st = self.state()
+        self.assertEqual(st["tasks"]["3"]["stage"], "closed")
+        self.assertEqual([n["id"] for n in st["needs"]], [])
+        self.assertEqual(self.raw(), self.last)
+        self.feature(tasks, needs=[dict(need)])
+        r = self.run_state("answer", "stop-3-a1", "--", "leave it")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "leave it"), r.stderr)
+        self.assertEqual((self.ops(), self.gh_log()), (["answer"], []))
+
     def test_the_close_task_answer_of_a_dep_need_closes_through_close(self):
         need = {"id": "dep-3", "text": "task 3 depends on closed task 1", "task": "3", "since": OLD, "reply": "board"}
         tasks = {1: {"stage": "closed"}, 3: {"stage": "todo", "issue": 13, "depends": [1]}}
