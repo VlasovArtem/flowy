@@ -65,6 +65,7 @@ KEYS: dict[str, Key] = {
     "cleanup.auto": Key("bool", (True, False), False),
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
     "coordinator.pr_poll_seconds": Key("int", ">= 30", 120),
+    "coordinator.merge_task_prs": Key("bool", (True, False), False),
     "engine": Key("enum", ("model", "tick", "coordinator"), "coordinator"),
     "sessions.need": Key("enum", ("on", "off"), "on"),
     "sessions.need_timeout_seconds": Key("int", ">= 60", 900),

@@ -87,6 +87,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0081](0081-partial-plans-keep-the-parent-open.md) | Partial plans keep the parent issue open | Accepted | structure |
 | [0082](0082-coordinator-is-the-default-engine.md) | Make the coordinator the default engine and remove the tick | Accepted | structure |
 | [0083](0083-no-resident-model-session-one-short-session-per-need.md) | Run a feature without a resident model; start one short session per stop | Accepted | structure |
+| [0084](0084-opt-in-merge-of-task-prs-into-the-feature-branch.md) | Merge task PRs into the feature branch only on opt-in, never into the base branch | Accepted | structure |
 
 ## Cost levers, by expected effect
 
