@@ -5,6 +5,7 @@ Only facts are read: state files of the feature folders (read-only), `gh pr view
 No log text, session output or PR comment is a fact (ADR 0026). Every command is an executor that never raises and
 answers `{id, ok, reason?, ...}`; `step` decides what the answer means."""
 import argparse
+import contextlib
 import datetime as dt
 import fcntl
 import glob
@@ -21,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_actions  # noqa: E402
 import flowy_away  # noqa: E402
 import flowy_commands  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
 import flowy_launch  # noqa: E402
@@ -347,6 +349,30 @@ def _ff(cmd, ctx):
     return {"ok": True}
 
 
+def start_brief(ticket):
+    """The brief text of a feature start: the ticket only."""
+    return f"Run /flowy-feature {ticket}\nRules: flowy lead rules {ticket}\n"
+
+
+@contextlib.contextmanager
+def keep_awake(setting, platform=sys.platform, popen=subprocess.Popen):
+    """`caffeinate -di` while the body runs, on macOS when the setting is true."""
+    proc = None
+    if setting and platform == "darwin":
+        try:
+            proc = popen(["caffeinate", "-di", "-w", str(os.getpid())])
+        except OSError as exc:
+            print(f"flowy lead run: cannot keep the machine awake: {exc}", file=sys.stderr)
+    try:
+        yield
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001 - never fail the run over caffeinate
+                pass
+
+
 def _start(cmd, ctx):
     n = cmd["issue"]
     if cmd.get("refresh"):  # a delayed or recovered launch: the checkout may have changed since the first ff
@@ -356,7 +382,7 @@ def _start(cmd, ctx):
     name = f"lead-{ctx.run}-{n}"
     brief = pathlib.Path(ctx.run_dir) / "briefs" / f"{n}.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
-    brief.write_text(f"Run /flowy-feature {n}\nRules: flowy lead rules {n}\n")
+    brief.write_text(start_brief(n))
     spawn = os.environ.get("FLOWY_LEAD_SPAWN") if os.environ.get("FLOWY_TEST") == "1" else None
     argv = [*flowy_launch.script_argv(spawn or BIN / "flowy-spawn"), "--top", "--unbound", "--name", name, "--role", "planner",
             "--step", "lead-start", "--brief", str(brief), "--cwd", str(ctx.repo)]
@@ -438,6 +464,7 @@ class Loop:
         self.first = True
         self.folders = {}
         self.report_error = None
+        self.keep_awake = False  # main sets it from leader.keep_awake
 
     def setup(self):
         self.rd = flowy_lead.run_dir(self.ws_dir, self.run_name)
@@ -451,11 +478,12 @@ class Loop:
                                          state=self.state, gh=self.gh, record=self.record)
 
     def run(self):
-        self.setup()
-        while True:
-            if self.pass_():
-                return
-            self.sleep(self.poll)
+        with keep_awake(self.keep_awake):
+            self.setup()
+            while True:
+                if self.pass_():
+                    return
+                self.sleep(self.poll)
 
     def commit(self, state, decisions):
         self.state = state
@@ -469,7 +497,10 @@ class Loop:
     def pass_(self):
         now = self.clock()
         try:
-            self.plan, self.record = flowy_lead_plan.verify(self.ws_dir, self.run_name)
+            plan, record = flowy_lead_plan.verify(self.ws_dir, self.run_name)
+            if plan != self.plan:  # a re-confirmed plan: the rules follow it before anything acts on it
+                flowy_lead.write_rules(self.rd, plan)
+            self.plan, self.record = plan, record
             self.ctx.plan, self.ctx.record = self.plan, self.record
         except flowy_lead_plan.PlanError as exc:
             state, _, decs = ls.halt(self.state, "stopped: plan changed", now, self.plan)
@@ -582,9 +613,11 @@ def main(argv):
         rd = flowy_lead.run_dir(ws, a.run)
         with flowy_lead.RunLock(rd):
             state, decs = _open_state(rd, plan, a.leader_model, _now())
+            flowy_lead.write_rules(rd, plan)  # before the state is published: a failed write leaves a stopped run stopped
             flowy_lead.save_state(rd, state, decs)
             if state.get("status") != "done" or state.get("outbox"):
                 loop = Loop(ws, a.run, poll=a.poll)
+                loop.keep_awake = flowy_config.get("leader.keep_awake", ws)
                 loop.run()
                 if loop.report_error:
                     print(f"flowy lead run: {loop.report_error}", file=sys.stderr)

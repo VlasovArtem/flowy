@@ -536,6 +536,7 @@ class RunProcessTest(Tmp):
     def test_one_issue_runs_to_done_and_a_second_process_exits(self):
         fh = self.tmp / "fh"
         copy_tree(ROOT / "bin", fh / "bin")
+        copy_tree(ROOT / "skills" / "flowy-lead", fh / "skills" / "flowy-lead")
         home, stub, repo = self.tmp / "home", self.tmp / "stub", self.tmp / "repo"
         for d in (home, stub, repo):
             d.mkdir()

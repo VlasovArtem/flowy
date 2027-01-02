@@ -342,9 +342,8 @@ class LeadCliTest(Base):
         self.assertIn("confirmed", r.stdout)
         self.assertIn("#5", r.stdout)
         self.assertEqual(snap(), before)
-        r = run("rules", rid)
+        r = run("rules", "abc")
         self.assertEqual(r.returncode, 2)
-        self.assertIn("not available yet", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
