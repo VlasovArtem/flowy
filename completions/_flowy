@@ -40,6 +40,7 @@ _flowy_main() {
     'features:list active features in this workspace'
     'coordinate:run the coordinator loop of a feature'
     'away:start, show or end the time-limited away grant'
+    'lead:run a milestone\'s issues one by one'
     'config:list, get, set or unset global and workspace settings'
     'automation:poll, log or bug reports of automation mode'
     'gh:GitHub CLI under the workspace account'
@@ -94,6 +95,17 @@ _flowy_main() {
         '1:active feature:_flowy_features' ;;
     coordinate)
       _arguments '1:active feature:_flowy_features' ;;
+    lead)
+      if (( CURRENT == 3 )); then
+        local -a lead_subs=(
+          'plan:draft the away plan of a milestone or issues'
+          'confirm:print and confirm a plan (needs a terminal)'
+          'run:run a confirmed plan'
+          'status:show a plan and its confirmation'
+          'rules:print the rules file of a run'
+        )
+        _describe 'lead command' lead_subs
+      fi ;;
     away)
       if (( CURRENT == 3 )); then
         local -a away_subs=(
