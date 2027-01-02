@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- Running coordinator tasks show elapsed time again: the coordinator records `run.started` on a task's first attempt (#1057).
 - Under agterm a coordinator feature runs without an orchestrator session: the planning session opens the queue and ends, and the board starts a plan-only session for Revise plan as for Add task (#569).
 - Opt-in merge of task PRs into the feature branch: `coordinator.merge_task_prs` (default false) lets the coordinator mark ready and squash-merge a finished, green, reviewed task PR (#569; ADR 0084).
 - The coordinator cleans up merged tasks with `cleanup.auto` and does the wrap-up (feature PR ready, `cost.md`, `report.md`, commit, one notification) without a model (#569); a feature whose tasks are all merged gets one wrap-up at its next input.

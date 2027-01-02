@@ -342,6 +342,15 @@ def _config_for(run, payload, n=None):
     return config
 
 
+def _first_start(run, task):
+    """Record the task's first start once: a stored non-empty run.started is never changed."""
+    stored = task.get("run")
+    if not isinstance(stored, dict):
+        stored = {}
+    if not stored.get("started"):
+        task["run"] = {**stored, "started": run.now}
+
+
 def _start(run, n, task, payload):
     stored = task.get("flow")
     follows_up = payload.get("pr_round") is not None and isinstance(stored, dict) and stored.get("step") == "done"
@@ -395,6 +404,7 @@ def _start(run, n, task, payload):
     new["config"] = config
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     task["attempt"] = old + 1
+    _first_start(run, task)
     _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, None, new, actions)
     run.drop_needs(lambda i: not i.startswith(f"stop-{n}-"))
@@ -438,6 +448,7 @@ def _retry(run, n, task):
     new["config"] = config
     new["last"] = {"event": run.eid(n), "step": new["step"], "actions": [a["id"] for a in actions]}
     task["attempt"] = attempt
+    _first_start(run, task)
     _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, stored, new, actions)
 
