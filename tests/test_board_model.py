@@ -430,7 +430,7 @@ class ModelTest(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs.get("timeout"), 5)
         self.assertEqual(agterm.ALLOWED_STATE_CMDS, {"sync", "release", "close", "answer", "request", "orchestrator",
                                                      "request-done", "task", "attempt", "done", "cleanup",
-                                                     "claim-next", "pause"})
+                                                     "pause"})
 
 
 if __name__ == "__main__":

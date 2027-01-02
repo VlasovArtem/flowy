@@ -17,6 +17,7 @@ import sys
 import tempfile
 from unittest import mock
 
+from tests import flow_seed
 from tests import test_flowy_action as run_tests
 from tests import test_flowy_action_recover as recover_tests
 from tests import test_flowy_events as events
@@ -180,19 +181,19 @@ with open(os.environ["FLOWY_RESULT"], "w") as f:
 
 class SessionBase(events.EventCase):
     # only modules are imported, so that their tests stay out of this one; the helpers are borrowed
-    task = run_tests.flow_state.FlowStateTest.task
-    flow = run_tests.flow_state.FlowStateTest.flow
-    open_actions = run_tests.flow_state.FlowStateTest.open_actions
-    action = run_tests.flow_state.FlowStateTest.action
-    start = run_tests.flow_state.FlowStateTest.start
-    make = run_tests.flow_state.FlowStateTest.make
-    decide = run_tests.flow_state.FlowStateTest.decide
-    step = run_tests.flow_state.FlowStateTest.step
-    to_checks = run_tests.flow_state.FlowStateTest.to_checks
-    to_gate = run_tests.flow_state.FlowStateTest.to_gate
-    to_reviews = run_tests.flow_state.FlowStateTest.to_reviews
-    logged = run_tests.flow_state.FlowStateTest.logged
-    action_events = run_tests.flow_state.FlowStateTest.action_events
+    task = flow_seed.task
+    flow = flow_seed.flow
+    open_actions = flow_seed.open_actions
+    action = flow_seed.action
+    start = flow_seed.start
+    make = flow_seed.make
+    decide = flow_seed.decide
+    step = flow_seed.step
+    to_checks = flow_seed.to_checks
+    to_gate = flow_seed.to_gate
+    to_reviews = flow_seed.to_reviews
+    logged = flow_seed.logged
+    action_events = flow_seed.action_events
 
     new_task = run_tests.ActionTest.new_task
     rewrite = run_tests.ActionTest.rewrite

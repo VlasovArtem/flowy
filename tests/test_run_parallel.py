@@ -260,8 +260,8 @@ class RunParallelTest(unittest.TestCase):
         files = [Path(s + ".py") for s in ("test_a", ranked[1], ranked[0])]
         self.assertEqual([f.stem for f in mod.order_files(files)], [ranked[0], ranked[1], "test_a"])
         # Formerly budget excluded files (sharded ones too) still rank first.
-        moved = [n for n in ("test_flowy_tick", "test_flowy_tick_needs", "test_flowy_tick_requests",
-                             "test_flowy_tick_schedule", "test_board_screens", "test_board_start",
+        moved = [n for n in ("test_flowy_action", "test_flowy_task_step",
+                             "test_flowy_action_recover", "test_board_screens", "test_board_start",
                              "test_flowy_pr_round", "test_board_actions", "test_flowy_cleanup")]
         self.assertTrue(moved)
         shuffled = [Path("test_a.py")] + [Path(n + ".py") for n in reversed(moved)]
@@ -480,7 +480,7 @@ class RunParallelTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("run_parallel_default", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
-        stem = "test_flowy_tick"
+        stem = "test_flowy_cleanup"
         mod.SHARDS = {}  # the stub runs as one plain file, whatever the real sharding of the stem
         self.module("test_a.py", PASSING)
         self.module(stem + ".py", PASSING)
@@ -522,11 +522,11 @@ class RunParallelTest(unittest.TestCase):
         for failing, code in ((-1, 0), (6, 1)):
             with self.subTest(failing=failing):
                 ran.unlink(missing_ok=True)
-                self.module("test_flowy_tick.py", body + "FAILING = %d\n" % failing)
-                r = self.run_runner("test_flowy_tick")
+                self.module("test_flowy_cleanup.py", body + "FAILING = %d\n" % failing)
+                r = self.run_runner("test_flowy_cleanup")
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
                 self.assertEqual(sorted(ran.read_text().split()), sorted(str(i) for i in range(24)))
-                self.assertIn("pkg.test_flowy_tick[1/4] ", r.stdout)
+                self.assertIn("pkg.test_flowy_cleanup[1/4] ", r.stdout)
 
     def test_runner_is_executable(self):
         self.assertTrue(os.access(RUNNER, os.X_OK))

@@ -1,4 +1,4 @@
-"""flowy-action recover and flowy-state flow-continue (ADR 0030, 0033), run as subprocesses.
+"""flowy-action recover and flowy-state (ADR 0030, 0033), run as subprocesses.
 
 Dead launchers are made by killing a real one at a chosen point, or, where only the files matter, by claiming
 an action and closing the claim. The tests synchronise on files with a bounded poll (ADR 0025)."""
@@ -19,12 +19,13 @@ from unittest import mock
 
 from tests import test_flowy_action as run_tests
 from tests import test_flowy_events as events
-from tests import test_flowy_flow_state as flow_state
+from tests import flow_seed
 from tests.helpers import BIN, write
 from tests.state_inproc import run_state
 
 sys.path.insert(0, str(BIN))
 import flowy_events  # noqa: E402
+import flowy_actions  # noqa: E402
 from flowy_actions import boot_id, claim, parse_result, read_small, start_time  # noqa: E402
 
 ACTION = run_tests.ACTION
@@ -101,19 +102,19 @@ ORPHAN = ("import subprocess, sys\n"
 
 class RecoverTest(events.EventCase):
     # only modules are imported, so that their tests stay out of this one; the helpers are borrowed
-    task = run_tests.flow_state.FlowStateTest.task
-    flow = run_tests.flow_state.FlowStateTest.flow
-    open_actions = run_tests.flow_state.FlowStateTest.open_actions
-    action = run_tests.flow_state.FlowStateTest.action
-    make = run_tests.flow_state.FlowStateTest.make
-    step = run_tests.flow_state.FlowStateTest.step
-    to_checks = run_tests.flow_state.FlowStateTest.to_checks
-    to_gate = run_tests.flow_state.FlowStateTest.to_gate
-    to_reviews = run_tests.flow_state.FlowStateTest.to_reviews
-    logged = run_tests.flow_state.FlowStateTest.logged
-    decisions = run_tests.flow_state.FlowStateTest.decisions
-    action_events = run_tests.flow_state.FlowStateTest.action_events
-    in_process = run_tests.flow_state.FlowStateTest.in_process
+    task = flow_seed.task
+    flow = flow_seed.flow
+    open_actions = flow_seed.open_actions
+    action = flow_seed.action
+    make = flow_seed.make
+    step = flow_seed.step
+    to_checks = flow_seed.to_checks
+    to_gate = flow_seed.to_gate
+    to_reviews = flow_seed.to_reviews
+    logged = flow_seed.logged
+    decisions = flow_seed.decisions
+    action_events = flow_seed.action_events
+    in_process = flow_seed.in_process
 
     kill_leftovers = run_tests.ActionTest.kill_leftovers
     new_task = run_tests.ActionTest.new_task
@@ -156,11 +157,10 @@ class RecoverTest(events.EventCase):
         return r.stdout.splitlines()
 
     def start(self, n="1"):
-        return json.loads("\n".join(self.setup_ok("flow-start", n, "--config", json.dumps(flow_state.CONFIG))))
+        return flow_seed.start(self, n)
 
     def decide(self, n="1"):
-        out = "\n".join(self.setup_ok("decide", n))
-        return json.loads(out) if out else None
+        return flow_seed.decide(self, n)
 
     def accept(self, e):
         r = run_state(self.dir, "event", json.dumps(e, ensure_ascii=False), env=self.env)
@@ -275,39 +275,6 @@ class RecoverTest(events.EventCase):
 
     def set_flow(self, n, **fields):
         self.rewrite(lambda t: t[n]["flow"].update(fields))
-
-    def proceed(self, n="1", code=0):
-        r = self.cmd("flow-continue", n)
-        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
-        return r
-
-    def assert_continued(self, n, before, actions):
-        """`before` with a new attempt, new ids for its open actions and fresh limits."""
-        attempt = self.task(n)["attempt"]
-        event = flowy_events.action_event_id(n, attempt, "continue")
-        opened = [dict(a, id=f"{event}.{i}", status="pending") for i, a in enumerate(before["open"])]
-        self.assertEqual(actions, opened)
-        flow = self.flow(n)
-        expected = dict(before, attempt=attempt, open=opened, count=len(opened), fixes=0, round=0,
-                        retries={})
-        expected.pop("validation", None)
-        self.assertEqual({k: v for k, v in flow.items() if k not in ("config", "last", "before")},
-                         {k: v for k, v in expected.items() if k not in ("config", "last", "before")})
-        self.assertEqual(flow["config"], flow_state.CONFIG)
-        self.assertEqual(flow["last"]["event"], event)
-        self.assertEqual(flow["last"]["actions"], [a["id"] for a in opened])
-        self.assertEqual(len(self.decisions(event)), 1)
-
-    def continue_stopped(self, n="1"):
-        """Continue a stopped task; returns the flow as it was before the decision that stopped it."""
-        stored = self.flow(n)
-        self.assertIn(stored["step"], ("blocked", "failed"))
-        before, attempt = stored["before"], self.task(n)["attempt"]
-        actions = json.loads(self.proceed(n).stdout)
-        self.assertEqual(self.task(n)["attempt"], attempt + 1)
-        self.assert_continued(n, before, actions)
-        return before
 
     # AC-12
 
@@ -547,122 +514,10 @@ class RecoverTest(events.EventCase):
 
     # AC-15
 
-    def test_continue(self):
-        self.new_task("1")
-        finding = {"id": "F1", "severity": "major"}
-        self.set_flow("1", step="implement", count=7, fixes=2, round=1, retries={"implement": 1},
-                      findings=[finding], unresolved=[finding], failures=["lint"], reviewed=True,
-                      pr="https://github.com/o/r/pull/1",
-                      open=[{"kind": "implement", "id": "x.0", "status": "pending", "timeout": 30}],
-                      last={"event": "old-event", "step": "implement", "actions": ["x.0"]})
-        before, attempt = self.flow(), self.task()["attempt"]
-        self.assertEqual(self.decisions("old-event"), [])
-        module = flow_state.load_state_script()
-        with mock.patch.object(module, "write_state", wraps=module.write_state) as writes:
-            actions = json.loads(self.in_process(module, "flow-continue", "1"))
-        self.assertEqual(writes.call_count, 1)
-        self.assertEqual(self.task()["attempt"], attempt + 1)
-        self.assertEqual([a["kind"] for a in actions], ["implement"])
-        self.assert_continued("1", before, actions)
-        self.assertEqual(len(self.decisions("old-event")), 1)
-
-    def test_continue_from_stop(self):
-        with self.subTest("a: decider says fail, a check sibling is open"):
-            self.patch_task("1", stage="implementation", branch=events.BRANCH, attempt=1)
-            self.to_checks("1")
-            lint = self.action("check", "1", "lint")
-            self.step("question", lint, {"k": 1, "text": "q"}, n="1")
-            self.step("decided", self.action("decider", "1"), {"decision": "fail"}, n="1")
-            self.assertEqual(self.flow("1")["step"], "failed")
-            before = self.continue_stopped("1")
-            self.assertEqual(before["step"], "decider")
-            self.assertEqual(sorted(a["kind"] for a in self.open_actions("1")), ["check", "decider"])
-            self.assertEqual(self.flow("1")["continuation"]["id"], lint)
-            self.assertEqual(self.flow("1")["question"], "question")
-
-        with self.subTest("b: blocked from waiting with a reviewer open"):
-            self.patch_task("2", stage="implementation", branch=events.BRANCH, attempt=1)
-            self.to_reviews("2")
-            first, second = (self.action("review", "2", name) for name in ("a", "b"))
-            self.step("question", first, {"k": 1, "text": "q"}, n="2")
-            self.step("decided", self.action("decider", "2"), {"decision": "ask"}, n="2")
-            self.step("blocked", second, {"text": "x", "cause": "scope"}, n="2")
-            self.assertEqual(self.flow("2")["step"], "blocked")
-            before = self.continue_stopped("2")
-            self.assertEqual(before["step"], "waiting")
-            self.assertEqual(self.flow("2")["continuation"]["id"], first)
-            self.assertEqual(self.step("review-done", self.action("review", "2", "b"), {"findings": []},
-                                       n="2"), [])
-            self.assertEqual(self.flow("2")["step"], "waiting")  # no ship before reviewer a reported
-            actions = self.step("answered", first, {"answer": "go"}, n="2")
-            self.assertEqual([(a["kind"], a["name"]) for a in actions], [("review", "a")])
-            actions = self.step("review-done", actions[0]["id"], {"findings": []}, n="2")
-            self.assertEqual([a["kind"] for a in actions], ["ship"])
-
-        with self.subTest("c: the answer hits the action limit"):
-            aid = self.new_task("3")
-            self.step("question", aid, {"k": 1, "text": "q"}, n="3")
-            self.step("decided", self.action("decider", "3"), {"decision": "ask"}, n="3")
-            self.set_flow("3", count=flow_state.CONFIG["max_actions"])
-            self.step("answered", aid, {"answer": "go"}, n="3")
-            self.assertEqual((self.flow("3")["step"], self.flow("3")["reason"]), ("blocked", "action limit"))
-            before = self.continue_stopped("3")
-            self.assertEqual((before["step"], self.open_actions("3")), ("waiting", []))
-            actions = self.step("answered", aid, {"answer": "go"}, n="3")
-            self.assertEqual([a["kind"] for a in actions], ["branch"])
-
-        with self.subTest("d: a queued sibling question"):
-            self.patch_task("4", stage="implementation", branch=events.BRANCH, attempt=1)
-            self.to_checks("4")
-            lint, unit = (self.action("check", "4", name) for name in ("lint", "unit"))
-            self.step("question", lint, {"k": 1, "text": "q1"}, n="4")
-            self.step("question", unit, {"k": 1, "text": "q2"}, n="4")
-            queued = self.flow("4")["queued"]
-            self.assertEqual(len(queued), 1)
-            self.step("decided", self.action("decider", "4"), {"decision": "fail"}, n="4")
-            self.continue_stopped("4")
-            self.assertEqual(self.flow("4")["queued"], queued)
-            self.assertEqual(self.flow("4")["continuation"]["id"], lint)
-
-    def test_continue_refusals(self):
-        names = ("live", "unproven", "claimed", "logged", "done", "closed", "merged", "released",
-                 "merged no flow", "no flow", "inactive")
-        n = {name: str(i) for i, name in enumerate(names, 1)}
-        aids = {name: self.new_task(n[name]) for name in names if name not in ("no flow", "merged no flow")}
-        self.patch_task(n["no flow"], stage="implementation", branch=events.BRANCH, attempt=1)
-        self.patch_task(n["merged no flow"], stage="merged", branch=events.BRANCH, attempt=1)
-        self.claimed(n["live"], aids["live"])
-        self.orphan_group(n["unproven"], aids["unproven"])
-        self.dead(n["claimed"], aids["claimed"])
-        self.accept(self.make("branch-ready", aids["logged"], n=n["logged"]))
-        self.set_flow(n["done"], step="done", open=[])
-        self.patch_task(n["closed"], stage="closed")
-        self.patch_task(n["merged"], stage="merged")
-        self.patch_task(n["released"], stage="released")
-        self.ok("attempt", n["inactive"])
-        reasons = {"live": aids["live"], "unproven": aids["unproven"], "claimed": "run recover and decide first",
-                   "logged": "run recover and decide first", "done": "done",
-                   "closed": f"task {n['closed']} is closed", "merged": f"task {n['merged']} is merged",
-                   "released": f"task {n['released']} is released",
-                   "merged no flow": f"task {n['merged no flow']} is merged",
-                   "no flow": "has no active flow", "inactive": "has no active flow"}
-        for name in names:
-            with self.subTest(name):
-                before = self.state_bytes()
-                r = self.proceed(n[name], code=1)
-                self.assertRegex(r.stderr, r"^flowy-state: flow-continue: ")
-                self.assertIn(reasons[name], r.stderr)
-                self.assertEqual(r.stdout, "")
-                self.assertEqual(self.state_bytes(), before)
-
     def test_start_refused_while_alive(self):
         def refused(n, aid):
             self.ok("attempt", n)
-            before = self.state_bytes()
-            r = self.cmd("flow-start", n, "--config", json.dumps(flow_state.CONFIG))
-            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            self.assertIn(aid, r.stderr)
-            self.assertEqual(self.state_bytes(), before)
+            self.assertIn(aid, str(flowy_actions.alive(self.dir / "tasks" / n)))
 
         with self.subTest("stopped launcher"):
             aid = self.new_task("1")
@@ -680,14 +535,6 @@ class RecoverTest(events.EventCase):
     # AC-16
 
     def test_late_event_after_continue(self):
-        with self.subTest("sent after the continue"):
-            aid = self.new_task("1")
-            late = self.make("branch-ready", aid)
-            self.proceed("1")
-            before = self.snapshot()
-            r = self.send(late)
-            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            self.assertEqual(self.snapshot(), before)
         with self.subTest("logged before, decided after a new start"):
             aid = self.new_task("2")
             late = self.make("branch-ready", aid, n="2")
@@ -701,16 +548,6 @@ class RecoverTest(events.EventCase):
             [line] = self.decisions(late["id"])
             self.assertTrue(line["refused"])
 
-    # AC-18
-
-    def test_continue_lock_busy(self):
-        self.new_task("1")
-        before = self.snapshot()
-        self.env["FLOWY_STATE_LOCK_TIMEOUT"] = "1"
-        with run_tests.state_lock(self.dir):
-            r = self.proceed("1", code=2)
-        self.assertIn("lock busy", r.stderr)
-        self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":

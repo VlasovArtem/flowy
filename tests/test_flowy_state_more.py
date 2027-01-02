@@ -582,6 +582,24 @@ class StateTest(StateBase):
         (fdir / "state.json").write_text(json.dumps(raw, indent=1) + "\n")  # raw-state-ok
         return fdir
 
+    def test_removed_tick_commands_are_refused(self):
+        self.init()
+        self.reg(1, 2)
+        self.approve()
+        before = self.raw(self.dir)
+        removed = (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
+                   ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-next", "--dry-run"),
+                   ("claim-refuse", "1", "x"), ("needs-plan",), ("event", "--done", "n1", "{}"),
+                   ("task", "1", "runner=tick"))
+        for args in removed:
+            with self.subTest(args=args):
+                r = self.st(*args)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(self.raw(self.dir), before)
+        for args in (("events",), ("attempt", "1")):
+            with self.subTest(kept=args):
+                self.assertNotEqual(self.st(*args).returncode, 2, args)
+
     def test_foreign_refuses_requests_and_flow_starts(self):
         self.init()
         self.reg(1, 2)
@@ -591,7 +609,6 @@ class StateTest(StateBase):
         before = self.raw(self.dir)
         refused = (("request", "start-task", '{"task":1}'), ("request", "retry", '{"task":2}'),
                    ("request", "add-task", '{"title":"t","what":"w","depends_on":[1]}'),
-                   ("flow-start", "1", "--config", "{}"), ("flow-continue", "1"), ("flow-pr-round", "1", "--round", "1"),
                    ("orchestrator", "S1", "P1"), ("task", "1", "session=T1"), ("task", "1", "worktree=/w/1"))
         for args in refused:
             with self.subTest(args=args):
@@ -599,9 +616,9 @@ class StateTest(StateBase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(line, r.stderr)
                 self.assertEqual(self.raw(self.dir), before)
-        r = self.st("claim-next")
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "[]"), r.stderr)
-        self.assertEqual(self.raw(self.dir), before)
+        for args in (("flow-start", "1", "--config", "{}"), ("claim-next",)):
+            with self.subTest(removed=args):
+                self.assertEqual(self.st(*args).returncode, 2)
         self.assertEqual(self.st("show").returncode, 0)
         self.assertTrue(flowy_statefile.is_foreign(self.dir))
         with self.subTest("coordinator feature"):
@@ -721,9 +738,6 @@ class StateTest(StateBase):
             st = read_state(fdir)
             self.assertEqual([n["id"] for n in st["needs"]], ["approve-plan"])
             self.assertTrue(st["approval_required"])
-            r = self.st("flow-start", "3", "--config", "{}", fdir=fdir)
-            self.assertEqual(r.returncode, 1, r.stdout)
-            self.assertIn("plan approval not recorded", r.stderr)
             self.assertIn("plan approval not recorded", flowy_step._approval_refusal(st) or "")
         with self.subTest("automation with no approval at all"):
             fdir = self.adopt_world("auto-none", origin="automation")

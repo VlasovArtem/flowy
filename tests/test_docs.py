@@ -217,9 +217,10 @@ class DocsTest(unittest.TestCase):
         runtime = (ROOT / "docs" / "runtime.md").read_text()
         paragraphs = [p for p in runtime.split("\n\n") if p.startswith("**Action sessions.**")]
         self.assertEqual(len(paragraphs), 1, "docs/runtime.md: one Action sessions paragraph")
-        for needle in ("flowy-task-view", "tick.companion_layout", ".run/actions/<id>/output.log", ".run/page.txt",
+        for needle in ("flowy-task-view", "tick.companion_layout", ".run/actions/<id>/output.log",
                        "adr/0046-", "adr/0048-"):
             self.assertIn(needle, paragraphs[0])
+        self.assertNotIn(".run/page.txt", paragraphs[0])
         config = CONFIG_DOC.read_text()
         layout = [p for p in config.split("\n\n") if "tick.companion_layout" in p]
         self.assertTrue(layout, "docs/config.md does not describe tick.companion_layout")
@@ -253,6 +254,10 @@ class DocsTest(unittest.TestCase):
                               cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
         self.assertEqual([l for l in left if not l.startswith("bin/flowy_config.py:")], [])
         self.assertIn("`tick`", doc)
+        self.assertIn("`model`", doc)
+        self.assertRegex(doc, r"`tick`[^\n]{0,80}read as `coordinator`|read as `coordinator`")
+        self.assertIn("engine coordinator", doc)
+        self.assertNotIn("flowy tick", doc)
         self.assertRegex(doc, r"[Dd]efault[^\n]{0,40}`coordinator`|`coordinator`[^\n]{0,40}default")
 
         config = CONFIG_DOC.read_text()
@@ -275,9 +280,10 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, asking)
 
         runtime = (ROOT / "docs" / "runtime.md").read_text()
-        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
-        for needle in ("agterm: true", "session.json", "flowy-state <F> wait", "--poll"):
-            self.assertIn(needle, tick)
+        self.assertNotIn("\n## Tick", runtime)
+        engine = runtime[runtime.index("\n## Coordinator engine"):runtime.index("\n## Board messages")]
+        for needle in ("flowy-state <F> wait", "--poll"):
+            self.assertIn(needle, engine)
         refusals = [p for p in TRUST.read_text().split("\n\n") if "FLOWY_RESULT" in p]
         self.assertTrue(any("`wait`" in p for p in refusals), "trust-boundaries.md: wait refusal missing")
         cookbook = (ROOT / "cookbook" / "agterm" / "README.md").read_text()
@@ -296,11 +302,7 @@ class DocsTest(unittest.TestCase):
         # only agterm has a board to wait on
         for needle in ("`flowy runtime` prints `agterm`", "core runtime", "AskUserQuestion"):
             self.assertIn(needle, bullet)
-
-        runtime = (ROOT / "docs" / "runtime.md").read_text()
-        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
-        for needle in ("wait: no need", "cannot record"):
-            self.assertIn(needle, tick)
+        self.assertNotIn("\n## Tick", (ROOT / "docs" / "runtime.md").read_text())
 
     def test_docs_polled_need_closed(self):
         text = feature_skill_text()
@@ -319,9 +321,7 @@ class DocsTest(unittest.TestCase):
 
     def test_docs_module_row_rule(self):
         runtime = (ROOT / "docs" / "runtime.md").read_text()
-        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
-        limits = tick[tick.lower().index("known limits found"):]
-        self.assertNotRegex(limits, r"names a module")
+        self.assertNotIn("\n## Tick", runtime)
         scripted = runtime[runtime.index("\n### Scripted flow"):runtime.index("\n### Action launcher")]
         self.assertRegex(scripted, r"same missing tests")
         form = (ROOT / "skills" / "flowy-feature" / "forms" / "task_plan.md").read_text()
@@ -417,42 +417,6 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(any(l.startswith("0015 | accepted") for l in out), out)
 
-    def test_docs_claim_next(self):
-        docs = ROOT / "docs"
-        runtime = (docs / "runtime.md").read_text()
-        tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
-        for needle in ("claim-next", "max_parallel_tasks", "stage in-progress", "launchd",
-                       "StartInterval", "flowy tick <feature>", "cannot write the round file",
-                       "without a price", "depend on each other", "--pr-round", "Start anyway",
-                       "EnvironmentVariables", "StandardErrorPath", "the cap is reached"):
-            self.assertIn(needle, tick)
-        self.assertNotIn("FLOWY-BIND", tick)
-        config = CONFIG_DOC.read_text()
-        self.assertIn("1.5 x the feature's `budget_usd`", config)
-        self.assertIn("claim-next", config)
-        stages = (docs / "stages.md").read_text()
-        self.assertIn("PR round", stages)
-        self.assertIn("stays `pr-review` during the round", stages)
-        readme = (ROOT / "README.md").read_text()
-        for needle in ("queued", "Start anyway", "--pr-round"):
-            self.assertIn(needle, readme)
-        feature = feature_skill_text()
-        step5 = feature[feature.index("## 5. Run the tasks"):feature.index("## 6. Report")]
-        self.assertIn("flowy-state $F stage in-progress", step5)
-        for gone in ("flowy tick <feature>", "claim-next"):
-            self.assertNotIn(gone, step5)
-        resume = RESUME.read_text()
-        self.assertNotIn("claim-next", resume)
-        self.assertNotIn("flowy tick <feature>", resume)
-        self.assertIn("claim-next", runtime)
-        old = ("one runs at a time", "one tick task", "another tick task")
-        for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"),
-                     FEATURE_DIR / "planning.md", FEATURE_DIR / "running.md", ROOT / "README.md",
-                     ROOT / "cookbook" / "agterm" / "README.md"):
-            text = path.read_text()
-            for phrase in old:
-                self.assertNotIn(phrase, text, f"{path}: {phrase}")
-
     def test_docs_pr_fixer_tick(self):
         text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
         self.assertNotIn("Tick task", text)
@@ -511,35 +475,18 @@ class DocsTest(unittest.TestCase):
         plan_only = flat(text[text.index("### Plan-only session"):text.index("## 5. Run the tasks")])
         self.assertIn("wait <id> --timeout 0", plan_only)
         self.assertIn("`--poll`", asking)
-        self.assertIn("all tick tasks", asking)
+        self.assertNotIn("all tick tasks", asking)
         self.assertIn("flowy-msg", asking)
         self.assertRegex(step5, "refus")
         self.assertIn("event-done", step5)
         self.assertNotIn("FLOWY_WAIT=3600", step5)
         runtime = flat((ROOT / "docs" / "runtime.md").read_text())
-        tick = runtime[runtime.index("## Tick"):runtime.index("## Board messages")]
+        engine = runtime[runtime.index("## Coordinator engine"):runtime.index("## Board messages")]
         board = runtime[runtime.index("## Board messages"):runtime.index("## Task worktrees")]
-        self.assertIn("wait --any", tick)
+        self.assertIn("wait --any", engine)
         self.assertIn("failed: timeout", board)
         self.assertIn("result refused", runtime)
 
-
-    def test_docs_pilot_step5(self):
-        text = (ROOT / "docs" / "runtime.md").read_text()
-        marker = "Pilots of step 5"
-        start = text.index(marker)
-        self.assertGreater(start, text.index("Pilot with a board answer (2026-12-21)"))
-        record = " ".join(text[start:text.index("## Board messages (agterm)")].split())
-        for needle in ("Pilot 1 `flowy-state-small-fixes`", "Pilot 2 `flowy-small-fixes-2`", "Pilot 3 `analyze-missing-rows`",
-                       "#519", "#518", "#520", "#523", "Overlapping sessions", "dependent start", "--pr-round",
-                       "Cost: $6.40", "`flowy-msg` calls: 0", "Known limits"):
-            self.assertIn(needle, record)
-        failures = record[record.index("Pilot 2 failures in pilot 3"):record.index("Known limits")]
-        for name in ("No pass on a merge (12)", "Refused agent result dropped silently (13)",
-                     "`allow` on a plain question ended blocked (13)", "Merged PR refused a round (14)",
-                     "Board answer late and twice (15)", "Test file not in Files passed analyze (16)"):
-            line = failures[failures.index(name):].split(" - ")[0]
-            self.assertRegex(line, r"\b(did not come back|came back)\b", name)
 
     def test_stop_guard_documented(self):
         self.assertIn("flowy-stop-guard", feature_skill_text())
@@ -888,6 +835,77 @@ class VersionDocsTest(unittest.TestCase):
         self.assertEqual(len(indexed), 1)
         self.assertIn("| Accepted |", indexed[0])
         self.assertIn("ADR 0014", adr12)
+
+    def test_no_reference_to_the_removed_tick(self):
+        import ast
+        import re
+        self.assertFalse((BIN / "flowy-tick").exists())
+        files = []
+        for top in ("bin", "tui", "skills", "completions"):
+            files += [p for p in (ROOT / top).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        files = [p for p in files if p != BIN / "flowy_cost_explain.py" and p.suffix != ".pyc"]
+        files += [ROOT / "README.md", ROOT / "cookbook" / "agterm" / "README.md"]
+        files += [ROOT / "docs" / f"{n}.md" for n in ("config", "runtime", "coordinator", "stages", "trust-boundaries")]
+        names = ("flow-start", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan")
+        for path in files:
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            rel = path.relative_to(ROOT)
+            self.assertIsNone(re.search(r"flowy-tick(?!-step)|flowy tick ", text), str(rel))
+            if path.suffix == ".py" or path.parts[-2] == "bin" or rel.parts[0] in ("tui", "completions"):
+                continue
+            for name in names:
+                self.assertNotIn(name, text, "%s names %s" % (rel, name))
+        comp = (ROOT / "completions" / "_flowy-state").read_text()
+        for name in names:
+            self.assertNotIn(name, comp)
+        tree = ast.parse((BIN / "flowy-state").read_text())
+        known = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "KNOWN_COMMANDS" for t in node.targets):
+                known = {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        self.assertIsNotNone(known, "KNOWN_COMMANDS not found")
+        for name in names:
+            self.assertNotIn(name, known)
+
+    def test_changelog_has_the_tick_removal_upgrade_steps(self):
+        import sys
+        sys.path.insert(0, str(BIN))
+        try:
+            import flowy_engine
+        finally:
+            sys.path.remove(str(BIN))
+        text = (ROOT / "CHANGELOG.md").read_text()
+        part = text[text.index("**Unreleased**"):text.index("\n## ")]
+        flat = " ".join(part.split())
+        for needle in ("engine: tick", "flowy workspace update", "flowy-state <F> engine coordinator", "launchd",
+                       "planning.max_parallel_tasks: 1", flowy_engine.LAST_TICK_RELEASE):
+            self.assertIn(needle, flat)
+        self.assertRegex(flat, r"(?i)(finish|close)[^.]*tick features?[^.]*before updating")
+
+    def test_adr_0082_accepted_and_the_tick_adrs_superseded(self):
+        adr = ROOT / "docs" / "adr"
+        index = ADR_README.read_text().splitlines()
+        expect = {
+            "0082": ("coordinator-is-the-default-engine", "Accepted"),
+            "0038": ("tick-actions-in-agterm-sessions-and-polled-answers", "Superseded by 0082"),
+            "0040": ("schedule-tick-tasks-with-claims", "Superseded by 0082"),
+            "0043": ("orchestrator-reads-answers-from-state", "Superseded in part by 0082"),
+            "0044": ("tick-actions-as-companions-of-a-task-session", "Superseded by 0082"),
+        }
+        for num, (slug, status) in expect.items():
+            with self.subTest(num):
+                text = (adr / f"{num}-{slug}.md").read_text()
+                line = next(l for l in text.splitlines() if l.startswith("Status:"))
+                self.assertTrue(line == "Status: " + status or (num == "0043" and line.startswith("Status: " + status)), line)
+                rows = [l for l in index if "| [%s](" % num in l]
+                self.assertEqual(len(rows), 1, rows)
+                cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]
+                self.assertTrue(any(c == status for c in cells), rows[0])
+        self.assertIn("Supersedes: 0038, 0040, 0043 (in part), 0044",
+                      (adr / "0082-coordinator-is-the-default-engine.md").read_text())
 
     def test_fresh_guard_documented(self):
         self.assertIn("flowy-fresh-guard", feature_skill_text())

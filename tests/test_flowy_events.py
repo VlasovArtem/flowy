@@ -16,6 +16,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+from copy import deepcopy
+
+from tests import flow_seed
 from tests.helpers import BIN, ROOT, git_repo
 from tests.state_helper import read_state, write_state
 
@@ -643,6 +646,222 @@ class TestLimits(EventCase):
             _, err = p.communicate(timeout=60)
             self.assertEqual(p.returncode, 0, err)
         self.assertEqual(sorted(json.loads(line)["id"] for line in self.log_lines()), ids)
+
+
+class Event11Test(EventCase):
+    """`event` with a 1.1 payload on a flow seeded by writing the state (tests/flow_seed.py)."""
+    task = flow_seed.task
+    flow = flow_seed.flow
+    open_actions = flow_seed.open_actions
+    action = flow_seed.action
+    start = flow_seed.start
+    make = flow_seed.make
+    decide = flow_seed.decide
+    step = flow_seed.step
+    to_checks = flow_seed.to_checks
+    to_gate = flow_seed.to_gate
+    to_reviews = flow_seed.to_reviews
+    logged = flow_seed.logged
+    decisions = flow_seed.decisions
+    action_events = flow_seed.action_events
+
+    def setUp(self):
+        super().setUp()
+        self.patch_state(github_repo=REPO_NAME)
+        self.patch_state(plan_approval={"need": "approve-plan", "answer": "reviewed x", "ts": "2026-01-01T00:00:00"})
+
+    def refuse_both(self, e, field):
+        """`event` and `event --check` give the same refusal and write nothing."""
+        self.refuse(e, field)
+        before = self.snapshot()
+        r = self.cmd("event", "--check", json.dumps(e, ensure_ascii=False))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stderr, rf"^flowy-state: event: {field.replace('.', chr(92) + '.')}: ")
+        self.assertEqual(self.snapshot(), before)
+        return r.stderr
+
+    def duplicate(self, e, first_id):
+        before = self.snapshot()
+        r = self.send(e)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"duplicate {first_id}"])
+        self.assertEqual(self.snapshot(), before)
+
+    def kept(self, n="1"):
+        flow = self.flow(n)
+        return {k: flow.get(k) for k in ("step", "open", "count", "reason", "before")}
+
+    def test_event_admission(self):
+        self.start()
+        action = self.action("branch")
+        first = self.make("branch-ready", action)
+        self.accept(first)
+        self.duplicate(first, first["id"])
+        self.duplicate(self.make("blocked", action, {"text": "x"}, id="other-id"), first["id"])
+        self.patch_task("2", attempt=0)
+        self.start("2")
+        fresh = self.make("branch-ready", self.action("branch", "2"), n="2")
+        before = self.snapshot()
+        r = self.cmd("event", "--check", json.dumps(fresh))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["valid"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual([e["id"] for e in self.action_events()], [first["id"]])
+        self.decide()
+        self.duplicate(first, first["id"])  # a retry that comes after the decision
+
+    def test_event_refusals(self):
+        self.start()
+        a = self.action("branch")
+        secret = "ghp_" + "a" * 36
+        cases = {
+            "wrong attempt": (self.make("branch-ready", a, attempt=1), "attempt"),
+            "not open": (self.make("branch-ready", "nope"), "action"),
+            "wrong type for kind": (self.make("fixed", a, {"unresolved": []}), "type"),
+            "claim-next": (self.make("claim-next", "claim-next"), "type"),
+            "missing data field": (self.make("blocked", a), "data.text"),
+            "wrong id": (self.make("branch-ready", a, id="e-1"), "id"),
+            "newline": (self.make("blocked", a, {"text": "a\nb"}), "data.text"),
+            "long text": (self.make("blocked", a, {"text": "a" * 2001}), "data.text"),
+            "too large": (self.make("blocked", a, {"text": "x", "more": ["a" * 1900] * 10}), "event"),
+            "credential": (self.make("blocked", a, {"text": secret}), "data.text"),
+            "not waiting": (self.make("answered", a, {"answer": "yes"}), "action"),
+            "other repo": (self.make("shipped", a, {"pr": "https://github.com/other/repo/pull/3"}), "data.pr"),
+            "unknown task": (self.make("branch-ready", a, n="1", task="9"), "task"),
+        }
+        for name, (e, field) in cases.items():
+            with self.subTest(name):
+                err = self.refuse_both(e, field)
+                self.assertNotIn(secret, err)
+                if name == "not open":
+                    self.assertIn("action: not open; stop: ", err)
+        with self.subTest("closed task"):
+            closed = self.make("branch-ready", a)
+            self.patch_task("1", stage="closed")
+            self.refuse_both(closed, "task")
+
+    def test_schema_interpreter(self):
+        schema = json.loads((ROOT / "docs/event-1.1.schema.json").read_text())
+        cases = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
+        rules = {r["if"]["properties"]["type"]["const"]: r["then"]["properties"]["data"]
+                 for r in schema["allOf"]}
+        removed = set()
+        for case in cases:
+            e = case["event"]
+            with self.subTest(case["name"]):
+                flowy_events.check_schema(e, schema, schema, "")
+            for key in rules.get(e["type"], {}).get("required", []):
+                with self.subTest(case["name"], removed=key):
+                    bad = deepcopy(e)
+                    del bad["data"][key]
+                    with self.assertRaises(flowy_events.EventError) as caught:
+                        flowy_events.check_schema(bad, schema, schema, "")
+                    self.assertEqual(caught.exception.field, f"data.{key}")
+                    removed.add(e["type"])
+        self.assertLessEqual({"blocked", "fixed", "decided", "review-done", "shipped"}, removed)
+        sample = cases[0]["event"]
+        secret = "not-to-be-repeated"
+        for bad in (dict(sample, attempt=True), dict(sample, v="1.0"), dict(sample, type=secret),
+                    dict(sample, action="")):
+            with self.subTest(bad=bad), self.assertRaises(flowy_events.EventError) as caught:
+                flowy_events.check_schema(bad, schema, schema, "")
+            self.assertNotIn(secret, str(caught.exception))
+        unknown = {"type": "object", "maxProperties": 1}
+        with self.assertRaises(ValueError):
+            flowy_events.check_schema({}, unknown, unknown, "")
+
+    def test_red_invalid_missing_schema(self):
+        schema = json.loads((ROOT / "docs/event-1.1.schema.json").read_text())
+        sample = {"v": "1.1", "id": "e", "feature": "f", "task": "1", "attempt": 1, "type": "red-invalid",
+                  "producer": {}, "ts": "now", "action": "a", "data": {"reason": "r"}}
+        for name, data in (("no missing", {}), ("a list of names", {"missing": ["a"]})):
+            with self.subTest(name):
+                flowy_events.check_schema(dict(sample, data={"reason": "r", **data}), schema, schema, "")
+        for name, missing in (("a text", "a"), ("a number in the list", [1])):
+            with self.subTest(name):
+                with self.assertRaises(flowy_events.EventError) as caught:
+                    flowy_events.check_schema(dict(sample, data={"reason": "r", "missing": missing}),
+                                              schema, schema, "")
+                self.assertEqual(caught.exception.field, "data.missing")
+        for name, data in (("no passing", {}), ("a list of names", {"passing": ["a"]}),
+                           ("both lists", {"passing": ["a"], "missing": ["b"]})):
+            with self.subTest(name):
+                flowy_events.check_schema(dict(sample, data={"reason": "r", **data}), schema, schema, "")
+        for name, passing in (("a text", "a"), ("a number in the list", [1])):
+            with self.subTest("passing " + name):
+                with self.assertRaises(flowy_events.EventError) as caught:
+                    flowy_events.check_schema(dict(sample, data={"reason": "r", "passing": passing}),
+                                              schema, schema, "")
+                self.assertEqual(caught.exception.field, "data.passing")
+
+    def test_question_and_answer(self):
+        self.start()
+        self.step("branch-ready", self.action("branch"))
+        tests = self.action("tests")
+        self.step("question", tests, {"k": 1, "text": "which?"})
+        self.assertEqual(self.flow()["step"], "decider")
+        decider = self.action("decider")
+        self.refuse(self.make("answered", tests, {"answer": "early"}), "action")  # still with the decider
+        self.assertEqual(self.step("decided", decider, {"decision": "ask"}), [])
+        self.assertEqual(self.flow()["step"], "waiting")
+        self.refuse(self.make("answered", decider, {"answer": "yes"}), "action")
+        answer = self.make("answered", tests, {"answer": "yes"})
+        self.assertNotEqual(answer["id"], flowy_events.action_event_id("1", 2, tests))
+        self.accept(answer)
+        actions = self.decide()
+        self.assertEqual([(a["kind"], a.get("answer")) for a in actions], [("tests", "yes")])
+        self.assertNotEqual(actions[0]["id"], tests)
+        self.assertEqual(self.flow()["step"], "tests")
+        self.duplicate(dict(answer, id="second-answer"), answer["id"])
+
+    def test_event_done_refused(self):
+        self.start()
+        e = self.make("branch-ready", self.action("branch"))
+        self.accept(e)
+        for event_id in (e["id"], self.decisions()[0]["id"]):
+            with self.subTest(event_id):
+                before = self.snapshot()
+                r = self.cmd("event-done", event_id)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertNotIn(event_id, self.task().get("handled", []))
+
+    def test_late_sibling_events(self):
+        self.to_reviews()
+        a, b = self.action("review", name="a"), self.action("review", name="b")
+        blocked = self.make("blocked", a, {"cause": "scope", "text": "outside the plan"})
+        late = self.make("review-done", b, {"findings": []})
+        self.accept(blocked)
+        self.accept(late)
+        self.assertEqual(self.decide(), [])
+        self.assertEqual((self.flow()["step"], self.open_actions()), ("blocked", []))
+        self.assertEqual([x["id"] for x in self.flow()["before"]["open"]], [a, b])
+        kept = self.kept()
+        self.assertEqual(self.decide(), [])
+        self.assertIn(late["id"], self.task()["handled"])
+        self.assertEqual(self.kept(), kept)
+        self.assertTrue(self.decisions(late["id"])[0]["refused"])
+        self.assertNotIn("refused", self.decisions(blocked["id"])[0])
+
+        with self.subTest("sent after the decision"):
+            self.patch_task("2", attempt=0)
+            self.to_reviews("2")
+            a, b = self.action("review", "2", "a"), self.action("review", "2", "b")
+            self.step("blocked", a, {"cause": "scope", "text": "x"}, n="2")
+            self.refuse(self.make("review-done", b, {"findings": []}, n="2"), "action")
+
+        with self.subTest("earlier attempt"):
+            self.patch_task("3", attempt=0)
+            self.start("3")
+            old = self.make("branch-ready", self.action("branch", "3"), n="3")
+            self.accept(old)
+            self.ok("attempt", "3")
+            self.start("3")
+            kept = self.kept("3")
+            self.assertEqual(self.decide("3"), [])
+            self.assertIn(old["id"], self.task("3")["handled"])
+            self.assertEqual(self.kept("3"), kept)
+            self.assertTrue(self.decisions(old["id"])[0]["refused"])
 
 
 if __name__ == "__main__":
