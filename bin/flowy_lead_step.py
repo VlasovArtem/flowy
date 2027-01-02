@@ -81,6 +81,8 @@ def _feature_done(feature):
     if feature.get("partial_plan"):
         return False
     prs = feature.get("base_prs") or []
+    if any(p.get("state") == "unknown" for p in prs):  # a recorded PR whose facts could not be read is unfinished
+        return False
     if feature.get("branch"):
         return any(p.get("state") == "merged" for p in prs) and not any(p.get("state") == "open" for p in prs)
     tasks = [t for t in (feature.get("tasks") or {}).values() if t.get("stage") != "closed"]
@@ -243,6 +245,8 @@ def _on_merge(ctx, cmd, ev):
     n, pr, head = cmd["issue"], str(cmd["pr"]), cmd.get("head")
     iss = ctx.st["issues"][str(n)]
     if ev.get("ok"):
+        ctx.st.setdefault("merge_ok", {})[pr] = head
+        ctx.st["merge_hold"] = pr  # no other merge until this one's base CI is known
         ctx.decide(n, "merged", f"#{pr} at {head}")
         return
     if ev.get("refused") is not None:
@@ -259,6 +263,9 @@ def _on_merge(ctx, cmd, ev):
             ctx.set(n, "ready-for-merge", f"merge refused: {reason}")
         return
     why = ev.get("failed") or ev.get("reason") or "unknown"
+    failed = ctx.st.setdefault("merge_failed", {}).setdefault(pr, [])
+    if head not in failed:
+        failed.append(head)
     ctx.set(n, "waiting", f"merge of #{pr} at {head} failed: {why}", wait=MERGE_WAIT)
     iss["grace"] = True  # one more poll for a new head before the run ends on this wait
 
@@ -273,6 +280,11 @@ AFTER_KEYS = {"close-issues": "issues", "close-sessions": "sessions"}
 def _ci_waits(rec):
     """True while the base CI of a merged PR is not known well enough to go on."""
     return rec.get("ci") == "pending" or (rec.get("ci") == "unknown" and not rec.get("unknown_said"))
+
+
+def _ci_polls(rec):
+    """True while the base CI of a merged PR is still to be read (pending, or unreadable: polled without end)."""
+    return rec.get("ci") in ("pending", "unknown")
 
 
 def _after_recs(after):
@@ -293,7 +305,7 @@ def after_open(iss):
     after = iss.get("after")
     if not after:
         return False
-    if any(_ci_waits(r) for r in _after_recs(after)):
+    if any(_ci_polls(r) for r in _after_recs(after)):
         return True
     if iss.get("status") == "done":
         return any(after.get(k) is None for k in AFTER_KEYS.values()) or any(
@@ -326,14 +338,26 @@ def _track_merges(ctx, features):
             after = iss.setdefault("after", {"sha": None, "ci": "pending", "issues": None, "sessions": None,
                                              "tries": {}, "prs": {}})
             key = str(p["pr"])
-            if key in after["prs"]:
-                continue
-            by_run = _tried(ctx.st, p["pr"], p.get("head"))
             sha = p.get("merged_sha")
-            after["prs"][key] = {"sha": sha, "head": p.get("head"), "by": "run" if by_run else "outside",
-                                 "ci": "pending" if sha else "none", "unknown": 0, "cleanup": None}
+            if key in after["prs"]:
+                rec = after["prs"][key]
+                if not rec.get("sha") and sha:  # the merge commit was not readable at first: it is checked now
+                    rec.update(sha=sha, ci="pending", unknown=0)
+                    rec.pop("unknown_said", None)
+                    _after_sync(after)
+                continue
+            head = p.get("head")
+            confirmed = (ctx.st.get("merge_ok") or {}).get(key) == head
+            attempted = not confirmed and _tried(ctx.st, p["pr"], head) and \
+                head not in (ctx.st.get("merge_failed") or {}).get(key, [])
+            by = "run" if confirmed else "unsure" if attempted else "outside"
+            after["prs"][key] = {"sha": sha, "head": head, "by": by, "ci": "pending" if sha else "none", "unknown": 0, "cleanup": None}
             _after_sync(after)
-            if not by_run:
+            if by == "unsure":
+                reason = f"#{p['pr']} was merged into {ctx.plan['base']}; a merge attempt of the run was interrupted"
+                ctx.decide(n, "merged (attempt interrupted)", reason)
+                ctx.emit("notify", n, title=f"flowy lead: #{n} merged", body=reason)
+            elif by == "outside":
                 reason = f"#{p['pr']} was merged into {ctx.plan['base']} by someone else"
                 ctx.decide(n, "merged outside the run", reason, by="outside the run")
                 ctx.emit("notify", n, title=f"flowy lead: #{n} merged outside the run", body=reason)
@@ -363,9 +387,10 @@ def _after_rules(ctx, features):
             continue
         waiting = False
         for pr, rec in after["prs"].items():
+            if _ci_polls(rec) and rec.get("sha"):
+                ctx.emit("base-ci", n, pr=int(pr), sha=rec["sha"])
             if _ci_waits(rec):
                 waiting = True
-                ctx.emit("base-ci", n, pr=int(pr), sha=rec["sha"])
         if waiting:
             continue
         if iss["status"] == "done":
@@ -545,13 +570,17 @@ def _merge_schedule(ctx, facts, features):
     grant = facts.get("grant") if isinstance(facts.get("grant"), dict) else {}
     if ctx.st["status"] != "running" or not grant.get("ok") or ci_waiting(ctx.st):
         return  # a merged base PR whose CI is not known yet holds the next merge
+    hold = ctx.st.get("merge_hold")
+    if hold:  # the run's last merge: wait until it is seen as merged (its CI hold starts then)
+        seen = any(hold in (i.get("after") or {}).get("prs", {}) for i in ctx.st["issues"].values())
+        if not seen:
+            return
+        ctx.st.pop("merge_hold")
     for entry in ctx.plan["issues"]:
         n = entry["number"]
         iss = ctx.st["issues"][str(n)]
         feat = features.get(str(n))
         if feat is None or iss["status"] != "ready-for-merge" or entry.get("merge") != "script":
-            continue
-        if any(c["type"] == "merge" and c.get("issue") == n for c in ctx.st["outbox"]):
             continue
         for p in _open_prs(feat):
             head = p.get("head")
@@ -737,6 +766,27 @@ def _adopt(ctx, n, facts, launch):
             iss.setdefault("next_try", ctx.now)
 
 
+def _unseen_merge(state, facts):
+    """True when a base PR is merged that the run has not recorded yet (its base CI is not known)."""
+    for n, feat in (facts.get("features") or {}).items():
+        recorded = ((state["issues"].get(n) or {}).get("after") or {}).get("prs") or {}
+        if any(p.get("state") == "merged" and str(p.get("pr")) not in recorded for p in feat.get("base_prs") or []):
+            return True
+    return False
+
+
+def recheck_failed_ci(state):
+    """On an explicit resume, a red base commit is checked again before more work (in place)."""
+    for iss in state["issues"].values():
+        after = iss.get("after") or {}
+        for rec in _after_recs(after):
+            if rec.get("ci") == "failed":
+                rec.update(ci="pending", unknown=0)
+                rec.pop("unknown_said", None)
+        if after:
+            _after_sync(after)
+
+
 def recover(state, facts, now, plan=None):
     """(state, commands, decisions) after a restart: adopt or keep a started session, never start a second one.
 
@@ -748,7 +798,8 @@ def recover(state, facts, now, plan=None):
     if facts.get("live_sessions") is None:
         ctx.st["launch_hold"] = True  # no new launch until a complete listing (step clears it)
     cost = facts.get("cost", 0)
-    launch = ctx.st["status"] == "running" and cost is not None and (plan is None or cost < plan["budget_usd"])
+    launch = ctx.st["status"] == "running" and cost is not None and (plan is None or cost < plan["budget_usd"]) \
+        and not ci_waiting(ctx.st) and not _unseen_merge(ctx.st, facts)
     for n, iss in list(ctx.st["issues"].items()):
         mine = [c for c in ctx.st["outbox"] if str(c.get("issue")) == n]
         backoff = iss["status"] == "starting" and not iss.get("intent") and (iss.get("next_try") or iss.get("start_attempts"))
@@ -802,6 +853,7 @@ def _planning_rules(ctx, facts):
 def _retry_starts(ctx, facts):
     """An issue that waits for its next try looks for the session it may have made, then starts again."""
     cost = facts.get("cost", 0)
+    hold = ci_waiting(ctx.st)  # no new launch while a merge's base CI is not known; an existing session is adopted
     for entry in ctx.plan["issues"]:
         n = entry["number"]
         iss = ctx.st["issues"][str(n)]
@@ -813,8 +865,8 @@ def _retry_starts(ctx, facts):
             ctx.set(n, "todo")
         elif cost is not None and iss["next_try"] <= ctx.now:
             if facts.get("live_sessions") is not None:
-                _adopt(ctx, str(n), facts, True)  # a failed start may have made the session: find it first
-            elif not iss.get("start_ambiguous"):
+                _adopt(ctx, str(n), facts, not hold)  # a failed start may have made the session: find it first
+            elif not iss.get("start_ambiguous") and not hold:
                 ctx.emit("start", n, refresh=True)
 
 

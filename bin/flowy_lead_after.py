@@ -59,34 +59,73 @@ def _number(value):
     return n if n > 0 else None
 
 
+def _tracked(state):
+    """Issue numbers the feature records for itself: its tasks' issues and the ones it added."""
+    found = set()
+    for t in ((state or {}).get("tasks") or {}).values():
+        n = _number(t.get("issue")) if isinstance(t, dict) else None
+        if n:
+            found.add(n)
+    added = (state or {}).get("added")
+    for a in added if isinstance(added, list) else []:
+        n = _number(a.get("issue") if isinstance(a, dict) else a)
+        if n:
+            found.add(n)
+    return found
+
+
+def _slug(gh, repo, cwd):
+    """`owner/name` of the repository: `repo` itself, or (for the gh placeholder) what gh says of the checkout."""
+    if "{" not in repo:
+        return repo
+    code, out, _ = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd, TIMEOUT)
+    return out.strip() if not code and out.strip() else None
+
+
 def close_issues(gh, repo, feature_state, cwd=None):
-    """Close the open sub-issues linked to the parent, then the parent when all of them are closed."""
+    """Close the open sub-issues the feature tracks, then the parent when every linked sub-issue is closed.
+
+    A linked open issue the feature does not track is left untouched and keeps the parent open; a child of another
+    repository is refused before any write."""
     parent = _number((feature_state or {}).get("issue"))
     if parent is None:
         return {"ok": True, "skipped": "the feature has no parent issue"}
     pr = _number((feature_state or {}).get("pr"))
     comment = f"Closed by flowy lead after the merge of #{pr}." if pr else "Closed by flowy lead after the merge."
     try:
-        code, out, err = gh(["api", f"repos/{repo}/issues/{parent}/sub_issues", "--paginate", "-f", "per_page=100",
-                             "--jq", ".[] | {number,state}"], cwd, TIMEOUT)
+        slug = _slug(gh, repo, cwd)
+        if slug is None:
+            return {"ok": False, "reason": "the repository was not read"}
+        code, out, err = gh(["api", f"repos/{repo}/issues/{parent}/sub_issues", "--method", "GET", "--paginate",
+                             "-f", "per_page=100", "--jq", ".[] | {number,state,repository_url}"], cwd, TIMEOUT)
         if code:
             return {"ok": False, "reason": f"sub-issues of #{parent} not read: {_one(err) or code}"}
         subs = _lines(out)
     except (ValueError, OSError, TypeError) as exc:
         return {"ok": False, "reason": f"sub-issues of #{parent} not read: {_one(exc)}"}
-    failed = []
+    tracked = _tracked(feature_state)
+    todo, failed, untracked = [], [], []
     for sub in subs:
         n = _number(sub.get("number")) if isinstance(sub, dict) else None
         if n is None:
             failed.append("?")
             continue
-        if str(sub.get("state")).lower() == "closed":
-            continue
+        url = str(sub.get("repository_url") or "")
+        if url and not url.lower().endswith("/repos/" + slug.lower()):
+            failed.append(f"#{n} (belongs to {url.rsplit('/repos/', 1)[-1]}, not {slug})")
+        elif str(sub.get("state")).lower() != "closed":
+            (todo if n in tracked else untracked).append(n)
+    if failed:
+        return {"ok": False, "reason": "not closed: " + ", ".join(failed)}
+    for n in todo:
         code, _, err = gh(["issue", "close", str(n), *_repo_args(repo), "--comment", comment], cwd, TIMEOUT)
         if code:
             failed.append(f"#{n} ({_one(err)})")
     if failed:
         return {"ok": False, "reason": "not closed: " + ", ".join(failed)}
+    if untracked:
+        return {"ok": True, "skipped": "parent left open: " + ", ".join(f"#{n}" for n in untracked)
+                + " is open and not a task of the feature"}
     code, out, err = gh(["issue", "view", str(parent), *_repo_args(repo), "--json", "state"], cwd, TIMEOUT)
     if code:
         return {"ok": False, "reason": f"#{parent} not read: {_one(err) or code}"}
@@ -108,13 +147,11 @@ def _sid(value):
     return value if isinstance(value, str) and value else None
 
 
-def recorded_sessions(fdir, issue_state):
-    """Session ids the feature recorded (orchestrator, tasks) and the one the leader started; never the run's own."""
-    ids = []
-    try:
-        st = flowy_statefile.load(fdir, repo=False)
-    except (OSError, ValueError):
-        st = {}
+def recorded_sessions(fdir, issue_state, extra=()):
+    """Session ids the feature recorded (orchestrator, tasks, `extra`) and the one the leader started; never the
+    run's own. An unreadable feature state raises OSError/ValueError: the caller fails the command and retries."""
+    ids = list(extra)
+    st = flowy_statefile.load(fdir, repo=False)
     if isinstance(st, dict):
         ids.append(_sid(st.get("orchestrator")))
         for t in (st.get("tasks") or {}).values():

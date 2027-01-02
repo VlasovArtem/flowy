@@ -461,8 +461,18 @@ def _close_issues(cmd, ctx):
 
 def _close_sessions(cmd, ctx):
     name, _ = find_folder(ctx.ws_dir, cmd["issue"])
-    fdir = pathlib.Path(ctx.ws_dir) / "features" / (name or "-none-")
-    ids = flowy_lead_after.recorded_sessions(fdir, ctx.state["issues"].get(str(cmd["issue"])) or {})
+    if name is None:
+        return {"ok": False, "reason": "no feature folder: its sessions are not known"}
+    fdir = pathlib.Path(ctx.ws_dir) / "features" / name
+    extra = []
+    for task in sorted((fdir / "tasks").glob("*")) if (fdir / "tasks").is_dir() else []:
+        extra += _recorded_sessions(task)
+    try:
+        ids = flowy_lead_after.recorded_sessions(fdir, ctx.state["issues"].get(str(cmd["issue"])) or {}, extra)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "reason": _one(f"the feature state was not read: {exc}")}
+    if not ids:
+        return {"ok": True, "closed": []}
     found = tree() or {}
     flowy_actions.TREES.clear()
     return flowy_lead_after.close_sessions(ids, flowy_actions.close_one,
@@ -561,7 +571,7 @@ class Loop:
         return self.finished()
 
     def drain(self):
-        tried = set()
+        tried, merged_now = set(), False
         while True:
             cmd = next((c for c in self.state["outbox"] if c["id"] not in tried), None)
             if cmd is None:
@@ -571,12 +581,15 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": "the run stopped"}
             elif cmd["type"] not in EXEC:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
-            elif cmd["type"] == "merge" and self.state.get("status") != "running":
-                # a paused or stopped run writes nothing remote: the intent is released, not executed
-                res = {"id": cmd["id"], "ok": False, "refused": "the run is not running", "released": True,
-                       "reason": "the run is not running"}
+            elif cmd["type"] == "merge" and (self.state.get("status") != "running" or merged_now):
+                # a paused or stopped run writes nothing remote, and after a merge the next waits for its base CI:
+                # the intent is released, not executed
+                why = "the run is not running" if self.state.get("status") != "running" else \
+                    "an earlier merge of this pass must pass its base CI first"
+                res = {"id": cmd["id"], "ok": False, "refused": why, "released": True, "reason": why}
             else:
                 res = execute(cmd, self.ctx)
+            merged_now = merged_now or (cmd["type"] == "merge" and bool(res.get("ok")))
             if cmd["type"] == "report" and not res.get("ok"):
                 self.report_error = res.get("reason") or "report.md not written"
             if cmd["type"] == "start" and res.get("ok") and cmd.get("issue") is not None:
@@ -634,6 +647,7 @@ def _open_state(rd, plan, flag, now):
                 state["issues"][n] = {k: v for k, v in iss.items() if k in ("session",)} | {"status": "todo"}
                 decs.append({"ts": now, "issue": int(n), "what": "status todo", "reason": f"reopened: {reason}",
                              "by": "script"})
+    ls.recheck_failed_ci(state)  # an explicit resume looks at a red base commit again
     state["leader_model"] = flowy_lead_plan.leader_model(plan, state.get("leader_model"), flag)
     return state, decs
 

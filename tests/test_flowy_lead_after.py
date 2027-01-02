@@ -105,6 +105,25 @@ class AfterTest(unittest.TestCase):
             la.close_issues(gh, "o/r", state)
             self.assertNotIn(873, gh.closed())
 
+    def test_sub_issue_listing_is_a_get_and_untracked_children_stay_open(self):
+        state = {"issue": 873, "pr": 40, "tasks": {"1": {"issue": 901}}}
+        gh = FakeGh(states={901: "open", 950: "open", 873: "open"}, subs=[901, 950])
+        got = la.close_issues(gh, "o/r", state)
+        listing = [c for c in gh.calls if c[0] == "api"][0]
+        self.assertEqual(listing[listing.index("--method") + 1], "GET")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(gh.closed(), [901])
+        with self.subTest("a child of another repository is refused before any write"):
+            class Other(FakeGh):
+                def __call__(self, args, cwd=None, timeout=60):
+                    code, out, err = super().__call__(args, cwd, timeout)
+                    if args[0] == "api" and out:
+                        out = out.replace("}", ', "repository_url": "https://api.github.com/repos/x/y"}')
+                    return code, out, err
+            gh = Other(states={901: "open", 873: "open"}, subs=[901])
+            self.assertFalse(la.close_issues(gh, "o/r", state)["ok"])
+            self.assertEqual(gh.closed(), [])
+
     def test_only_recorded_sessions_are_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             fdir = write_feature(pathlib.Path(tmp))
