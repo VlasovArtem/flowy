@@ -276,6 +276,15 @@ class RoleLayerTest(unittest.TestCase):
         self.assertEqual(out["plan_approver"]["provider"], "claude")
         self.assertIn("plan_approver", [k[0] for k in kept])
 
+    def test_leader_advisor_kept_on_claude(self):
+        codex = flowy_agents.default_roles(primary_provider="codex", enabled_providers=["codex"])
+        codex.update({"leader": role(SONNET), "advisor": role(OPUS)})
+        out, kept = flowy_agents.override_roles(copy.deepcopy(codex), "codex", None, ACCOUNTS)
+        names = [k[0] for k in kept]
+        for r in ("leader", "advisor"):
+            self.assertIn(r, names)
+            self.assertEqual(out[r]["provider"], "claude")
+
     def test_leader_and_advisor_roles(self):
         merged = flowy_agents.effective_roles({}, {})
         self.assertEqual((merged.get("leader"), merged.get("advisor")), (role(SONNET), role(OPUS)))

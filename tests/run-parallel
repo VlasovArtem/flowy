@@ -370,7 +370,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
         "EffectiveRolesIgnoreEnvTest.*",
         "OverrideRolesTest.*",
         "RoleLayerTest.test_leader_and_advisor_roles",
-        "RoleLayerTest.test_leader_role_helper",
+        "RoleLayerTest.test_leader_role_helper", "RoleLayerTest.test_leader_advisor_kept_on_claude",
     ),
     "test_flowy_agterm": (
         "Agterm.test_preserve_conflicts",

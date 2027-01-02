@@ -628,7 +628,7 @@ def validate(key: str, value: object, where: str = "") -> object:
     elif spec.type == "bool":
         ok = type(value) is bool
     elif spec.type == "list":
-        ok = (type(value) is list and all(isinstance(i, str) and i.strip() for i in value)
+        ok = (type(value) is list and all(isinstance(i, str) and i.strip() and i == i.strip() for i in value)
               and len(set(value)) == len(value))
     elif spec.type == "enum":
         ok = isinstance(value, str) and value in spec.allowed
@@ -664,6 +664,8 @@ def parse_cli(key: str, text: str) -> object:
             raise _invalid(key, text)
         return int(text)
     if spec.type == "list":
+        if text.strip() == "[]":
+            return []
         return [p.strip() for p in text.split(",") if p.strip()]
     return text
 
@@ -674,7 +676,7 @@ def show(value: object) -> str:
     if value is False:
         return "false"
     if isinstance(value, list):
-        return ", ".join(str(i) for i in value)
+        return ", ".join(str(i) for i in value) if value else "[]"
     return str(value)
 
 
@@ -939,7 +941,7 @@ def _known(key: str) -> None:
 def set_value(path, key, raw, *, expect_hash=None, lock_timeout=5.0) -> str:
     _known(key)
     value = validate(key, parse_cli(key, raw))
-    expr = f".{key} = {json.dumps(value)}"
+    expr = f".{key} = {json.dumps(value, ensure_ascii=False)}"
     path = Path(path)
     notice = (key == "cleanup.auto" and value is True and path.resolve() == global_path().resolve())
 

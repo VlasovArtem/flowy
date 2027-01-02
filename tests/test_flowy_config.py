@@ -104,6 +104,20 @@ class MergeTest(Base):
         self.assertEqual(eff["leader.keep_awake"], (True, "default"))
         self.assertEqual(flowy_config.show(["a", "b"]), "a, b")
 
+    def test_list_round_trip_and_unicode(self):
+        key = "leader.required_checks"
+        for bad in ([" ci"], ["ci", "ci "]):
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.validate(key, bad)
+        self.assertEqual(flowy_config.show([]), "[]")
+        self.assertEqual(flowy_config.parse_cli(key, flowy_config.show([])), [])
+        self.assertEqual(flowy_config.parse_cli(key, flowy_config.show(["ci", "lint"])), ["ci", "lint"])
+        path = self.ws / "flowy.yaml"
+        for raw, want in (("ci, lint", ["ci", "lint"]), ("ci \u2713", ["ci \u2713"]), ("[]", [])):
+            flowy_config.set_value(path, key, raw)
+            eff = flowy_config.effective(self.ws, keys=[key])
+            self.assertEqual(eff[key], (want, "workspace"))
+
     def test_workspace_over_global_over_default(self):
         self.global_yaml("cleanup:\n  interval_minutes: 30\n")
         self.ws_yaml("repo: /x\n")
