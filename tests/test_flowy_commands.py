@@ -523,6 +523,18 @@ class BackgroundCommandTest(CommandsCase):
                 flowy_commands.run(dict(cmd, **bad), self.ctx, state())
         self.assertEqual(self.runner.started, [])
         self.assertEqual(len(self.lines), 5)
+        later = "2027-01-02T11:00:00"  # another raise of the same need: its own launch marker
+        flowy_commands.run(dict(cmd, id="i.c6", since=later), self.ctx, state())
+        self.assertEqual([s["argv"] for s in self.runner.started],
+                         [HELPER + ["need-session", str(self.fdir), "1", "stop-1-a1", later, "900"]])
+        self.runner.started.clear()
+        del self.lines[:]
+        flowy_commands.run(dict(cmd, id="i.c7"), self.ctx, state())  # the first raise again: a crash replay
+        self.assertEqual(self.runner.started, [])
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn("already started", self.lines[0])
+        markers = sorted((self.fdir / "tasks" / "1" / ".run").glob("need-*.launch"))
+        self.assertEqual(len(markers), 2)
         self.assertEqual(flowy_commands.helper_of(HELPER + ["need-session", "/f", "1", "stop-1-a1", since, "900"]),
                          "need-session")
         runner = flowy_commands.Runner()

@@ -66,7 +66,7 @@ ID_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")  # same as flowy_events.ID_RE
 VERSION = "coord-1"
 SEEN_MAX = 500
 MAX_TEXT = 2000  # same as flowy_events.MAX_TEXT
-TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer")
+TYPES = ("result", "answer", "request", "pr-state", "state-change", "timer", "need-result")
 ENDED = ("done", "blocked", "failed")
 PAUSE_REASON = "paused by the developer"  # same as PAUSE_REASON (this module imports no I/O)
 TASK_KEYS = ("stage", "title", "issue", "pr", "branch", "base", "session", "note", "worktree", "depends",
@@ -80,7 +80,7 @@ FLOW_ONLY = ("config", "last", "before")
 TERMINAL = flowy_schedule.TERMINAL  # merged, released, closed
 PR_STATES = ("open", "merged", "closed")
 PR_CIS = ("pending", "passed", "failed", "none")
-TIMER_KINDS = ("action-timeout", "wake", "pr-poll")
+TIMER_KINDS = ("action-timeout", "wake", "pr-poll", "need-session")
 PR_POLL_ID = "pr-poll"
 DEFAULT_PR_POLL = 120  # seconds between the polls of the open task PRs (coordinator.pr_poll_seconds)
 NEED_KEYS = ("id", "text", "task", "options", "reply", "to", "poll", "kind")
@@ -414,6 +414,18 @@ def _retry(run, n, task):
     task["attempt"] = attempt
     _store_hash(task, _plan_fact(run, n))
     run.commit(n, task, stored, new, actions)
+
+
+def _next_rid(state):
+    """The id of the next request: `r<k>`, k above the sequence number and every stored request number."""
+    numbers = [(state.get("coordinator") or {}).get("seq", 0)]
+    numbers += [int(r["id"][1:]) for r in state.get("requests") or []
+                if isinstance(r, dict) and isinstance(r.get("id"), str) and REQUEST_ID_RE.fullmatch(r["id"])]
+    return f"r{max(numbers) + 1}"
+
+
+def _on_need_result(run):
+    """The decision of a need session (not implemented yet)."""
 
 
 def _record(run, kind, payload):
@@ -1485,7 +1497,7 @@ def _check_envelope(inp, state):
 
 
 HANDLERS = {"result": _on_result, "answer": _on_answer, "request": _on_request, "pr-state": _on_pr_state,
-            "state-change": _on_state_change, "timer": _on_timer}
+            "state-change": _on_state_change, "timer": _on_timer, "need-result": _on_need_result}
 
 
 def _after(run):

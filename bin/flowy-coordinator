@@ -119,7 +119,7 @@ _CONFIG = object()  # `pr_poll` default: read coordinator.pr_poll_seconds from t
 
 class Loop:
     def __init__(self, fdir, ctx=None, clock=None, sleep=time.sleep, poll=POLL, hook=None, inspect=probe,
-                 configure=None, pr_poll=_CONFIG):
+                 configure=None, pr_poll=_CONFIG, need=_CONFIG):
         self.configure = configure or flow_config
         self.configs = {}  # flow config per review level, for this process
         self.fdir = pathlib.Path(fdir)
@@ -128,6 +128,7 @@ class Loop:
         self.clock = clock or flowy_commands.now_iso
         self.sleep, self.poll, self.hook, self.inspect = sleep, poll, hook, inspect
         self.lock_fd = None
+        self.need = need  # not used yet: the need-session fact
         self.refused = set()  # ids of timer inputs that step refused: never written again by this process
         self.pr_poll = self.read_pr_poll() if pr_poll is _CONFIG else pr_poll  # seconds between the polls of the open task PRs, or None
 

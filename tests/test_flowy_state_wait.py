@@ -609,6 +609,32 @@ class WaitAnyTest(Base):
             self.seed([self.stop_need(ago(3))], [], {"2": {"stage": "closed"}})
             self.assertEqual(self.run_any(*args, runtime="harness", runner="coordinator")[:2], (124, ""))
 
+    def test_wait_any_hides_owned_stops_and_coordinator_stop_answers(self):
+        owned = dict(self.stop_need(ago(5), "stop-2-a1", 2), owner={"since": ago(5), "started": ago(5), "timeout": 900})
+        answered = dict(self.polled("stop-3-a1", "retry", task=3), text="task 3 blocked: red repeats")
+        plain = self.stop_need(ago(3), "stop-4-a1", 4)
+        tick = {"stage": "blocked", "runner": "tick"}
+        self.seed([owned, answered, plain], [], {"2": dict(tick), "3": dict(tick), "4": dict(tick)})
+        before = (self.dir / "state.json").read_bytes()  # raw-state-ok
+        code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness", runner="coordinator")
+        self.assertEqual(code, 0)
+        self.assertEqual([(i["kind"], i["id"]) for i in self.items(out)], [("stop", "stop-4-a1")])
+        self.assertEqual((self.dir / "state.json").read_bytes(), before)  # raw-state-ok
+        with self.subTest("an ended session gives the stop back"):
+            st = self.state()
+            st["needs"][0]["owner"]["ended"] = "need session timed out after 900 s"
+            st["needs"][0]["reply"] = "board"
+            st["needs"][0]["options"] = ["retry", "close task 2", "leave it"]
+            self.write_state(st)
+            code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness", runner="coordinator")
+            self.assertEqual(code, 124, "a need for the board is not a stop item")
+        with self.subTest("an owned need without reply and ended is hidden, the session ended it"):
+            st = self.state()
+            st["needs"] = [dict(self.stop_need(ago(9), "stop-2-a2", 2),
+                                owner={"since": ago(9), "started": ago(9), "timeout": 900, "decision": "retry"})]
+            self.write_state(st)
+            self.assertEqual(self.run_any("--any", "--timeout", "5", runtime="harness", runner="coordinator")[0], 124)
+
     def test_a_stop_is_not_marked_seen_when_the_print_fails(self):
         self.seed([self.stop_need(ago(5))], [], {"2": {"stage": "blocked"}})
         args = ("--any", "--timeout", "5")
