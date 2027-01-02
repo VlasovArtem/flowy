@@ -12,6 +12,7 @@
 #   --exec        a plain script session, no model (agterm only; rejected with --headless)
 #   --top         a top-level session after this one (its companions nest under it), not a companion
 #   --cwd DIR     run the session in DIR (a task worktree) instead of the git toplevel of the current directory
+#   --unbound     the session gets no FLOWY_TASK_DIR/FLOWY_STEP/FLOWY_SPAWN (its cost binds to its own feature)
 #   --dry-run     print the launch script instead of starting the session
 #   --headless    run a synchronous `claude -p` session in harness mode, logging to .run/coordinator.log
 #   --resume ID   resume an existing headless Claude session ID (with --prompt or --brief)
@@ -20,13 +21,13 @@
 set -eu
 FL=${${(%):-%x}:A:h:h}
 name= model= role= provider= effort= step= brief= cmd= top=0 dry=0 profile=custom
-headless=0 resume= prompt_text= cwd= profile_given=0 given_sid=
+headless=0 resume= prompt_text= cwd= profile_given=0 given_sid= unbound=0
 allow=()
 while (( $# )); do
   case $1 in
     --name) name=$2; shift 2 ;; --model) model=$2; shift 2 ;; --role) role=$2; shift 2 ;;
     --step) step=$2; shift 2 ;; --brief) brief=$2; shift 2 ;;
-    --exec) cmd=$2; shift 2 ;; --top) top=1; shift ;; --dry-run) dry=1; shift ;;
+    --exec) cmd=$2; shift 2 ;; --top) top=1; shift ;; --unbound) unbound=1; shift ;; --dry-run) dry=1; shift ;;
     --headless) headless=1; shift ;; --resume) resume=$2; shift 2 ;; --session-id) given_sid=$2; shift 2 ;; --prompt) prompt_text=$2; shift 2 ;;
     --cwd) cwd=$2; shift 2 ;; --profile) profile=$2; profile_given=1; shift 2 ;; --allow) allow+=("$2"); shift 2 ;;
     *) echo "flowy-spawn: unknown arg $1" >&2; exit 2 ;;
@@ -199,7 +200,11 @@ launch=$dir/launch-${name//[^A-Za-z0-9._-]/_}.sh
     print -r -- "#!/bin/zsh -l"
   fi
   print -r -- "cd ${(q)repo}"
-  print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id} FLOWY_AGENT_SESSION=1"
+  if (( unbound )); then
+    print -r -- "export FLOWY_AGENT_SESSION=1"  # the session binds its own cost (FLOWY-BIND), not to this caller's task dir
+  else
+    print -r -- "export FLOWY_TASK_DIR=${(q)task} FLOWY_STEP=${(q)step} FLOWY_SPAWN=${(q)spawn_id} FLOWY_AGENT_SESSION=1"
+  fi
   [[ -z ${FLOWY_AGENT:-} ]] || print -r -- "export FLOWY_AGENT=${(q)FLOWY_AGENT}"
   local planner_agent
   if (( ${+FLOWY_PLANNER_AGENT} )); then planner_agent=$FLOWY_PLANNER_AGENT; else planner_agent=${FLOWY_ORCHESTRATOR_AGENT:-}; fi

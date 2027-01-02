@@ -3,8 +3,8 @@
 ## What it is
 
 `flowy lead` runs a milestone's issues one by one while the developer is away. The developer drafts a plan, reads it
-and confirms it; only a confirmed, unchanged plan can be run. This first version has `plan`, `confirm` and `status`;
-`run` and `rules` come later and print "not available yet".
+and confirms it; only a confirmed, unchanged plan can be run. This version has `plan`, `confirm`, `status` and `run`;
+`rules` comes later and prints "not available yet".
 
 ## Commands
 
@@ -18,6 +18,7 @@ and confirms it; only a confirmed, unchanged plan can be run. This first version
   asks for `yes` and records the plan hash, checks, base branch and leader model. Confirming again is the only way to
   change a plan or its budget.
 - `flowy lead status <run>` prints the plan and its confirmation; it changes nothing.
+- `flowy lead run <run> [--leader-model M] [--poll S]` runs a confirmed plan inside agterm (exit 2 elsewhere); see Running.
 
 ## Plan fields
 
@@ -57,3 +58,36 @@ Commands (intent saved in `state.json` before they run): `ff`, `start`, `rerun` 
 
 Stop conditions, in order, once each: scope done (`done`), `stopped: red base CI`, `stopped: run budget spent`
 (no active work), `stopped: every remaining issue waiting or skipped`. A stop emits one `report`.
+
+## Running
+
+`flowy lead run` verifies the confirmed plan (again before every pass; a change stops the run with `stopped: plan
+changed`), takes the run lock (a second process exits 1 and names the holder), then loops: gather facts, `step`, save,
+run the commands, feed each result back to `step`, sleep `--poll` seconds (default 60). It ends on `done` or
+`stopped: ...` and writes `<run>/report.md` (status and one row per issue). `--leader-model` is kept with the run: a
+resumed run keeps the stored model. Running a stopped run again (after the plan was confirmed again, for example with a
+higher budget) sets it `running`; issues waiting for the checkout, a fast-forward or a start go back to `todo`.
+
+Facts come from the feature folders (read-only; the folder is found by the ticket, not by its name), `gh pr view`
+(state, head, CI with the Actions run and its attempt, conflict, behind), the workspace checkout and the agterm tree.
+Nothing a session wrote is read as a fact.
+
+Start: the checkout must be on `git.base` and clean; the leader fetches and fast-forwards it to `origin/<base>` (a
+checkout without an `origin` remote has nothing to fast-forward), otherwise the issue waits with the reason. It then
+starts one session with `flowy-spawn --top --unbound`; the brief holds the ticket only (`Run /flowy-feature <n>`
+and `Rules: flowy lead rules <n>`), and the session binds its own cost to its feature. A failed start is tried 3
+times, 60 s and then 300 s apart (`start_attempts`, `next_try`); after the third the issue waits for the developer
+and the developer is notified. Once the stage is `in-progress` and the coordinator runs, the leader closes the
+planning session it started (`started_by: lead`); it never closes another session.
+
+Restart: the intent is saved before a command runs. After a restart the leader looks for the feature folder of the
+ticket with its recorded session, then the stored start result, then a live session named `lead-<run>-<n>`, and adopts
+it. With no session list (unknown liveness) it starts nothing and keeps the issue held; only when none is found does
+it start once. A persisted `ff` is retried, a persisted `rerun` is not repeated.
+A session found only by its name is never closed by the leader. A start after a retry or a restart fetches and
+fast-forwards the checkout again first, and waits for the pause and the budget like any other start. A persisted
+`rerun` makes the issue wait for the developer (nobody knows whether `gh` ran).
+
+Pause: a feature session whose agterm status is `blocked` (a permission prompt) for 10 minutes pauses the run
+(`paused: permission block <session>`): no session starts, the developer is notified once. It goes on when nothing is
+blocked. The pause cannot trigger when agterm reports no session status.

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -50,6 +51,26 @@ def runs_root(ws):
 
 def run_dir(ws, run):
     return runs_root(ws) / run
+
+
+def ticket_number(state):
+    """The issue number of a feature state: `issue` when an int, else the digits of `ticket` ("873", "#873"); or None."""
+    issue = state.get("issue")
+    if isinstance(issue, int) and not isinstance(issue, bool):
+        return issue
+    found = re.fullmatch(r"#?(\d+)", str(state.get("ticket") or ""))
+    return int(found.group(1)) if found else None
+
+
+def write_report(run_dir, state, plan):
+    """A minimal <run>/report.md: the run status and one row per issue (task 9 completes it)."""
+    rows = ["| Issue | Status | Reason |", "|---|---|---|"]
+    for entry in plan.get("issues", []):
+        iss = state.get("issues", {}).get(str(entry["number"]), {})
+        reason = " ".join(str(iss.get("reason", "")).split()).replace("|", "/")
+        rows.append(f"| #{entry['number']} | {iss.get('status', '')} | {reason} |")
+    write_atomic(pathlib.Path(run_dir) / "report.md",
+                 f"# Run {state.get('run') or plan.get('run')}\n\nStatus: {state.get('status')}\n\n" + "\n".join(rows) + "\n")
 
 
 def write_atomic(path, text):
@@ -366,6 +387,11 @@ def cmd_status(a):
     return 0
 
 
+def cmd_run(a):
+    import flowy_lead_loop
+    return flowy_lead_loop.main(a.args)
+
+
 def _not_yet(_a):
     print(NOT_YET)
     return 2
@@ -389,10 +415,12 @@ def main(argv=None):
     s = sub.add_parser("status", help="show a plan and its confirmation")
     s.add_argument("run")
     s.set_defaults(fn=cmd_status)
-    for name in ("run", "rules"):
-        r = sub.add_parser(name, help="not available yet")
-        r.add_argument("args", nargs="*")
-        r.set_defaults(fn=_not_yet)
+    r = sub.add_parser("run", help="run a confirmed plan's issues one at a time in agterm", add_help=False)
+    r.add_argument("args", nargs=argparse.REMAINDER)
+    r.set_defaults(fn=cmd_run)
+    r = sub.add_parser("rules", help="not available yet")
+    r.add_argument("args", nargs="*")
+    r.set_defaults(fn=_not_yet)
     a = ap.parse_args(argv)
     if a.cmd == "plan" and not (math.isfinite(a.budget) and a.budget > 0):
         return _err("flowy lead plan: --budget must be a finite number above 0")

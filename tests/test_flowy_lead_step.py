@@ -330,6 +330,20 @@ class StepTest(unittest.TestCase):
         st, cmds, _ = ls.step(st, facts(feats(ci="failed", head="a1")), NOW, plan)
         self.assertEqual([c for c in cmds if c["type"] == "rerun"], [])
 
+    def test_no_start_while_paused_or_retrying(self):
+        plan = mkplan()
+        st = ls.new_state(plan, NOW)
+        st["status"] = "paused: permission block feature-5"
+        st2, cmds, _ = ls.step(st, facts(), NOW, plan)
+        self.assertFalse({"ff", "start"} & {c["type"] for c in cmds})
+        st = ls.new_state(plan, NOW)
+        st["issues"]["5"] = {"status": "starting", "start_attempts": 1, "next_try": "2027-01-02T10:01:00Z"}
+        st2, cmds, _ = ls.step(st, facts(), NOW, plan)
+        self.assertFalse({"ff", "start"} & {c["type"] for c in cmds})
+        self.assertEqual(st2["issues"]["5"]["status"], "starting")
+        st3, cmds, _ = ls.step(st2, facts(), "2027-01-02T10:01:00Z", plan)  # the retry time has come
+        self.assertEqual([c["type"] for c in cmds if c["type"] in ("ff", "start")], ["start"])
+
 
 class ActiveWorkTest(unittest.TestCase):
     def test_active_work_is_judged_by_facts(self):
