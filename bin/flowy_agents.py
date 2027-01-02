@@ -20,6 +20,8 @@ DEFAULT_AGENTS = {
     "decider": ("claude", "claude-sonnet-5-5"),
     "plan_reviewer": ("claude", "claude-sonnet-5-5"),
     "plan_approver": ("claude", "claude-opus-5-5"),
+    "leader": ("claude", "claude-sonnet-5-5"),
+    "advisor": ("claude", "claude-opus-5-5"),
     "code_reviewer": ("claude", "claude-sonnet-5-5"),
     "verifier": ("claude", "claude-sonnet-5-5"),
     "reviewer": ("claude", "claude-sonnet-5-5"),
@@ -37,6 +39,8 @@ ROLE_NOTES = {
     "decider": "decides questions and blocks of a tick task",
     "plan_reviewer": "plan and task-plan review (subagents of the planner)",
     "plan_approver": "approves plans under an away grant (flowy away review); claude only; Opus when unset",
+    "leader": "flowy lead: drafts the away plan and answers plain task questions (short read-only sessions); claude only; Sonnet when unset",
+    "advisor": "one question of a leader session, advice only; claude only; Opus when unset",
     "code_reviewer": "fast and standard code review; `reviewer` is an alias",
     "verifier": "checks merged critical/major findings; defaults to code_reviewer when unset",
     "second_reviewer": "standard and heavy review; none to skip",
@@ -52,6 +56,8 @@ ROLE_PROVIDERS = {
     "spec_lint": ("claude", "codex", "agy", "none"),
     "stats": ("claude", "none"),
     "plan_approver": ("claude",),
+    "leader": ("claude",),
+    "advisor": ("claude",),
 }
 
 # Roles kept only as read aliases: `runner` (of orchestrator) and `reviewer` (of code_reviewer and verifier).
@@ -374,7 +380,18 @@ def effective_roles(workspace_roles, global_roles=None, *, allowed_providers=Non
         merged["reviewer"] = dict(merged["code_reviewer"])
     if "plan_approver" not in merged:
         merged["plan_approver"] = {"provider": "claude", "model": DEFAULT_AGENTS["plan_approver"][1]}
+    for role in ("leader", "advisor"):
+        if role not in merged:
+            merged[role] = {"provider": "claude", "model": DEFAULT_AGENTS[role][1]}
     return merged
+
+
+def leader_role(workspace_roles, global_roles=None, model=None):
+    """The effective leader role; `model` replaces only the model."""
+    role = dict(effective_roles(workspace_roles or {}, global_roles)["leader"])
+    if model:
+        role["model"] = model
+    return role
 
 
 def role_model_for_provider(roles, role_names, provider):
@@ -433,11 +450,6 @@ def planner_selector(env=os.environ):
     if "FLOWY_PLANNER_AGENT" in env:
         return env["FLOWY_PLANNER_AGENT"] or None
     return env.get("FLOWY_ORCHESTRATOR_AGENT") or None
-
-
-def leader_role(workspace_roles, global_roles=None, model=None):
-    """The effective leader role; `model` replaces only the model. Stub: not implemented yet."""
-    return {}
 
 
 def override_roles(roles, selector, orch_selector, accounts):

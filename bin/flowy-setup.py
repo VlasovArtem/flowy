@@ -2413,6 +2413,9 @@ def cmd_doctor(o):
             global_roles,
             allowed_providers=ws_allowed or None,
         )
+        _lead, _adv = effective["leader"], effective["advisor"]
+        note(f"[{n}] leader: {_lead.get('provider')}/{_lead.get('model')}, "
+             f"advisor: {_adv.get('provider')}/{_adv.get('model')}")
         if configured_roles and not problems:
             check(f"[{n}] workflow role settings", True)
         if legacy_opus_orchestrator(configured_roles):
