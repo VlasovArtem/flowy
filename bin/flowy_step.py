@@ -18,7 +18,9 @@ What happens after a handled input, in this order: the needs of closed dependenc
 not set or bad; dependencies that are merged or released; the open plan approval; open start and retry requests in
 order; the budget `budget_usd` against `coordinator.cost`, for automatic picks only), a PR round that a stored PR
 observation still wants, and the timers (`coordinator.timers`: an `action-timeout` per open action, due = now +
-the action's timeout; a `wake` is consumed when it fires). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
+the action's timeout; a `wake` is consumed when it fires; a recurring `pr-poll` while a task PR is open, every
+`coordinator.pr_poll` seconds (a fact the loop hands over and never saves), one `poll-pr` per open task PR; its firings
+are not kept in `seen`, the `due` of the input must match the stored timer). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
 
 Errors. A rejected input raises ValueError (the loop moves it to inbox/rejected/): garbage, an unknown task, a
 request that is malformed or does not apply. A *task level* fault does not raise, it blocks that one task (AC-4):
@@ -78,7 +80,9 @@ FLOW_ONLY = ("config", "last", "before")
 TERMINAL = flowy_schedule.TERMINAL  # merged, released, closed
 PR_STATES = ("open", "merged", "closed")
 PR_CIS = ("pending", "passed", "failed", "none")
-TIMER_KINDS = ("action-timeout", "wake")
+TIMER_KINDS = ("action-timeout", "wake", "pr-poll")
+PR_POLL_ID = "pr-poll"
+DEFAULT_PR_POLL = 120  # seconds between the polls of the open task PRs (coordinator.pr_poll_seconds)
 NEED_KEYS = ("id", "text", "task", "options", "reply", "to", "poll", "kind")
 FEATURE_KEYS = ("branch", "pr", "pr_issues")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
@@ -679,12 +683,44 @@ def _pollable(task):
     return bool(task.get("pr")) and task.get("stage") not in TERMINAL
 
 
-def _op_sync(run, data):
-    """The merged pull requests come back as `pr-state` inputs: poll the ones that are still open."""
+def _timer_pollable(task):
+    """A task the timer polls: `_pollable`, and not known to be closed (an explicit sync still detects a reopen)."""
+    return _pollable(task) and (task.get("pr_state") or {}).get("state") != "closed"
+
+
+def _poll_open(run, timer=False):
+    """One `poll-pr` per task whose pull request is still open (`timer`: leave out the known closed ones)."""
     for n in _numbers(run.state.get("tasks") or {}):
         task = run.task(n)
-        if _pollable(task):
+        if (_timer_pollable if timer else _pollable)(task):
             run.command("poll-pr", n, pr=task["pr"])
+
+
+def _pr_poll_seconds(state):
+    """The interval fact the loop hands over (`coordinator.pr_poll`); None when it is missing (no poll timer)."""
+    coord = state.get("coordinator") or {}
+    if "pr_poll" not in coord:
+        return None
+    value = coord["pr_poll"]
+    return value if type(value) is int and value >= 1 else DEFAULT_PR_POLL
+
+
+def _sync_pr_poll(state, now):
+    """Keep one recurring `pr-poll` timer while a task PR is open; take it away when none is."""
+    coord = state.setdefault("coordinator", {})
+    seconds = _pr_poll_seconds(state)
+    timers = [t for t in coord.get("timers") or [] if t.get("kind") != "pr-poll"]
+    stored = [t for t in coord.get("timers") or [] if t.get("kind") == "pr-poll"]
+    tasks = state.get("tasks") or {}
+    if seconds is not None and any(isinstance(t, dict) and _timer_pollable(t) for t in tasks.values()):
+        timers += stored or [{"id": PR_POLL_ID, "kind": "pr-poll", "due": _stamp(_parse(now) + timedelta(seconds=seconds))}]
+    if timers or "timers" in coord:
+        coord["timers"] = timers
+
+
+def _op_sync(run, data):
+    """The merged pull requests come back as `pr-state` inputs: poll the ones that are still open."""
+    _poll_open(run)
     _feature_pr(run)  # a failed or timed out update is tried again
 
 
@@ -1045,6 +1081,14 @@ def _on_timer(run):
     timer = next((t for t in coord.get("timers") or [] if t.get("id") == tid and t.get("kind") == kind), None)
     if timer is None:  # it fired already, or its action closed and took it away
         return
+    if kind == "pr-poll":
+        if not _text(data.get("due")):
+            _reject("a pr-poll timer needs data.due")
+        if timer.get("due") != data["due"]:
+            return  # a replay of an earlier firing
+        coord["timers"] = [t for t in coord["timers"] if t is not timer]
+        _poll_open(run, timer=True)
+        return
     coord["timers"] = [t for t in coord["timers"] if t is not timer]
     task = (run.state.get("tasks") or {}).get(str(timer.get("task")))
     if kind == "wake" or not isinstance(task, dict) or _active(task) is None:
@@ -1226,6 +1270,7 @@ def _retry_pick(run, n, task, payload):
 
 def _sync_timers(run):
     coord = run.state.setdefault("coordinator", {})
+    _sync_pr_poll(run.state, run.now)
     if held(run.state):  # no action runs before the approval: its deadline starts with the approval
         _hold_timers(run.state)
         return
@@ -1258,8 +1303,14 @@ def due_inputs(state, now):
         if late:
             # the due time is in the id: a timer that is re-added for an action that stays open fires again
             stamp = re.sub(r"[^0-9]", "", str(t.get("due"))) or "x"
-            out.append({"v": VERSION, "id": _short("timer-", f"{t['id']}-{stamp}"), "type": "timer", "feature": state.get("feature"),
-                        "task": str(t.get("task")), "ts": now, "data": {"timer": t["id"], "kind": t["kind"]}})
+            item = {"v": VERSION, "id": _short("timer-", f"{t['id']}-{stamp}"), "type": "timer",
+                    "feature": state.get("feature"), "task": str(t.get("task")), "ts": now,
+                    "data": {"timer": t["id"], "kind": t["kind"]}}
+            if t["kind"] == "pr-poll":
+                item["data"]["due"] = t.get("due")
+                if t.get("task") is None:
+                    del item["task"]
+            out.append(item)
     return out
 
 
@@ -1407,6 +1458,7 @@ def recover(state, facts, now, events=None):
     run = _Run(state, {"id": "recover-needs", "type": "state-change"}, now)  # the budget need follows the fresh cost
     _apply_needs(run)
     commands += run.commands
+    _sync_pr_poll(state, now)
     seen = set()
     commands = [c for c in commands if c["id"] not in seen and not seen.add(c["id"])]
     _outbox_add(state, commands)
@@ -1460,6 +1512,14 @@ def _close_sessions(old, run):
                                  "what": "session"})
 
 
+def _stale_attempt(state, inp):
+    """A `pr-state` of an earlier attempt is ignored and its id is not kept: the same observation may be true later."""
+    if inp["type"] != "pr-state" or "attempt" not in inp:
+        return False
+    task = (state.get("tasks") or {}).get(str(inp.get("task")))
+    return isinstance(task, dict) and inp["attempt"] != task.get("attempt", 0)
+
+
 def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordinator.md)
     """Handle one input. Returns (new state, new commands); neither argument is changed.
 
@@ -1473,6 +1533,12 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
     seen = (state.get("coordinator") or {}).get("seen") or []
     if input["id"] in seen:
         return deepcopy(state), []  # a replay changes nothing (AC-2)
+    if input["type"] == "timer" and (input["data"] or {}).get("kind") == "pr-poll" and _text(input["data"].get("timer")) \
+            and _text(input["data"].get("due")):
+        stored = [t for t in (state.get("coordinator") or {}).get("timers") or []
+                  if t.get("id") == input["data"]["timer"] and t.get("kind") == "pr-poll"]
+        if not any(t.get("due") == input["data"]["due"] for t in stored):
+            return deepcopy(state), []  # a replay of an earlier firing, or the timer is gone: nothing changes
     handler = HANDLERS[input["type"]]
     run = _Run(deepcopy(state), deepcopy(input), now)
     try:
@@ -1483,7 +1549,8 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
     _after(run)
     _close_sessions(state, run)
     coord = run.state.setdefault("coordinator", {})
-    coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
+    if not (input["type"] == "timer" and input["data"].get("kind") == "pr-poll") and not _stale_attempt(state, input):
+        coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
     coord["seq"] = coord.get("seq", 0) + 1
     run.state["updated"] = now
     _outbox_add(run.state, run.commands)
