@@ -781,6 +781,16 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
         if v is not _MISSING:
             out[key] = (_engine_value(v) if key == "engine" else v, "global")
             continue
+        if key == "engine":
+            legacy = _dig(gdata, LEGACY_ENGINE)
+            if legacy is not _MISSING and legacy is not None:
+                if not (isinstance(legacy, str) and legacy in KEYS["engine"].allowed):
+                    _warn_legacy()
+                    raise _invalid("engine", legacy, f"{gpath} (planning.runner)")
+                if legacy != "tick":
+                    _warn_legacy()
+                out[key] = (_engine_value(legacy), "global (planning.runner)")
+                continue
         out[key] = (spec_for(key).default, "default")
     return out
 

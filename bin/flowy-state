@@ -673,10 +673,6 @@ def wait_any(fdir, path, args):
         if why:
             fail(why)
     agterm = flowy_schedule_inputs.runtime(fdir) == "agterm"
-    try:
-        runner = flowy_engine.runner_of(flowy_statefile.load(fdir))
-    except (OSError, ValueError):
-        runner = "model"  # no readable state yet: the wait below reports it
     seen = [None, None]  # when the listing was fetched, the listing
     fetch = {"thread": None, "result": None}
 
@@ -747,7 +743,7 @@ def wait_any(fdir, path, args):
                     prune_stops_seen(fdir, path, st)  # drops the pairs of needs that are gone
                 covered = []
                 try:
-                    items = any_items(st, fdir, agterm, runner, listing)
+                    items = any_items(st, fdir, agterm, flowy_engine.runner_of(st), listing)
                     if items:
                         by_id = {n.get("id"): n for n in st["needs"] if isinstance(n, dict)}
                         planners = {}
@@ -1090,6 +1086,13 @@ def record_action_event(fdir, st, event, check, need=None):
         return "valid"
     flowy_events.append(fdir, event)
     return f"ok {event['id']}"
+
+
+def refuse_if_moved(cmd, st):
+    """Refuse a direct write when the feature became a coordinator feature meanwhile (`engine coordinator`): only the
+    coordinator writes its state.json. Called under .state.lock with the state just read."""
+    if flowy_engine.feature_engine(st) == COORDINATOR:
+        refuse_flow(cmd, "the feature moved to the coordinator engine meanwhile: nothing was written, run it again")
 
 
 def refuse_flow(cmd, reason):
@@ -2518,6 +2521,7 @@ def run_close(fdir, args):
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = flowy_statefile.load(path.parent)
+        refuse_if_moved("close", st)
         for n in affected:
             t = st["tasks"][n]
             t["stage"] = "closed"
@@ -2660,6 +2664,7 @@ def update_state(fdir, fn):
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = flowy_statefile.load(path.parent)
+        refuse_if_moved("cleanup", st)
         if fn(st) is False:  # nothing to change
             return
         items = write_state(fdir, st)
@@ -3470,7 +3475,13 @@ def run_engine(fdir, args):
             block = coordinator_block(fdir)
         except InitError as e:
             refuse_flow("engine", f"coordinator flow config: {e}")
-        _, deps = flowy_schedule_inputs.graph(fdir, st)
+        try:  # strict: an existing plan that cannot be read would drop the dependency order for good
+            plan = (fdir / "1_plan.md").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            plan = ""
+        except (OSError, ValueError) as e:
+            refuse_flow("engine", f"1_plan.md cannot be read: {e}; nothing was written")
+        _, deps = flowy_schedule_inputs.graph(fdir, st, plan)
         for key, task in (st.get("tasks") or {}).items():
             if isinstance(task, dict) and not task.get("depends") and deps.get(int(key) if str(key).isdigit() else key):
                 task["depends"] = list(deps[int(key)])
@@ -3497,6 +3508,7 @@ def dispatch(fdir, cmd, args):
     if cmd == "engine":
         run_engine(fdir, args)
         return
+    owner = stored_engine(fdir)  # the engine every check below acts on; the lock section rechecks it
     refuse_foreign_start(fdir, cmd, args)
     if cmd == "init" and "--origin" in args:  # before the coordinator dispatch: an existing feature is refused too
         oi = args.index("--origin")
@@ -3587,6 +3599,8 @@ def dispatch(fdir, cmd, args):
     with open(fdir / ".state.lock", "w") as lock:
         lock_exclusive(lock)
         st = flowy_statefile.load(path.parent) if path.exists() else None
+        if st is not None and cmd not in READ_ONLY_COMMANDS and owner != COORDINATOR:
+            refuse_if_moved(cmd, st)  # the owner was read before the lock: `engine coordinator` may have run since
         out = "ok"
         line = None  # a decision line, appended after the state write
         before_approval = (st or {}).get("plan_approval")

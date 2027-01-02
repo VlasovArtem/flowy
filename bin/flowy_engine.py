@@ -46,7 +46,6 @@ def busy_task(fdir, state):
     except Exception:  # noqa: BLE001 - an unreadable plan falls back to sorted keys
         order = []
     order += [k for k in sorted(tasks) if k not in order]
-    runner = runner_of(state)
     for n in order:
         task = tasks.get(n)
         if not isinstance(task, dict):
@@ -54,7 +53,7 @@ def busy_task(fdir, state):
         stage = task.get("stage")
         if stage not in MOVABLE:
             return n, str(stage)
-        if flowy_schedule.open_claim(task, runner):
+        if flowy_schedule.open_claim(task, "tick"):  # whatever the engine: a claim of an older feature counts
             return n, "claimed"
         flow = flowy_events.active_flow(task)
         if flow and flow.get("step") not in flowy_events.ENDED_STEPS:

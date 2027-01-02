@@ -215,16 +215,18 @@ def cap(fdir):
     return flowy_schedule.parse_cap(value, kind)
 
 
-def graph(fdir, state):
+def graph(fdir, state, plan=None):
     """(order, deps): the task numbers in plan order (the Tasks table first, then the rest) and {n: [n]}.
 
-    Dependencies are those of the board: `depends` of the task in state, else 1_plan.md."""
+    Dependencies are those of the board: `depends` of the task in state, else 1_plan.md (`plan`: its text, read by the
+    caller; else it is read here and an unreadable file counts as empty)."""
     sys.path.append(str(BIN.parent / "tui"))
     import board_model
-    try:
-        plan = (pathlib.Path(fdir) / "1_plan.md").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        plan = ""
+    if plan is None:
+        try:
+            plan = (pathlib.Path(fdir) / "1_plan.md").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            plan = ""
     tasks = state.get("tasks") or {}
     keys = [k for k in board_model.plan_tasks(plan) if k in tasks]
     keys += [k for k in sorted(tasks, key=board_model.task_order) if k not in keys]
