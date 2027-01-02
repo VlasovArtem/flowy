@@ -198,6 +198,8 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
 | `coordinator.pr_poll_seconds` | int | >= 30 | 120 |
 | `coordinator.merge_task_prs` | bool | true, false | false |
+| `leader.required_checks` | list | check names | empty |
+| `leader.keep_awake` | bool | true, false | true |
 | `engine` | enum | model, tick, coordinator | coordinator |
 | `sessions.need` | enum | on, off | on |
 | `sessions.need_timeout_seconds` | int | >= 60 | 900 |
@@ -214,6 +216,8 @@ Whitelisted settings can also be set once for every workspace in the global file
 `coordinator.pr_poll_seconds`: while a task PR is open, the coordinator polls the open task PRs at this interval (at least 30 s and at most 86400 s; at least two `gh` calls per open PR: `gh pr view` and one `gh api graphql` per page of review threads) and starts the dependent task when one is merged.
 
 `coordinator.merge_task_prs`: off by default. When true, the coordinator marks a task PR ready and squash-merges it (`--match-head-commit`) into the recorded feature branch, never into `git.base`, only when the PR is open with that base, checks passed (`none` is not passed), no unresolved review thread and no `CHANGES_REQUESTED`; the task flow is `done` at stage `pr-review` with no open action, request or need; the head is the one the flow finished with; the review left no open critical or major finding and did not stop at its round limit; and the ship gate does not ask for a draft. A missing fact means no merge. The rule is checked at each poll; one merge attempt per head commit, and a failed ready or merge is notified. See ADR 0084.
+
+`leader.required_checks`: check names every PR into `git.base` must pass before `flowy lead` merges it, added to the base branch's GitHub rules or protection; a list (`flowy config set leader.required_checks "ci, lint"`). `leader.keep_awake`: `flowy lead run` keeps the Mac awake (`caffeinate -di`) while a run is active. Roles `leader` (Sonnet) and `advisor` (Opus) are set like other roles in `agents:` or the global roles file.
 
 Need sessions: when a task of a coordinator feature stops (`stop-<n>-a<k>`), the coordinator starts one read-only headless `orchestrator` session for that raise (tools `Read`, `Grep`, `Glob` only) when `sessions.need` is `on`. The session returns `retry` (with an optional note) or `escalate`; the coordinator applies it. A task gets at most 2 need sessions; `sessions.need_timeout_seconds` is the time limit of one, and `sessions.budget_usd.orchestrator` caps its cost. No session starts, and the need goes straight to the developer, when `sessions.need` is `off`, the PR was closed unmerged, the stop has no stored flow to resume, a `budget` need is open or the cost is above the budget stop, the plan approval is held, the stop reason is `developer required`, or the provider cannot limit the session to read-only tools. The developer answers on the board with `retry` (free text is a retry with that text as the note), `close task <n>` or `leave it`; the coordinator applies the answer with no model session.
 

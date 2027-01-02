@@ -26,7 +26,7 @@ FIELDS = ("id", "created", "expires", "workspace", "scopes", "budget_usd", "cost
           "rules_added", "approvals")
 SCOPES = ("approve-plans", "merge")
 MAX_HOURS = 72
-MERGE_NOTE = "note: nothing uses the merge grant yet (#873)"
+MERGE_NOTE = "note: flowy lead merges into git.base under this scope (ADR 0086)"
 
 
 def _now():
@@ -161,8 +161,9 @@ def _snapshots_locked(cdir):
 def recorded_cost(ws_dir) -> float:
     """Sum of models[*].usd over the cost snapshots; raises CostReadError when a folder cannot be read safely."""
     total = 0.0
-    root = pathlib.Path(ws_dir) / "features"
-    for cdir in sorted(root.glob("**/cost")):
+    root = pathlib.Path(ws_dir)
+    cdirs = sorted(root.glob("features/**/cost")) + sorted(root.glob("leader/**/cost"))
+    for cdir in cdirs:
         if not cdir.is_dir():
             continue
         for s in _snapshots_locked(cdir):

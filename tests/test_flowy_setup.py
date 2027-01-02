@@ -442,6 +442,14 @@ class FlowySetupTest(unittest.TestCase):
                 rc = m.cmd_doctor(types.SimpleNamespace(yes=True))
             return rc, buf.getvalue().splitlines()
 
+    def test_doctor_shows_leader_role(self):
+        extra = "agents:\n  leader: {provider: claude, model: claude-opus-5-5}\n"
+        rc, out = self._doctor_workspace("  build: scripts/build.sh\n", ws_extra=extra)
+        self.assertIn("[w] leader: claude/claude-opus-5-5, advisor: claude/claude-opus-5-5", "\n".join(out))
+        rc2, out2 = self._doctor_workspace("  build: scripts/build.sh\n")
+        self.assertIn("[w] leader: claude/claude-sonnet-5-5, advisor: claude/claude-opus-5-5", "\n".join(out2))
+        self.assertEqual(rc, rc2)
+
     # AC-10
     def test_doctor_fails_on_tracked_local_file(self):
         new_example = (BIN.parent / "examples" / "workspace.gitignore").read_text()

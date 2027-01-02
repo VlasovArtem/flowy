@@ -44,6 +44,10 @@ These scripts in `bin/` handle agterm sessions and setup.
 - `flowy_commands.py`: the `cleanup` command of the coordinator engine starts a background helper that closes the task's agterm sessions when the task ends; a failed close never blocks the loop.
 - `flowy_step.py`: the coordinator engine's pure step; a task that reaches a terminal stage emits a `cleanup` command that closes its agterm sessions.
 - `flowy_actions.py`: the `agtermctl` session helpers of `flowy-action` (create, list, close, `session.json`).
+- `flowy_lead.py`: the `flowy lead` commands (plan, confirm, status, rules, run); `run` starts in agterm.
+- `flowy_lead_step.py`: the pure step of the leader run; it decides starts, retries, restart recovery, closing the planning session and the permission-block pause.
+- `flowy_lead_loop.py`: the loop of `flowy lead run`; it starts one feature session at a time with `flowy-spawn --top`, reads `agtermctl tree` for live and blocked sessions, and closes only the planning session it started.
+- `flowy_lead_after.py`: what the leader run does after a merge into the base branch: base CI of the merge commit, closing the issues, closing the feature's recorded sessions and the cleanup.
 - `flowy-status` updates the calling session and pane. Use `waiting` for a peer and `blocked` for human attention.
 - `flowy-msg`: sends and waits for messages between sessions (`agtermctl msg`).
 - `flowy-spawn`: starts a tagged companion session and prints its id.

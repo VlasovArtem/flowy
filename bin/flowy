@@ -26,6 +26,7 @@
 #   upgrade-notes [--from V] [--to V]   the CHANGELOG.md `### Upgrade` steps in the range, oldest first
 #   config <list|get|set|unset> [key [value]] [--global | --workspace <name>]   settings of the global file and the workspace (bin/flowy_config.py)
 #   away on|off|status|check     away grant: on --for 8h --budget 5 --approve-plans [--leader <session>] (bin/flowy_away.py)
+#   lead plan|confirm|run|status|rules   run a milestone's issues one by one (bin/flowy_lead.py, docs/leader.md)
 #   automation <cmd>             automation mode: poll | log [-n N] | bug (bin/flowy-automation; --workspace or FLOWY_WS)
 #   doc-review   how the developer reviews a plan or ADR: `annotate-document <skill dir>` when the runtime
 #                is agterm and the agterm cookbook recipe annotate-document is installed (FLOWY_ANNOTATE=<dir>,
@@ -119,6 +120,7 @@ case ${1:-} in
   upgrade-notes) shift; exec python3 -I "$FLOWY_HOME/bin/flowy_version.py" upgrade-notes "$@" ;;
   config) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_config.py" "$@" ;;
   away) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_away.py" "$@" ;;
+  lead) shift; ws=$( (find_ws) 2>/dev/null) || ws=""; FLOWY_CONFIG_WS=$ws exec python3 -I "$FLOWY_HOME/bin/flowy_lead.py" "$@" ;;
   automation) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-automation" "$@" ;;
-  *) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

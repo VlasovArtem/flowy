@@ -75,6 +75,49 @@ class MergeTest(Base):
         with self.subTest("global own key over global reviewer"):
             self.assertEqual(caps({}, budget(reviewer=4, code_reviewer=6), "code_reviewer"), (6, "global"))
 
+    def test_leader_keys_validate(self):
+        key = "leader.required_checks"
+
+        def refused(v, k=key):
+            try:
+                flowy_config.validate(k, v)
+            except (flowy_config.ConfigError, KeyError) as e:
+                return str(e)
+            return None
+
+        for ok in ([], ["ci", "lint"]):
+            self.assertIsNone(refused(ok), ok)
+            self.assertEqual(flowy_config.validate(key, ok), ok)
+        for bad in ("ci", [1], [""], ["a", "a"]):
+            with self.subTest(bad=bad):
+                msg = refused(bad)
+                self.assertIsNotNone(msg, bad)
+                self.assertIn(key, msg)
+        self.assertIsNone(refused(True, "leader.keep_awake"))
+        self.assertIn("leader.keep_awake", refused("true", "leader.keep_awake") or "")
+        self.assertIn(key, flowy_config.KEYS)
+        self.assertEqual(flowy_config.parse_cli(key, "ci, lint"), ["ci", "lint"])
+        self.assertEqual(flowy_config.parse_cli(key, ""), [])
+        self.ws_yaml("repo: /x\n")
+        eff = flowy_config.effective(self.ws, keys=[key, "leader.keep_awake"])
+        self.assertEqual(eff[key], ([], "default"))
+        self.assertEqual(eff["leader.keep_awake"], (True, "default"))
+        self.assertEqual(flowy_config.show(["a", "b"]), "a, b")
+
+    def test_list_round_trip_and_unicode(self):
+        key = "leader.required_checks"
+        for bad in ([" ci"], ["ci", "ci "]):
+            with self.assertRaises(flowy_config.ConfigError):
+                flowy_config.validate(key, bad)
+        self.assertEqual(flowy_config.show([]), "[]")
+        self.assertEqual(flowy_config.parse_cli(key, flowy_config.show([])), [])
+        self.assertEqual(flowy_config.parse_cli(key, flowy_config.show(["ci", "lint"])), ["ci", "lint"])
+        path = self.ws / "flowy.yaml"
+        for raw, want in (("ci, lint", ["ci", "lint"]), ("ci \u2713", ["ci \u2713"]), ("[]", [])):
+            flowy_config.set_value(path, key, raw)
+            eff = flowy_config.effective(self.ws, keys=[key])
+            self.assertEqual(eff[key], (want, "workspace"))
+
     def test_workspace_over_global_over_default(self):
         self.global_yaml("cleanup:\n  interval_minutes: 30\n")
         self.ws_yaml("repo: /x\n")

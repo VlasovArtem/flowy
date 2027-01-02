@@ -134,15 +134,21 @@ class AwayGrantTest(AwayBase):
         self.assertIn("off", out)
         code, out, err, _ = self.run_main("on", "--for", "2h", "--budget", "5", "--merge")
         self.assertEqual(code, 0, err)
-        self.assertIn("#873", out)
+        self.assertIn("flowy lead", out)
         snapshot(self.ws, "a/cost/s1.json", 1.5)
         code, out, _, _ = self.run_main("status")
         self.assertEqual(code, 0)
         self.assertIn("merge", out)
-        self.assertIn("#873", out)
+        self.assertIn("flowy lead", out)
         self.assertIn("1.5", out)
         self.assertIn("3.5", out)
         self.assertIn(self.grant()["expires"][:16], out)
+
+    def test_merge_scope_note(self):
+        code, out, err, _ = self.run_main("on", "--for", "2h", "--budget", "5", "--merge")
+        self.assertEqual(code, 0, err)
+        self.assertIn("flowy lead merges into git.base", out)
+        self.assertNotIn("nothing uses the merge grant yet", out)
 
     def test_check_scope_time_and_workspace(self):
         self.assertEqual(self.on()[0], 0)
@@ -193,6 +199,23 @@ class AwayGrantTest(AwayBase):
         finally:
             os.close(fd)
         self.assertEqual(flowy_away.recorded_cost(self.ws), 1.0)
+
+    def test_leader_cost_counts_against_the_budget(self):
+        snapshot(self.ws, "a/cost/s1.json", 3.0)
+        p = self.ws / "leader" / "r1" / "cost"
+        p.mkdir(parents=True)
+        (p / "x.json").write_text(json.dumps({"step": "lead-ask", "session_id": "x", "models": {"m": {"usd": 2.0}}}))
+        self.assertEqual(flowy_away.recorded_cost(self.ws), 5.0)
+        self.grant_file.parent.mkdir(parents=True, exist_ok=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        g = {"id": "g1", "created": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "expires": (now + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "workspace": str(self.ws),
+             "scopes": ["merge"], "budget_usd": 4.0, "cost_baseline": 0.0, "leader": None, "rules_added": [],
+             "approvals": []}
+        self.grant_file.write_text(json.dumps(g))
+        ok, why = flowy_away.check("merge", self.ws)
+        self.assertFalse(ok)
+        self.assertIn("budget", why)
 
     def test_on_refuses_a_grant_that_is_already_expired(self):
         code, _, err, _ = self.run_main("on", "--for", "0.01m", "--budget", "2", "--approve-plans")

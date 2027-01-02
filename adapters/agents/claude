@@ -25,4 +25,5 @@ if [ "${FLOWY_CLAUDE_LEAN:-0}" = "1" ]; then
   [ "${FLOWY_CLAUDE_SLASH:-0}" = "1" ] || line+=" --disable-slash-commands"
 fi
 [ "$headless" = "1" ] && [ -n "${FLOWY_CLAUDE_BUDGET:-}" ] && line+=" --max-budget-usd $(q "$FLOWY_CLAUDE_BUDGET")"
+[ "$headless" = "1" ] && [ -n "${FLOWY_CLAUDE_MAX_TURNS:-}" ] && line+=" --max-turns $(q "$FLOWY_CLAUDE_MAX_TURNS")"
 echo "$line"

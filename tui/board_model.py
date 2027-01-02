@@ -17,6 +17,7 @@ if str(ROOT / "bin") not in sys.path:
 
 import agterm  # noqa: E402
 import answers  # noqa: E402
+import flowy_agents  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_waiters  # noqa: E402
@@ -46,6 +47,22 @@ def _yq(path: pathlib.Path, expr: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def leader_text(ws_dir: pathlib.Path) -> str:
+    """The effective leader role of a workspace as `provider/model`; never raises."""
+    try:
+        ws = json.loads(_yq(ws_dir / "flowy.yaml", ".agents.leader // {} | @json") or "{}")
+    except (ValueError, TypeError):
+        ws = {}
+    if not isinstance(ws, dict):
+        ws = {}
+    try:
+        glob = flowy_agents.load_agents(flowy_agents.agents_path(pathlib.Path.home()))
+    except Exception:
+        glob = {}
+    role = flowy_agents.leader_role({"leader": ws} if ws else {}, glob if isinstance(glob, dict) else {})
+    return f"{role.get('provider')}/{role.get('model')}"
 
 
 def parse_duration(text) -> timedelta | None:
@@ -103,6 +120,7 @@ def load_workspaces() -> list[dict]:
                     "repo": _repo_text(ws),
                     "linked": [n for n in _yq(config, ".linked_workspaces[].workspace").splitlines()
                                if n not in ("", "null")],
+                    "leader": leader_text(ws),
                     "features": features})
     return out
 

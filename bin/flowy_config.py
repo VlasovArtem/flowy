@@ -66,6 +66,8 @@ KEYS: dict[str, Key] = {
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
     "coordinator.pr_poll_seconds": Key("int", ">= 30", 120),
     "coordinator.merge_task_prs": Key("bool", (True, False), False),
+    "leader.required_checks": Key("list", "names", []),
+    "leader.keep_awake": Key("bool", (True, False), True),
     "engine": Key("enum", ("model", "tick", "coordinator"), "coordinator"),
     "sessions.need": Key("enum", ("on", "off"), "on"),
     "sessions.need_timeout_seconds": Key("int", ">= 60", 900),
@@ -593,6 +595,8 @@ def _allowed_text(key: str) -> str:
         return "a number > 0 for a role of flowy_agents"
     if spec.type == "bool":
         return "true | false"
+    if spec.type == "list":
+        return "a list of check names, for example ci, lint"
     if spec.type == "enum":
         return " | ".join(spec.allowed)
     if spec.type == "int":
@@ -623,6 +627,9 @@ def validate(key: str, value: object, where: str = "") -> object:
         ok = (type(value) in (int, float) and value > 0 and key[len(BUDGET_PREFIX):] in flowy_agents.DEFAULT_AGENTS)
     elif spec.type == "bool":
         ok = type(value) is bool
+    elif spec.type == "list":
+        ok = (type(value) is list and all(isinstance(i, str) and i.strip() and i == i.strip() for i in value)
+              and len(set(value)) == len(value))
     elif spec.type == "enum":
         ok = isinstance(value, str) and value in spec.allowed
     elif spec.type == "int":
@@ -656,6 +663,10 @@ def parse_cli(key: str, text: str) -> object:
         if not re.fullmatch(r"[0-9]+", text):
             raise _invalid(key, text)
         return int(text)
+    if spec.type == "list":
+        if text.strip() == "[]":
+            return []
+        return [p.strip() for p in text.split(",") if p.strip()]
     return text
 
 
@@ -664,6 +675,8 @@ def show(value: object) -> str:
         return "true"
     if value is False:
         return "false"
+    if isinstance(value, list):
+        return ", ".join(str(i) for i in value) if value else "[]"
     return str(value)
 
 
@@ -799,7 +812,7 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
                     _warn_legacy()
                 out[key] = (_engine_value(legacy), "global (planning.runner)")
                 continue
-        out[key] = (spec_for(key).default, "default")
+        out[key] = (copy.copy(spec_for(key).default), "default")
     return out
 
 
@@ -928,7 +941,7 @@ def _known(key: str) -> None:
 def set_value(path, key, raw, *, expect_hash=None, lock_timeout=5.0) -> str:
     _known(key)
     value = validate(key, parse_cli(key, raw))
-    expr = f".{key} = {json.dumps(value)}"
+    expr = f".{key} = {json.dumps(value, ensure_ascii=False)}"
     path = Path(path)
     notice = (key == "cleanup.auto" and value is True and path.resolve() == global_path().resolve())
 
@@ -1105,7 +1118,7 @@ def _list(ws_dir, ws_name, as_json: bool) -> int:
         spec = spec_for(key)
         allowed = list(spec.allowed) if isinstance(spec.allowed, tuple) else spec.allowed
         keys[key] = {"value": value, "source": source, "global": level(gdata, key, False),
-                     "workspace": level(wdata, key, True), "allowed": allowed, "default": spec.default}
+                     "workspace": level(wdata, key, True), "allowed": allowed, "default": copy.copy(spec.default)}
     print(json.dumps({"keys": keys, "hash": {"global": ghash, "workspace": whash}, "workspace": ws_name}, indent=2))
     return 0
 
