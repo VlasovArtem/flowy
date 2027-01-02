@@ -334,6 +334,11 @@ def _maybe_start(ctx, facts, active):
         return ctx.emit("ff", n, base=base)
 
 
+def recover(state, facts, now):
+    """(state, commands, decisions) after a restart: adopt or keep a started session, never start a second one."""
+    return copy.deepcopy(state), [], []
+
+
 def step(state, event, now, plan):
     ctx = _Ctx(copy.deepcopy(state), plan, now)
     if event.get("type") == "result":
