@@ -408,7 +408,7 @@ class TaskPage(App):
 
     @work(thread=True, exclusive=False)
     def _answer(self, st: dict, need: dict, text: str) -> None:
-        """Record the answer, then start the tick: only after the record was accepted."""
+        """Record the answer, then start the coordinator: only after the record was accepted."""
         nid = need["id"]
         try:
             changed = self._question_changed(st, need)
@@ -428,7 +428,7 @@ class TaskPage(App):
         except Exception as e:  # noqa: BLE001
             error = str(e)
         if error:
-            self._say(f"{nid} recorded, tick not started: {error}", "warning")
+            self._say(f"{nid} recorded, coordinator not started: {error}", "warning")
         else:
             self._say(f"{nid} recorded")
         try:

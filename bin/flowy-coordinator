@@ -98,7 +98,7 @@ def flow_config(fdir, plan):
 
 
 def dev_note(text):
-    """The start request's text as a fenced data block that the text cannot close, or "" (as bin/flowy-tick)."""
+    """The start request's text as a fenced data block that the text cannot close, or ""."""
     if not text:
         return ""
     fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))

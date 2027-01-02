@@ -1,9 +1,7 @@
 """Inputs of the scheduling rules (ADR 0040): the workspace config (runs `flowy`) and the task graph (files only).
 
-`flowy-state claim-next` reads the config before it takes the state lock and the graph under it, from the state it
-plans on. Callers: `flowy-state claim-next` and `claim-refuse`, `flowy tick --task` (the runner, the cap and
-`live_models`, the live model coordinators that count against the cap), and `tui/headless.py` (the board's `queued`
-and `waits` texts).
+Callers: `flowy-state` (`wait --any`, the runner and `live_models`, the live model coordinators that count against the
+cap) and `tui/headless.py` (the board's `queued` and `waits` texts).
 """
 import json
 import os
@@ -206,13 +204,12 @@ def companion_layout(fdir):
 
 
 def cap(fdir):
-    """The effective cap: 1 unless the runtime is agterm (any error of `flowy runtime` is `harness`), else
-    planning.max_parallel_tasks. An invalid value raises ValueError; a `flowy ws` that fails raises InputError."""
-    kind = runtime(fdir)
+    """The cap: planning.max_parallel_tasks, 2 when not set. An invalid value raises ValueError; a `flowy ws` that
+    fails raises InputError."""
     value = _setting(fdir, flowy_schedule.CAP_KEY)
     if value is not None and re.fullmatch(r"-?\d+", value):
         value = int(value)
-    return flowy_schedule.parse_cap(value, kind)
+    return flowy_schedule.cap_value(value)
 
 
 def graph(fdir, state, plan=None):

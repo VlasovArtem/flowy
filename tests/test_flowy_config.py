@@ -526,7 +526,7 @@ class CliTest(Base):
 
 
 class SymlinkedNameTest(Base):
-    SOURCES = ("bin/flowy_tick_spec.py", "bin/flowy-tick", "bin/flowy-tick-step", "bin/flowy-task-step",
+    SOURCES = ("bin/flowy_tick_spec.py", "bin/flowy-tick-step", "bin/flowy-task-step",
                "bin/flowy_cleanup.py", "bin/flowy-state", "bin/flowy-coordinator", "bin/flowy_notify.py",
                "bin/flowy-resume.py", "bin/flowy-linked", "tui/task_page.py")
 
@@ -546,6 +546,7 @@ class SymlinkedNameTest(Base):
         import re
         pattern = re.compile(r"parent\.parent\.name|features\.parent\.name|ws_dir\.name|workspace\.name")
         allowed = ("worktrees",)  # the worktree folder names stay until task 2
+        self.assertFalse((BIN / "flowy-tick").exists())
         found = []
         for rel in self.SOURCES:
             for n, line in enumerate((BIN.parent / rel).read_text(encoding="utf-8").splitlines(), 1):

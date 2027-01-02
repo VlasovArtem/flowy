@@ -75,8 +75,8 @@ TABLE = [
     (["task", "1", "stage=pr-review", "pr=721"], change({"op": "task", "task": "1", "set": {"stage": "pr-review", "pr": 721}})),
     (["task", "1", "pr=https://github.com/o/r/pull/9", "issue=4", "title=New title"],
      change({"op": "task", "task": "1", "set": {"pr": 9, "issue": 4, "title": "New title"}})),
-    (["task", "2", "depends=1", "run_in=worktree", "runner=tick", "plan_hash=abc"],
-     change({"op": "task", "task": "2", "set": {"depends": [1], "run_in": "worktree", "runner": "tick",
+    (["task", "2", "depends=1", "run_in=worktree", "runner=model", "plan_hash=abc"],
+     change({"op": "task", "task": "2", "set": {"depends": [1], "run_in": "worktree", "runner": "model",
                                                   "plan_hash": "abc"}})),
     (["task", "2", "depends="], change({"op": "task", "task": "2", "set": {"depends": []}})),
     (["stage", "decomposition"], change({"op": "stage", "stage": "decomposition"})),
@@ -513,7 +513,7 @@ class CoordinatorFeatureTest(Rig):
 
     def test_read_only_forms_of_tick_commands_run_as_usual(self):
         module = script()
-        for cmd, args in (("needs-plan", []), ("claim-next", ["--dry-run"]), ("cleanup", ["--dry-run"]),
+        for cmd, args in (("cleanup", ["--dry-run"]),
                           ("close", ["--dry-run"])):
             with self.subTest(cmd=cmd):
                 self.assertFalse(module.run_as_input(self.fdir, cmd, args))
@@ -623,15 +623,19 @@ class CoordinatorFeatureTest(Rig):
 
     def test_the_other_writers_are_refused_and_write_nothing(self):
         before = self.bytes()
-        for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
-                     ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x"),
-                     ("attempt", "1"), ("event", "--done", "n1", "{}"),
+        for args in (("attempt", "1"),
                      ("request", "add-task", "{}", "--planner", "s1")):
             with self.subTest(args=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
                 self.assertNotEqual(code, 0)
                 self.assertIn("coordinator", err)
                 self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
+        for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
+                     ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x")):
+            with self.subTest(removed=args):
+                code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertEqual(code, 2, err)
+                self.assertEqual((self.inbox(), self.bytes()), ([], before))
         for args in (("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x"), ("event-done", "x")):
             with self.subTest(runs=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
@@ -1096,35 +1100,7 @@ class EngineMoveTest(EngineRig):
 
 
 class EngineRefusalTest(Rig):
-    """`flowy tick` refuses a coordinator feature, `flowy coordinate` refuses any other."""
-
-    def tick(self, *args):
-        loader = importlib.machinery.SourceFileLoader("flowy_tick_engine_test", str(BIN / "flowy-tick"))
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(module)
-        features = self.fdir.parent
-
-        def fake(argv, *a, **kw):
-            if list(argv[1:]) == ["ws", "features"]:
-                return subprocess.CompletedProcess(argv, 0, str(features) + "\n", "")
-            raise AssertionError(f"unexpected subprocess call: {argv}")
-        err = io.StringIO()
-        with mock.patch.object(module.subprocess, "run", fake), contextlib.redirect_stderr(err), \
-                mock.patch.dict(os.environ, {}):
-            code = module.main([FEATURE, *args])
-        return code, err.getvalue()
-
-    def test_tick_refuses_a_coordinator_feature_in_every_mode(self):
-        self.save()
-        before = self.bytes()
-        for args in ((), ("--task", "1"), ("--wait",), ("--wait", "1"), ("--pr-round", "1", "--escalate"), ("--run", "1", "a")):
-            with self.subTest(args=args):
-                code, err = self.tick(*args)
-                self.assertEqual(code, 1)
-                self.assertIn("coordinator", err)
-                self.assertIn("flowy coordinate", err)
-                self.assertEqual(self.bytes(), before)
-                self.assertFalse((self.fdir / ".run").exists())
+    """`flowy coordinate` refuses any other engine."""
 
     def coordinate(self, engine):
         self.save(make_state(engine))
@@ -1161,8 +1137,6 @@ class ClaimNextApprovalTest(Rig):
         module = script()
         out, err, code = io.StringIO(), io.StringIO(), 0
         with mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "claim-next"]), \
-                mock.patch.object(module.flowy_schedule_inputs, "runner", return_value="tick"), \
-                mock.patch.object(module.flowy_schedule_inputs, "cap", return_value=2), \
                 mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}, clear=True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -1178,32 +1152,9 @@ class ClaimNextApprovalTest(Rig):
         self.save(state)
         before = self.bytes()
         code, out, err = self.claim()
-        self.assertEqual(code, 1, err)
-        self.assertIn("approval", err)
+        self.assertEqual(code, 2, err)
         self.assertEqual(out.strip(), "")
         self.assertEqual(self.bytes(), before)
-        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
-        self.save(state)
-        code, out, err = self.claim()
-        self.assertEqual(code, 0, err)
-        self.assertEqual([p["task"] for p in json.loads(out)], [1])
-
-    def test_open_review_continues_started_tasks_only(self):
-        retry = {"id": "r1", "kind": "retry", "payload": {"task": 1, "attempt": 1, "stopped": True}, "status": "open"}
-        state = make_state(engine="tick", approval_required=True, requests=[retry],
-                           needs=[{"id": "approve-plan", "text": "approve", "since": TS}],
-                           tasks={"1": {"stage": "blocked", "attempt": 1, "runner": "tick", "title": "one",
-                                        "flow": {"feature": FEATURE, "task": "1", "attempt": 1, "step": "failed",
-                                                 "open": [], "count": 1, "config": CONFIG}},
-                                  "2": {"stage": "todo", "title": "two"}})
-        state.pop("coordinator")
-        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
-        state["away_review"] = {"open": True, "rounds": [{"n": 1, "status": "open"}]}
-        self.save(state)
-        code, out, err = self.claim()
-        self.assertEqual(code, 0, err)
-        self.assertEqual([(p["task"], p["mode"]) for p in json.loads(out)], [(1, "continue")])
-        self.assertEqual(json.loads(self.bytes())["tasks"]["2"]["stage"], "todo")
 
 
 class RealScriptsTest(Rig):

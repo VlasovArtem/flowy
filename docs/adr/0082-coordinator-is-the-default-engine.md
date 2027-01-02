@@ -1,9 +1,9 @@
 # 0082. Make the coordinator the default engine and remove the tick
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Feature: 771_coordinator-default
-Supersedes: - | Superseded by: -
+Supersedes: 0038, 0040, 0043 (in part), 0044 | Superseded by: -
 
 ## Context
 Three engines run tasks (`model`, `tick`, `coordinator`), so each fix has to consider all of them. ADR 0057 named the default switch and the tick removal as the follow-up of the pilot. The tick's scheduling and recovery are in `bin/flowy-tick`; the coordinator also loads `flow_config` from it and runs `flowy_tick_spec`, `flowy_tick_report`, `flowy-tick-step` and `flowy-action`. A feature keeps the engine it started with (`flowy-state init`). The tick ADRs 0038, 0040, 0043 and 0044 describe the removed code.

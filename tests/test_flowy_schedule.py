@@ -279,16 +279,15 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(picks(result), [(4, "start", None), (5, "start", None)])
 
     def test_invalid_cap(self):
-        for bad in (0, -1, 1.5, True, "two"):
-            for runtime in ("agterm", "harness"):
-                with self.subTest(value=bad, runtime=runtime):
-                    with self.assertRaises(ValueError) as caught:
-                        flowy_schedule.parse_cap(bad, runtime)
-                    self.assertIn("planning.max_parallel_tasks", str(caught.exception))
-        for value, runtime, want in ((None, "agterm", 2), (3, "agterm", 3), (1, "agterm", 1), (3, "harness", 1),
-                                     (None, "harness", 1), (3, "", 1)):
-            with self.subTest(value=value, runtime=runtime):
-                self.assertEqual(flowy_schedule.parse_cap(value, runtime), want)
+        self.assertFalse(hasattr(flowy_schedule, "parse_cap"))
+        for bad in (0, -1, "2", 2.0, True):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError) as caught:
+                    flowy_schedule.cap_value(bad)
+                self.assertIn("planning.max_parallel_tasks", str(caught.exception))
+        for value, want in ((None, 2), (1, 1), (3, 3)):
+            with self.subTest(value=value):
+                self.assertEqual(flowy_schedule.cap_value(value), want)
 
     def test_open_claim_returned(self):
         started = "2026-12-21T10:00:00Z"

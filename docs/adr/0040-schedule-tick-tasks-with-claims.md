@@ -1,9 +1,9 @@
 # 0040. Schedule the tick tasks of a feature with claims in state.json
 
-Status: Accepted
+Status: Superseded
 Date: 2026-12-21
 Feature: event-driven-coordinator-5
-Amends: 0023 (who counts against the cap; the start gate is not used for tick tasks), 0027 (points 5, 6 and 8: what a claim stores, who picks a retry, the poll is not a trigger yet), 0038 (point 6: the board's start) | Supersedes: - | Superseded by: -
+Amends: 0023 (who counts against the cap; the start gate is not used for tick tasks), 0027 (points 5, 6 and 8: what a claim stores, who picks a retry, the poll is not a trigger yet), 0038 (point 6: the board's start) | Supersedes: - | Superseded by: 0082
 
 ## Context
 - ADR 0027 points 5 and 6 and ADR 0032 step 5 ask for `claim-next` and a tick that schedules the feature. They say that a claim starts the attempt and stores `tasks.<n>.run`, but `flow-start` (bin/flowy-state `flow_start`) raises the attempt itself and needs a config that the tick builds from the plan and flowy.yaml.

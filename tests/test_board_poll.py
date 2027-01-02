@@ -1,4 +1,4 @@
-"""Polled needs: the board records the answer and sends nothing; the tick raises them (AC-8, AC-9, AC-10)."""
+"""Polled needs: the board records the answer and sends nothing; they are raised by the coordinator (AC-8, AC-9, AC-10)."""
 import contextlib
 import json
 import os
@@ -11,7 +11,6 @@ from unittest import mock
 
 from tests import test_board_deliver as deliver_tests
 from tests import test_board_screens as screens
-from tests import test_flowy_tick as tick_tests
 from tests.board_case import BoardCase
 from tests.helpers import ROOT, write
 from tests.state_helper import read_state, write_state
@@ -81,18 +80,6 @@ def preview(app):
 
 @unittest.skipIf(board is None, "textual is not installed")
 class PollTest(BoardCase):
-    def tick_fixture(self):
-        """The `flowy-tick` fixture of tests/test_flowy_tick.py, as a helper of this test."""
-        if not tick_tests.HAS_YQ:
-            self.skipTest("yq is required")
-        cls = type("TickFixture", (tick_tests.TickTest,), {})
-        cls.setUpClass()
-        self.addCleanup(cls.doClassCleanups)
-        fixture = cls("test_one_call_reaches_done")
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
-        return fixture
-
     async def send(self, pilot, nid, text):
         """Open the form of the need, type a free-text answer and send it."""
         await screens.open_row(pilot, f"n:feat:{nid}")
@@ -108,21 +95,6 @@ class PollTest(BoardCase):
         found = [n for n in app._notifications if text in n.message]
         self.assertTrue(found, f"{text!r} not in {screens.notes(app)}")
         self.assertFalse(found[0].markup, "notifications with dynamic text must not parse markup")
-
-    def test_tq_need_polled(self):
-        tick = self.tick_fixture()
-        tick.set_task(runner="tick")
-        question = ["question", {"k": 1, "text": "which one?", "options": ["A", "B"]}]
-        tick.behave(tests=[question], decider=[["decided", {"decision": "ask"}]])
-        tick.env.update(AGTERM_SESSION_ID="TICK-SESSION", AGTERM_PANE_ID="left")  # the tick has no asker
-        tick.tick()
-        tick.asked("tq-3-1")
-        (need,) = tick.needs()
-        self.assertEqual((need.get("reply"), need.get("poll"), need.get("kind"), need.get("options")),
-                         ("board", True, "question", ["A", "B"]))
-        self.assertEqual(need["task"], "3")
-        self.assertNotIn("to", need)
-        self.assertIn("which one?", need["text"])
 
     async def test_answer_length_limits(self):
         for label, text in (("empty", "   "), ("too long", "x" * 2001)):
