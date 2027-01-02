@@ -269,6 +269,68 @@ class StepTest(unittest.TestCase):
                                      branch="feat/5-x", base_prs=[pr(50, state="merged")])), "done")
 
 
+    def test_a_feature_that_already_works_blocks_a_fresh_start(self):
+        plan = mkplan(((5, []), (6, [])))
+        for live in (None, True):
+            st = ls.new_state(plan, NOW)
+            feats = {"5": feature(stage="planning", planner_live=live, tasks={})}
+            st, cmds, _ = ls.step(st, facts(feats), NOW, plan)
+            self.assertEqual(cmds, [], live)
+
+    def test_a_half_done_issue_does_not_let_the_next_start(self):
+        plan = mkplan(((5, []), (6, [])))
+        st = running_state(plan, i5="running")
+        feats = {"5": feature(tasks={"1": task(stage="merged")}, partial_plan=True)}
+        st, cmds, _ = ls.step(st, facts(feats), NOW, plan)
+        self.assertEqual(cmds, [])
+        self.assertEqual(st["issues"]["5"]["status"], "running")
+
+    def test_a_single_blocked_pr_ends_the_run(self):
+        plan = mkplan(((5, []),))
+        st = running_state(plan, i5="ready-for-merge")
+        feats = {"5": feature(base_prs=[pr(conflict=True)])}
+        st, cmds, _ = ls.step(st, facts(feats), NOW, plan)
+        self.assertEqual((st["issues"]["5"]["status"], st["status"]), ("waiting", "running"))
+        st, cmds, _ = ls.step(st, facts(feats), NOW, plan)
+        self.assertEqual(st["status"], "stopped: every remaining issue waiting or skipped")
+        self.assertEqual([c["type"] for c in cmds], ["report"])
+
+    def test_a_stop_cancels_a_pending_launch(self):
+        plan = mkplan(((5, []),))
+        st, cmds, _ = ls.step(ls.new_state(plan, NOW), facts(), NOW, plan)
+        ff = cmds[0]
+        st, cmds, _ = ls.step(st, facts(base_ci="failed"), NOW, plan)
+        self.assertEqual(st["status"], "stopped: red base CI")
+        self.assertNotIn("ff", [c["type"] for c in st["outbox"]])
+        st, cmds, _ = ls.step(st, result(ff), NOW, plan)
+        self.assertEqual(cmds, [])
+        self.assertEqual(st["issues"]["5"]["status"], "todo")
+
+    def test_a_refused_rerun_waits_and_a_rollback_gets_no_second_rerun(self):
+        plan = mkplan(((5, []),))
+        st0 = running_state(plan, i5="ready-for-merge")
+
+        def feats(**kw):
+            return {"5": feature(base_prs=[pr(**kw)])}
+
+        st, cmds, _ = ls.step(st0, facts(feats(ci="failed")), NOW, plan)
+        st, cmds, _ = ls.step(st, result(cmds[0], ok=False, reason="403"), NOW, plan)
+        self.assertEqual(st["issues"]["5"]["status"], "waiting")
+        self.assertIn("rerun refused on a1: 403", st["issues"]["5"]["reason"])
+        st, cmds, _ = ls.step(st, facts(feats(ci="failed")), NOW, plan)
+        self.assertEqual(st["issues"]["5"]["status"], "waiting")
+        self.assertEqual([c["type"] for c in cmds], ["report"])
+        st, cmds, _ = ls.step(st0, facts(feats(ci="failed", run=None)), NOW, plan)
+        self.assertEqual(cmds, [])
+        self.assertIn("no run to rerun", st["issues"]["5"]["reason"])
+        st, cmds, _ = ls.step(st0, facts(feats(ci="failed")), NOW, plan)
+        st, _, _ = ls.step(st, result(cmds[0]), NOW, plan)
+        st, cmds, _ = ls.step(st, facts(feats(ci="failed", head="b2")), NOW, plan)
+        self.assertEqual([c["head"] for c in cmds], ["b2"])
+        st, cmds, _ = ls.step(st, facts(feats(ci="failed", head="a1")), NOW, plan)
+        self.assertEqual([c for c in cmds if c["type"] == "rerun"], [])
+
+
 class ActiveWorkTest(unittest.TestCase):
     def test_active_work_is_judged_by_facts(self):
         idle = task("pr-review")
@@ -334,6 +396,37 @@ class StoreTest(unittest.TestCase):
             with self.assertRaises(flowy_lead.LockHeld):
                 with flowy_lead.RunLock(self.rd):
                     pass
+        with flowy_lead.RunLock(self.rd):
+            pass
+
+
+    def test_a_death_between_the_state_and_the_log_loses_no_decision(self):
+        d = [{"ts": NOW, "issue": 5, "what": "a", "reason": "x", "by": "script"}]
+        real = flowy_lead._append_decisions
+        with mock.patch.object(flowy_lead, "_append_decisions", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                flowy_lead.save_state(self.rd, {"run": "r1", "n": 1}, d)
+        self.assertFalse((self.rd / "decisions.jsonl").exists())
+        flowy_lead.save_state(self.rd, {"run": "r1", "n": 2}, [])
+        lines = (self.rd / "decisions.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(x) for x in lines], d)
+        self.assertEqual(flowy_lead.load_state(self.rd), {"run": "r1", "n": 2})
+        flowy_lead.save_state(self.rd, {"run": "r1", "n": 3}, [])
+        self.assertEqual(len((self.rd / "decisions.jsonl").read_text().splitlines()), 1)
+        self.assertIs(real, flowy_lead._append_decisions.__class__ and real)
+
+    def test_a_planted_link_is_not_followed(self):
+        plan = self.rd / "plan.json"
+        plan.write_text("PLAN")
+        os.symlink(plan, self.rd / "state.json.tmp")
+        flowy_lead.save_state(self.rd, {"run": "r1"}, [])
+        self.assertEqual(plan.read_text(), "PLAN")
+        self.assertFalse((self.rd / "state.json").is_symlink())
+
+    def test_a_failed_lock_publication_frees_the_lock(self):
+        with mock.patch.object(flowy_lead, "write_atomic", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                flowy_lead.RunLock(self.rd).__enter__()
         with flowy_lead.RunLock(self.rd):
             pass
 

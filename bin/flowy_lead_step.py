@@ -28,7 +28,7 @@ FINISHED = ("done", "skipped")
 STARTED = ("starting", "planning", "running")
 TASK_DONE = ("merged", "released", "closed")
 LATER_STAGES = ("release-ready", "released", "closed")
-REVIVABLE = ("checkout", "ci")  # waits that end when a fact changes; they do not stop the run
+REVIVABLE = ("checkout",)  # a waiting checkout ends when the developer fixes it; it does not stop the run
 REMAINING = ("todo", "starting", "planning", "running", "ready-for-merge")
 
 
@@ -78,6 +78,8 @@ class _Ctx:
     def __init__(self, state, plan, now):
         self.st, self.plan, self.now = state, plan, now
         self.cmds, self.decs = [], []
+        self.prev = {n: i.get("reason") for n, i in state["issues"].items()
+                     if i.get("status") == "waiting" and i.get("wait") == "ci"}
 
     def decide(self, issue, what, reason):
         self.decs.append({"ts": self.now, "issue": issue, "what": what, "reason": reason, "by": "script"})
@@ -116,6 +118,11 @@ def _pop_outbox(ctx, cid):
 
 def _on_ff(ctx, cmd, ev):
     n = cmd["issue"]
+    if ctx.st["status"] != "running":  # the run stopped while the fast-forward was out: no session starts
+        ctx.st["issues"][str(n)].pop("intent", None)
+        if ctx.st["issues"][str(n)]["status"] == "starting":
+            ctx.set(n, "todo")
+        return
     if ev.get("ok"):
         ctx.emit("start", n)
     else:
@@ -135,7 +142,15 @@ def _on_start(ctx, cmd, ev):
 
 
 def _on_rerun(ctx, cmd, ev):
-    ctx.st["issues"][str(cmd["issue"])].pop("intent", None)
+    n = cmd["issue"]
+    ctx.st["issues"][str(n)].pop("intent", None)
+    rec = ctx.st["reruns"].setdefault(str(cmd["pr"]), {}).setdefault(cmd["head"], {"attempt": 1})
+    if ev.get("ok"):
+        rec["done"] = True
+        return
+    rec["refused"] = f"rerun refused on {cmd['head']}: {ev.get('reason', '')}"
+    if ctx.st["issues"][str(n)]["status"] in ("ready-for-merge", "waiting"):
+        ctx.set(n, "waiting", rec["refused"], wait="ci")
 
 
 def _on_report(ctx, cmd, ev):
@@ -166,12 +181,20 @@ def _ci_rule(ctx, n, feat):
         elif p.get("behind"):
             verdict = f"PR #{p['pr']} is behind {base} and needs an update"
         elif p.get("ci") == "failed":
-            rec = reruns.get(str(p["pr"]))
-            if rec is None or rec["head"] != p["head"]:
-                reruns[str(p["pr"])] = {"head": p["head"], "attempt": p.get("attempt", 1)}
-                ctx.emit("rerun", n, pr=p["pr"], run=p.get("run"), head=p["head"])
-            elif p.get("attempt", 1) > rec["attempt"]:
-                verdict = f"CI red after a rerun on {p['head']}"
+            head = p["head"]
+            seen = reruns.setdefault(str(p["pr"]), {})  # attempts by (PR, head) for the whole run
+            rec = seen.get(head)
+            if rec is None:
+                if p.get("run") is None:
+                    verdict = f"CI red on {head} and it has no run to rerun"
+                else:
+                    seen[head] = {"attempt": p.get("attempt", 1)}
+                    ctx.emit("rerun", n, pr=p["pr"], run=p["run"], head=head)
+            elif rec.get("refused"):
+                verdict = rec["refused"]
+            elif p.get("attempt", 1) > rec["attempt"] or (
+                    rec.get("done") and p.get("attempt", 1) == rec["attempt"]):
+                verdict = f"CI red after a rerun on {head}"
         if verdict:
             break
     if verdict:
@@ -207,9 +230,13 @@ def _update_issues(ctx, features):
 
 def _any_active(ctx, features):
     for n, iss in ctx.st["issues"].items():
-        if iss["status"] in FINISHED or iss["status"] == "todo":
+        if iss["status"] in FINISHED:
             continue
         feat = features.get(n)
+        if iss["status"] == "todo":  # a feature that already exists and works is active work, whoever made it
+            if feat is not None and active_work(feat):
+                return True
+            continue
         if feat is None:
             if iss["status"] in STARTED:
                 return True
@@ -241,6 +268,8 @@ def _blocked(ctx, n, seen=()):
     for d in entry.get("depends") or []:
         di = ctx.st["issues"][str(d)]
         if di["status"] == "waiting" and di.get("wait") not in REVIVABLE:
+            if di.get("wait") == "ci" and ctx.prev.get(str(d)) != di.get("reason"):
+                return False
             return True
         if d not in seen and _blocked(ctx, d, seen + (n,)):
             return True
@@ -250,6 +279,15 @@ def _blocked(ctx, n, seen=()):
 def _stop(ctx, status):
     ctx.st["status"] = status
     ctx.st["stopped"] = None if status == "done" else status
+    for cmd in list(ctx.st["outbox"]):  # no session starts after a stop
+        if cmd["type"] == "ff":
+            ctx.st["outbox"].remove(cmd)
+            iss = ctx.st["issues"][str(cmd["issue"])]
+            iss.pop("intent", None)
+            if iss["status"] == "starting":
+                ctx.set(cmd["issue"], "todo")
+        elif cmd["type"] == "start":
+            cmd["cancelled"] = True
     ctx.decide(None, f"run {status}", status)
     ctx.emit("report", None, status=status)
 
@@ -266,6 +304,8 @@ def _check_stop(ctx, facts, active):
         i = issues[str(entry["number"])]
         if i["status"] in REMAINING[1:] or (i["status"] == "waiting" and i.get("wait") in REVIVABLE):
             return None
+        if i["status"] == "waiting" and i.get("wait") == "ci" and ctx.prev.get(str(entry["number"])) != i.get("reason"):
+            return None  # a new CI wait gets one more poll: a new head ends it
         if i["status"] == "todo" and not _blocked(ctx, entry["number"]):
             return None
     return _stop(ctx, "stopped: every remaining issue waiting or skipped")
@@ -273,7 +313,8 @@ def _check_stop(ctx, facts, active):
 
 def _maybe_start(ctx, facts, active):
     issues = ctx.st["issues"]
-    if active or any(i["status"] == "starting" for i in issues.values()):
+    # the previous issue must be finished or waiting for the developer (a ready PR, a wait), never half-done
+    if active or any(i["status"] in STARTED for i in issues.values()):
         return
     if facts.get("cost", 0) >= ctx.plan["budget_usd"]:
         return
