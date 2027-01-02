@@ -139,6 +139,7 @@ class Loop:
         self.sleep, self.poll, self.hook, self.inspect = sleep, poll, hook, inspect
         self.lock_fd = None
         self.need = need  # the need-session fact, None (off) or _CONFIG (read at first use)
+        self.merge_logged = False
         self.refused = set()  # ids of timer inputs that step refused: never written again by this process
         self.pr_poll = self.read_pr_poll() if pr_poll is _CONFIG else pr_poll  # seconds between the polls of the open task PRs, or None
 
@@ -156,6 +157,27 @@ class Loop:
         except ConfigError as exc:
             self.ctx.log(f"{key}: {exc}; using {flowy_step.DEFAULT_PR_POLL}")
             return flowy_step.DEFAULT_PR_POLL
+
+    def merge_fact(self, state):
+        """`coordinator.merge_task_prs`, read for each step (a change applies at the next one) and only while a task
+        waits in PR review; a bad or unreadable value is False, logged once per process. Never saved."""
+        if not any(isinstance(t, dict) and t.get("stage") == "pr-review" and type(t.get("pr")) is int
+                   for t in (state.get("tasks") or {}).values()):
+            return False
+        key = "coordinator.merge_task_prs"
+        ws = self.fdir.parent.parent if self.fdir.parent.name == "features" else None
+        if ws is not None and not (ws / "flowy.yaml").is_file():
+            ws = None
+        try:
+            value = flowy_config.get(key, ws)
+            if type(value) is not bool:
+                raise ConfigError(f"{key} must be true or false")
+            return value
+        except ConfigError as exc:
+            if not self.merge_logged:
+                self.merge_logged = True
+                self.ctx.log(f"{key}: {exc}; merging is off")
+            return False
 
     def need_fact(self):
         """`coordinator.need_session`: `{on, timeout}` or `{on: False, why}`; never saved."""
@@ -294,8 +316,10 @@ class Loop:
             out[str(n)] = self.fact_of(raw)
         return out
 
-    def planned(self, state, plans):
-        coord = dict(state.get("coordinator") or {}, plans=plans, need_session=self.need_fact())
+    def planned(self, state, plans, merge=False):
+        """`merge`: read `coordinator.merge_task_prs` (each step; the recovery only arms timers and runs no merge)."""
+        coord = dict(state.get("coordinator") or {}, plans=plans, need_session=self.need_fact(),
+                     merge_task_prs=self.merge_fact(state) if merge else False)
         if self.pr_poll is not None:
             coord["pr_poll"] = self.pr_poll
         return dict(state, coordinator=coord)
@@ -303,10 +327,10 @@ class Loop:
     @staticmethod
     def unplanned(state):
         coord = state.get("coordinator")
-        if not isinstance(coord, dict) or not ({"plans", "pr_poll", "need_session"} & set(coord)):
+        if not isinstance(coord, dict) or not ({"plans", "pr_poll", "need_session", "merge_task_prs"} & set(coord)):
             return state
         return dict(state, coordinator={k: v for k, v in coord.items()
-                                        if k not in ("plans", "pr_poll", "need_session")})
+                                        if k not in ("plans", "pr_poll", "need_session", "merge_task_prs")})
 
     def write_plan(self, path, base, new):
         """Replace `path` (which held `base` when it was read) by `new`, and never a concurrent save: the file is moved
@@ -565,7 +589,7 @@ class Loop:
             plans = self.plans(state)
             priced = self.priced(state, event)
             writes = self.prepare(priced, event, plans)  # nothing is written before the step accepted the input
-            new, _ = flowy_step.step(self.planned(priced, plans), event, self.clock(), events=events)
+            new, _ = flowy_step.step(self.planned(priced, plans, merge=True), event, self.clock(), events=events)
             new = self.unplanned(new)
             self.apply(writes)
         except Exception as exc:  # whatever one input does, the loop goes on (AC-4)

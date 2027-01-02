@@ -22,6 +22,15 @@ the action's timeout; a `wake` is consumed when it fires; a recurring `pr-poll` 
 `coordinator.pr_poll` seconds (a fact the loop hands over and never saves), one `poll-pr` per open task PR; its firings
 are not kept in `seen`, the `due` of the input must match the stored timer). `due_inputs` turns due timers into `timer` inputs (id `timer-<timer id>-<digits of its due time>`, so a re-added timer fires again).
 
+Merge of task PRs (ADR 0084). With the fact `coordinator.merge_task_prs` (true; the loop hands it over, never saved)
+every input ends by emitting one `merge-pr` command per task that qualifies: the stored PR observation is open, its
+base is the feature `branch`, it is not `changes requested`, CI passed, no unresolved thread; the flow is `done`
+at stage `pr-review` with no open finding recorded at its end (`task.finished`, of this attempt) and no review
+limit stop (`task.review_limit`); no request or need of the task is open, and the task is not held by a close
+(`coordinator.closing`). A missing or mistyped fact means no merge. `task.merge.head` is the last head tried and
+`task.merge_tried` every head tried: one attempt per head commit. The rule runs in `_after` before `_schedule` (the
+plan said after): an open request the scheduler would close must still refuse the merge of this input.
+
 Errors. A rejected input raises ValueError (the loop moves it to inbox/rejected/): garbage, an unknown task, a
 request that is malformed or does not apply. A *task level* fault does not raise, it blocks that one task (AC-4):
 a stored flow that does not pass `flowy_flow.check` (`TaskError`), and any ValueError while a scheduled start or
@@ -235,9 +244,20 @@ def _decide(run, n, task, event):
     new["config"] = config
     if new["step"] in ("blocked", "failed"):
         new["before"] = flow
+    _record_end(task, event, new)
     new["last"] = {"event": event["id"], "step": new["step"], "actions": [a["id"] for a in actions]}
     run.commit(n, task, stored, new, actions, skip=event["action"])
     return valid
+
+
+def _record_end(task, event, new):
+    """What the merge rule needs of the end of a flow (ADR 0084): the open findings and a stop at the review limit."""
+    if event.get("type") == "final-checked" and new.get("step") == "done":
+        found = [f.get("id") for f in new.get("unresolved") or []
+                 if isinstance(f, dict) and f.get("severity") in ("critical", "major")]
+        task["finished"] = {"attempt": task.get("attempt", 0), "open": sorted(str(i) for i in found)}
+    elif new.get("step") in ("blocked", "failed") and str(new.get("reason", "")).startswith("review limit"):
+        task["review_limit"] = True
 
 
 def _flow_event(run, n, typ, action, data):
@@ -1208,6 +1228,12 @@ def _on_pr_state(run):
     n = inp["task"]
     task = run.task(n)
     obs = {k: data[k] for k in ("head", "state", "ci", "unresolved")}
+    for key, ok in (("base", _text), ("draft", lambda v: type(v) is bool),
+                    ("review", lambda v: isinstance(v, str) and len(v) <= 40)):
+        if key in data:
+            if not ok(data[key]):
+                _reject(f"pr-state {key} is not usable")
+            obs[key] = data[key]
     if (task.get("pr") != data["pr"] or task.get("stage") in TERMINAL or task.get("pr_state") == obs
             or inp.get("attempt", task.get("attempt", 0)) != task.get("attempt", 0)):
         return  # another PR, a task that ended, an attempt that is not the task's, or nothing new
@@ -1235,6 +1261,55 @@ def _apply_pr_state(run, n, task, pr):
         task.update(stage="failed", note=f"PR #{pr} closed unmerged")
         run.need(n, {"id": f"stop-{n}-a{task.get('attempt', 0)}", "task": n, "since": run.now,
                      "text": f"task {n} failed: PR #{pr} closed unmerged"})
+
+
+def _merge_refusal(state, n):
+    """Why task n's PR is not merged now, or None when every condition holds (ADR 0084; a missing fact refuses)."""
+    coord = state.get("coordinator")
+    task = (state.get("tasks") or {}).get(n)
+    if not (isinstance(coord, dict) and coord.get("merge_task_prs") is True and isinstance(task, dict)):
+        return "merging is off"
+    branch, obs = state.get("branch"), task.get("pr_state")
+    if not (_text(branch) and isinstance(obs, dict)):
+        return "no feature branch or no PR observation"
+    if not (obs.get("state") == "open" and obs.get("base") == branch and type(obs.get("draft")) is bool
+            and isinstance(obs.get("review"), str) and obs["review"] != "CHANGES_REQUESTED"
+            and obs.get("ci") == "passed" and obs.get("unresolved") == 0 and _text(obs.get("head"))):
+        return "the PR is not ready to merge"
+    if str(n) in _closing(state):
+        return "the task is being closed"
+    flow = _active(task)
+    attempt = task.get("attempt")
+    if not (flow is not None and flow.get("step") == "done" and flow.get("open") == [] and task.get("stage") == "pr-review"
+            and type(task.get("pr")) is int and type(attempt) is int and type(flow.get("attempt")) is int):
+        return "the flow is not done"
+    if any(r.get("status") == "open" and isinstance(r.get("payload"), dict) and str(r["payload"].get("task")) == str(n)
+           for r in state.get("requests") or [] if isinstance(r, dict)):
+        return "a request of the task is open"
+    if any(isinstance(x, dict) and str(x.get("task")) == str(n) for x in state.get("needs") or []):
+        return "a need of the task is open"
+    fin = task.get("finished")
+    if not (isinstance(fin, dict) and type(fin.get("attempt")) is int and fin["attempt"] == attempt
+            and fin.get("open") == []):
+        return "the review left open findings or is not recorded"
+    if task.get("review_limit"):
+        return "the review stopped at its round limit"
+    tried, heads = task.get("merge"), task.get("merge_tried")
+    if (isinstance(tried, dict) and tried.get("head") == obs["head"]) or (
+            isinstance(heads, list) and obs["head"] in heads):
+        return "a merge of this head was tried"
+    return None
+
+
+def _merge_ready_tasks(run):
+    for n in _numbers(run.state.get("tasks") or {}):
+        if _merge_refusal(run.state, n) is None:
+            task = run.task(n)
+            head = task["pr_state"]["head"]
+            run.command("merge-pr", n, pr=task["pr"], head=head, base=run.state["branch"])
+            task["merge"] = {"head": head, "ts": run.now}
+            tried = task.get("merge_tried")  # every head ever tried: a return to an older head is not tried again
+            task["merge_tried"] = (tried if isinstance(tried, list) else []) + [head]
 
 
 def _on_timer(run):
@@ -1932,6 +2007,7 @@ def _after(run):
     _apply_needs(run)
     _apply_stop_answers(run)
     before = _open_need_requests(run.state)
+    _merge_ready_tasks(run)  # before the scheduler closes a request of the task: an open request refuses
     if not run.no_schedule:
         _schedule(run)
     _refused_retries(run, before)

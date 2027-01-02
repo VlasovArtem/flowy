@@ -212,6 +212,25 @@ class ExecAgentTest(CommandsCase):
         self.assertEqual(build.call_args.args[1:3], ("1", {"id": ACTION, "kind": "check", "status": "pending",
                                                           "timeout": 1800, "name": "lint"}))
 
+    def test_the_final_action_records_the_head(self):
+        self.write_state("final")
+        spec = {"argv": ["step", "final"], "cwd": str(self.fdir)}
+        head = self.fdir / "tasks" / "1" / ".run" / "final-a1.head"
+        with mock.patch.object(flowy_tick_spec, "build_spec", return_value=spec):
+            with mock.patch.object(flowy_commands, "worktree_head", return_value="h1"):
+                argv, _, _ = flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+            self.assertEqual(argv, ["step", "final"])
+            self.assertTrue(head.is_file())
+            self.assertEqual(head.read_text().strip(), "h1")
+            with mock.patch.object(flowy_commands, "worktree_head", return_value=None):
+                argv, _, _ = flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+            self.assertEqual(argv, ["step", "final"])
+            self.assertFalse(head.exists())
+            self.write_state("check")
+            with mock.patch.object(flowy_commands, "worktree_head", return_value="h1"):
+                flowy_commands.prepare_agent(self.fdir, "1", ACTION)
+            self.assertFalse(head.exists())
+
     def test_a_spec_that_cannot_be_built_exits_non_zero_with_a_message(self):
         self.write_state("implement")
         with mock.patch.object(flowy_tick_spec, "build_spec", side_effect=ValueError("no worktree recorded for the task")), \
@@ -442,6 +461,54 @@ class BackgroundCommandTest(CommandsCase):
                 flowy_commands.run(dict(cmd, id="i.c0", type="poll-pr"), self.ctx, state())
         self.assertEqual(self.runner.started, [])
         self.assertEqual(len(self.lines), 4)
+
+    def test_merge_pr_starts_one_counted_helper(self):
+        cmd = {"id": "i.c3", "type": "merge-pr", "task": "1", "pr": 7, "head": "h1", "base": "epic/x"}
+        cmd["head"] = "abc1234"
+        flowy_commands.run(cmd, self.ctx, state())
+        self.assertEqual([s["argv"] for s in self.runner.started],
+                         [HELPER + ["merge-pr", str(self.fdir), "1", "7", "abc1234", "epic/x"]])
+        self.assertEqual(self.runner.started[0]["log"], str(self.fdir / "tasks" / "1" / ".run" / "merge.log"))
+        self.assertEqual(flowy_commands.helper_of(self.runner.started[0]["argv"]), "merge-pr")
+        self.assertEqual(self.lines, [])
+        self.runner.started.clear()
+        for bad in ({"head": ""}, {"head": "xyz"}, {"pr": 0}, {"task": "../x"}, {"base": "a b"}, {"base": ""}):
+            with self.subTest(bad):
+                flowy_commands.run(dict(cmd, **bad), self.ctx, state())
+        self.assertEqual(self.runner.started, [])
+        self.assertEqual(len(self.lines), 6)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(flowy_commands.main(["merge-pr"]), 2)
+            self.assertEqual(flowy_commands.main(["merge-pr", str(self.fdir), "1", "7"]), 2)
+
+    def test_a_replayed_merge_pr_starts_no_second_helper_for_the_same_head(self):
+        cmd = {"id": "i.c3", "type": "merge-pr", "task": "1", "pr": 7, "head": "abc1234", "base": "epic/x"}
+        flowy_commands.run(cmd, self.ctx, state())
+        flowy_commands.run(dict(cmd, id="i.c4"), self.ctx, state())
+        self.assertEqual(len(self.runner.started), 1)
+        flowy_commands.run(dict(cmd, id="i.c5", head="abc1235"), self.ctx, state())
+        self.assertEqual(len(self.runner.started), 2)
+
+    def test_a_merge_pr_that_cannot_start_leaves_no_marker(self):
+        cmd = {"id": "i.c3", "type": "merge-pr", "task": "1", "pr": 7, "head": "abc1234", "base": "epic/x"}
+        self.runner.fail = OSError("no fork")
+        flowy_commands.run(cmd, self.ctx, state())
+        self.assertEqual(len(self.lines), 1)
+        self.assertFalse((self.fdir / "tasks" / "1" / ".run" / "merge-7-abc1234.launch").exists())
+        self.runner.fail = None
+        flowy_commands.run(dict(cmd, id="i.c4"), self.ctx, state())
+        self.assertEqual(len(self.runner.started), 1)
+
+    def test_the_merge_pr_cli_claims_the_head(self):
+        import flowy_merge
+        seen = []
+
+        def fake_run(*args, claim=None, **kwargs):
+            seen.append(claim)
+            return 0
+        with mock.patch.object(flowy_merge, "run", fake_run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(flowy_commands.main(["merge-pr", str(self.fdir), "1", "7", "abc1234", "epic/x"]), 0)
+        self.assertTrue(callable(seen[0]))
 
     def test_feature_pr_starts_the_detached_helper(self):
         flowy_commands.run({"id": "i.c1", "type": "feature-pr", "task": "1"}, self.ctx, state())
@@ -811,7 +878,8 @@ class BackgroundCommandTest(CommandsCase):
 
 def view(**over):
     base = {"state": "OPEN", "mergedAt": None, "headRefOid": "h1", "updatedAt": "2026-12-27T10:00:00Z",
-            "url": "https://github.com/o/r/pull/7", "statusCheckRollup": []}
+            "url": "https://github.com/o/r/pull/7", "statusCheckRollup": [],
+            "baseRefName": "epic/x", "isDraft": True, "reviewDecision": ""}
     return dict(base, **over)
 
 
@@ -901,13 +969,33 @@ class ObservationTest(unittest.TestCase):
         self.assertNotEqual(self.obs_id(headRefOid="h2"), a)
         self.assertNotEqual(flowy_commands.obs_id("3", 7, flowy_commands.observe(view(), 1)), a)
 
+    def test_the_view_reads_base_draft_and_review_decision(self):
+        obs = flowy_commands.observe(view(baseRefName="epic/x", isDraft=True, reviewDecision="CHANGES_REQUESTED"), 0)
+        self.assertEqual((obs.get("base"), obs.get("draft"), obs.get("review")), ("epic/x", True, "CHANGES_REQUESTED"))
+        self.assertIn("baseRefName,isDraft,reviewDecision", flowy_commands.VIEW_FIELDS)
+        ids = {flowy_commands.obs_id("3", 7, flowy_commands.observe(view(**over), 0))
+               for over in ({}, {"baseRefName": "main"}, {"isDraft": False}, {"reviewDecision": "APPROVED"})}
+        self.assertEqual(len(ids), 4)
+        for name, over in (("no base", {"baseRefName": None}), ("empty base", {"baseRefName": ""}),
+                           ("draft not a bool", {"isDraft": "yes"}), ("review not a str", {"reviewDecision": 3})):
+            with self.subTest(name):
+                obs = flowy_commands.observe(view(**over), 0)
+                key = {"no base": "base", "empty base": "base", "draft not a bool": "draft",
+                       "review not a str": "review"}[name]
+                self.assertNotIn(key, obs)
+        bare = view()
+        del bare["baseRefName"]
+        self.assertNotIn("base", flowy_commands.observe(bare, 0))
+        self.assertEqual(flowy_commands.observe(view(reviewDecision=""), 0).get("review"), "")
+
     def test_the_input_is_a_valid_pr_state_envelope(self):
         obs = flowy_commands.observe(view(statusCheckRollup=[run_("lint", "FAILURE")]), 1)
         event = flowy_commands.pr_input("f", "3", 2, 7, obs, NOW)
         self.assertEqual(event["id"], flowy_commands.obs_id("3", 7, obs))
         self.assertEqual({k: event[k] for k in ("v", "type", "feature", "task", "attempt", "ts")},
                          {"v": "coord-1", "type": "pr-state", "feature": "f", "task": "3", "attempt": 2, "ts": NOW})
-        self.assertEqual(event["data"], {"pr": 7, "state": "open", "head": "h1", "ci": "failed", "unresolved": 1})
+        self.assertEqual(event["data"], {"pr": 7, "state": "open", "head": "h1", "ci": "failed", "unresolved": 1,
+                                         "base": "epic/x", "draft": True, "review": ""})
         flowy_inbox.check(event, "f")
 
 
@@ -949,10 +1037,13 @@ class PollTest(CommandsCase):
         self.assertEqual(len(files), 1)
         event = json.loads((self.fdir / "inbox" / files[0]).read_text())
         self.assertEqual((event["type"], event["task"], event["attempt"], event["feature"]), ("pr-state", "3", 2, "f"))
-        self.assertEqual(event["data"], {"pr": 7, "state": "open", "head": "h1", "ci": "failed", "unresolved": 1})
+        self.assertEqual(event["data"], {"pr": 7, "state": "open", "head": "h1", "ci": "failed", "unresolved": 1,
+                                         "base": "epic/x", "draft": True, "review": ""})
         self.assertEqual(written, event["id"])
         view_call = gh.calls[0]
         self.assertEqual(view_call["args"][:3], ["pr", "view", "7"])
+        self.assertEqual(view_call["args"][3:], ["--json", flowy_commands.VIEW_FIELDS])
+        self.assertIn("baseRefName,isDraft,reviewDecision", flowy_commands.VIEW_FIELDS)
         self.assertEqual(view_call["cwd"], str(self.repo))
         self.assertGreater(view_call["timeout"], 0)
 

@@ -1200,6 +1200,146 @@ class PrStateTest(unittest.TestCase):
                 step(done_state(), event, NOW)
 
 
+def merge_input(id_, head="h1", **over):
+    data = dict(pr=44, state="open", head=head, ci="passed", unresolved=0, base="epic/x", draft=True, review="")
+    data.update(over)
+    event = inp("pr-state", id_, **{k: v for k, v in data.items() if v is not ...})
+    return event
+
+
+def merge_state(**task):
+    state = done_state(finished={"attempt": 1, "open": []}, **task)
+    state["branch"] = "epic/x"
+    state["coordinator"]["merge_task_prs"] = True
+    return state
+
+
+def merges(commands):
+    return [{k: c[k] for k in ("task", "pr", "head", "base")} for c in kinds(commands, "merge-pr")]
+
+
+class MergeRuleTest(unittest.TestCase):
+    def test_a_qualifying_pr_gets_one_merge_command_per_head(self):
+        first = merge_input("pr-1-44-aa")
+        state, commands = step(merge_state(), first, NOW)
+        self.assertEqual(merges(commands), [{"task": "1", "pr": 44, "head": "h1", "base": "epic/x"}])
+        self.assertEqual(state["tasks"]["1"]["merge"], {"head": "h1", "ts": NOW})
+        again, commands = step(state, merge_input("pr-1-44-bb"), NOW)  # a CI rerun on the same head
+        self.assertEqual(merges(commands), [])
+        newer, commands = step(again, merge_input("pr-1-44-cc", head="h2"), NOW)
+        self.assertEqual(merges(commands), [{"task": "1", "pr": 44, "head": "h2", "base": "epic/x"}])
+        _, commands = step(newer, first, NOW)  # a replay of the first input
+        self.assertEqual(merges(commands), [])
+
+    def test_each_missing_fact_or_condition_means_no_merge(self):
+        def setting(value):
+            def edit(state):
+                if value is ...:
+                    del state["coordinator"]["merge_task_prs"]
+                else:
+                    state["coordinator"]["merge_task_prs"] = value
+            return edit
+
+        def flow(**over):
+            return lambda state: state["tasks"]["1"]["flow"].update(over)
+
+        def task_field(**over):
+            return lambda state: state["tasks"]["1"].update(over)
+
+        def add(key, value):
+            return lambda state: state.setdefault(key, []).append(value)
+
+        def req(kind, **payload):
+            return add("requests", {"id": "r9", "kind": kind, "payload": dict(task=1, **payload), "status": "open",
+                                    "since": NOW})
+
+        def drop_finished(state):
+            del state["tasks"]["1"]["finished"]
+
+        open_action = {"id": "x.0", "kind": "check", "name": "lint", "status": "started", "timeout": 30}
+        cases = [("setting false", setting(False), {}), ("setting absent", setting(...), {}),
+                 ("no feature branch", lambda s: s.update(branch=""), {}),
+                 ("base is main", lambda s: None, {"base": "main"}),
+                 ("base missing", lambda s: None, {"base": ...}), ("draft missing", lambda s: None, {"draft": ...}),
+                 ("review missing", lambda s: None, {"review": ...}),
+                 ("flow not done", flow(step="blocked", reason="x"), {}), ("stage", task_field(stage="in-progress"), {}),
+                 ("open action", flow(open=[open_action]), {}),
+                 ("open start-task", req("start-task"), {}), ("open retry", req("retry"), {}),
+                 ("open pr round", req("start-task", pr_round={"round": 1}), {}),
+                 ("need of the task", add("needs", {"id": "stop-1-a1", "task": "1", "since": NOW, "text": "x",
+                                                    "reply": "board", "options": []}), {}),
+                 ("ci pending", lambda s: None, {"ci": "pending"}), ("ci failed", lambda s: None, {"ci": "failed"}),
+                 ("ci none", lambda s: None, {"ci": "none"}), ("unresolved", lambda s: None, {"unresolved": 1}),
+                 ("changes requested", lambda s: None, {"review": "CHANGES_REQUESTED"}),
+                 ("finished missing", drop_finished, {}),
+                 ("finished of another attempt", task_field(finished={"attempt": 2, "open": []}), {}),
+                 ("finished with an open finding", task_field(finished={"attempt": 1, "open": ["F1"]}), {}),
+                 ("review limit", task_field(review_limit=True), {}),
+                 ("closed", lambda s: None, {"state": "closed"})]
+        for name, edit, over in cases:
+            with self.subTest(name):
+                state = merge_state()
+                edit(state)
+                new, commands = step(state, merge_input("pr-1-44-aa", **over), NOW)
+                self.assertEqual(merges(commands), [])
+                self.assertNotIn("merge", new["tasks"]["1"])
+        for key, bad in (("base", ""), ("base", 3), ("draft", "yes"), ("review", 1), ("review", "x" * 41)):
+            with self.subTest(bad=key), self.assertRaises(ValueError):
+                step(merge_state(), merge_input("pr-1-44-aa", **{key: bad}), NOW)
+        new, _ = step(done_state(), merge_input("pr-1-44-aa", base=..., draft=..., review=...), NOW)
+        self.assertEqual(new["tasks"]["1"]["pr_state"], {"head": "h1", "state": "open", "ci": "passed", "unresolved": 0})
+
+    def test_a_task_held_by_a_close_is_not_merged(self):
+        state = merge_state()
+        state["coordinator"]["closing"] = {"1": {"since": NOW, "stopped": False}}
+        new, commands = step(state, merge_input("pr-1-44-aa"), NOW)
+        self.assertEqual(merges(commands), [])
+        self.assertNotIn("merge", new["tasks"]["1"])
+
+    def test_a_flow_or_record_without_strict_values_is_not_merged(self):
+        def edit(fn):
+            state = merge_state()
+            fn(state["tasks"]["1"])
+            return state
+        cases = {"open missing": lambda t: t["flow"].pop("open"),
+                 "flow attempt bool": lambda t: t["flow"].update(attempt=True) or t.update(attempt=1),
+                 "finished attempt bool": lambda t: t.update(finished={"attempt": True, "open": []}),
+                 "finished open false": lambda t: t.update(finished={"attempt": 1, "open": False})}
+        for name, fn in cases.items():
+            with self.subTest(name):
+                _, commands = step(edit(fn), merge_input("pr-1-44-aa"), NOW)
+                self.assertEqual(merges(commands), [])
+
+    def test_a_head_tried_once_is_not_tried_again_after_another_head(self):
+        state, commands = step(merge_state(), merge_input("pr-1-44-aa"), NOW)
+        state, _ = step(state, merge_input("pr-1-44-bb", head="h2"), NOW)
+        state, commands = step(state, merge_input("pr-1-44-cc", head="h1"), NOW)  # back to h1, another updatedAt
+        self.assertEqual([c for c in merges(commands) if c["head"] == "h1"], [])
+        self.assertEqual(state["tasks"]["1"]["merge_tried"], ["h1", "h2"])
+
+    def test_the_flow_end_records_open_findings_and_the_review_limit(self):
+        major = {"id": "M1", "severity": "major", "status": "accepted"}
+        minor = {"id": "m1", "severity": "minor", "status": "accepted"}
+        final = {"feature": "f", "task": "1", "attempt": 1, "step": "final", "count": 3, "pr": 44,
+                 "unresolved": [major, minor],
+                 "open": [{"id": "f.0", "kind": "final", "status": "started", "timeout": 30}]}
+        state = state_with(final, 1, "implementation")
+        new, _ = step(state, result("r2", "f.0", "final-checked", ok=True), NOW)
+        self.assertEqual(new["tasks"]["1"].get("finished"), {"attempt": 1, "open": ["M1"]})
+        want, _ = flowy_flow.decide(deepcopy(final), {"v": "1.1", "id": "r2.0", "feature": "f", "task": "1",
+                                                      "attempt": 1, "type": "final-checked",
+                                                      "producer": {"role": "coordinator"}, "ts": NOW,
+                                                      "action": "f.0", "data": {"ok": True}}, CONFIG)
+        self.assertEqual(flow_of(new)["step"], want["step"])
+        fix = {"feature": "f", "task": "1", "attempt": 1, "step": "fix", "count": 3, "reviewed": True,
+               "open": [{"id": "x.0", "kind": "fix", "status": "started", "timeout": 30, "issues": [major]}]}
+        stopped, _ = step(state_with(fix, 1, "implementation"), result("r3", "x.0", "fixed", unresolved=["M1"]), NOW)
+        self.assertTrue(flow_of(stopped)["reason"].startswith("review limit"))
+        self.assertIs(stopped["tasks"]["1"].get("review_limit"), True)
+        back, _ = step(stopped, request("req-9", "retry", task=1), NOW)
+        self.assertIs(back["tasks"]["1"].get("review_limit"), True)
+
+
 class StateChangeTest(unittest.TestCase):
     def test_need_answer_and_done(self):
         need = {"id": "q-1", "text": "which db?", "task": "1", "options": ["a", "b"], "reply": "board",

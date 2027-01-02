@@ -21,6 +21,9 @@ reports through the inbox). Tests pass a fake runner.
   poll-pr   start `python -I flowy_commands.py poll-pr <feature dir> <task> <pr>` and forget it. The helper runs
             `gh` with a time limit and writes one `pr-state` input; on any failure it writes nothing, logs one line and
             exits 1, and the next poll retries (docs/coordinator.md section 4).
+  merge-pr  start `python -I flowy_commands.py merge-pr <feature dir> <task> <pr> <head> <base>` (bin/flowy_merge.py)
+            and forget it: it re-checks the PR live, marks it ready and squash-merges it (`coordinator.merge_task_prs`,
+            ADR 0084); a failure is one notification, and the merged state arrives as a `pr-state` input.
   need-session   start `python -I flowy_commands.py need-session <feature dir> <task> <need> <since> <timeout>` and
             forget it: one read-only orchestrator session for one stop raise (bin/flowy_need.py); it writes one
             `need-result` input.
@@ -62,10 +65,12 @@ import flowy_statefile  # noqa: E402
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # the names flowy-exec accepts for a task and an action
 EXEC = BIN / "flowy-exec"
+HEAD_RE = re.compile(r"[0-9a-f]{7,64}")
+BASE_RE = re.compile(r"[^\s]{1,200}")
 
 
 def helper_of(argv):
-    """`poll-pr`, `feature-pr`, `close-session`, `need-session`, `cleanup`, `wrapup` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
+    """`poll-pr`, `merge-pr`, `feature-pr`, `close-session`, `need-session`, `cleanup`, `wrapup` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
     argv = [str(a) for a in argv]
     return argv[3] if len(argv) > 3 and argv[2].endswith("flowy_commands.py") else None
 
@@ -183,6 +188,8 @@ def prepare_agent(fdir, n, action_id):
         if entry.get("kind") == "pr-fix":
             raise flowy_pr_round.RoundError(str(exc)) from None
         raise
+    if entry.get("kind") == "final":
+        record_head(fdir, n, flow.get("attempt"), task.get("worktree") or spec.get("cwd"))
     if "argv" in spec:
         return spec["argv"], dict(os.environ), spec["cwd"]
     action = load_action()
@@ -194,6 +201,34 @@ def prepare_agent(fdir, n, action_id):
     argv, session = action.launch_line(held, spec, env, True)
     action.ledger(fdir, n, held, spec, session, False)
     return argv, env, spec["cwd"]
+
+
+def worktree_head(path):
+    """The commit sha at HEAD of the worktree `path`, or None (any error)."""
+    try:
+        r = subprocess.run(["git", "-C", os.path.expanduser(str(path)), "rev-parse", "--verify", "HEAD"],
+                           capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    sha = r.stdout.strip()
+    return sha if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{7,64}", sha) else None
+
+
+def record_head(fdir, n, attempt, path):
+    """Write `tasks/<n>/.run/final-a<attempt>.head`: the head the flow finishes with (the final step commits nothing).
+    Without a readable head a stale file is removed. Never raises."""
+    target = pathlib.Path(fdir) / "tasks" / n / ".run" / f"final-a{attempt}.head"
+    try:
+        sha = worktree_head(path) if path else None
+        if sha is None:
+            target.unlink(missing_ok=True)
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(sha + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
 
 
 def exec_agent(fdir, n, action_id):
@@ -392,9 +427,9 @@ PR_STATES = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}
 OK_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 RUN_RE = re.compile(r"/actions/runs/([0-9]+)")
 PR_URL_RE = re.compile(r"https://([^/\s]+)/([^/\s]+)/([^/\s]+)/pull/([0-9]+)")
-VIEW_FIELDS = "state,mergedAt,headRefOid,updatedAt,url,statusCheckRollup"
+VIEW_FIELDS = "state,mergedAt,headRefOid,updatedAt,url,statusCheckRollup,baseRefName,isDraft,reviewDecision"
 THREADS_QUERY = ("query($o:String!,$n:String!,$p:Int!,$c:String){repository(owner:$o,name:$n){pullRequest(number:$p){"
-                 "reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}")
+                 "baseRefName reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}")
 
 
 def ci_of(rollup):
@@ -436,19 +471,27 @@ def observe(view, unresolved):
     if state is None or not (isinstance(head, str) and head):
         raise PollError("gh pr view: no usable state or head")
     ci, run = ci_of(view.get("statusCheckRollup", []))
-    return {"state": state, "head": head, "ci": ci, "unresolved": unresolved,
-            "updated": str(view.get("updatedAt") or ""), "run": run}
+    obs = {"state": state, "head": head, "ci": ci, "unresolved": unresolved,
+           "updated": str(view.get("updatedAt") or ""), "run": run}
+    if isinstance(view.get("baseRefName"), str) and view["baseRefName"]:
+        obs["base"] = view["baseRefName"]
+    if type(view.get("isDraft")) is bool:
+        obs["draft"] = view["isDraft"]
+    if isinstance(view.get("reviewDecision"), str):
+        obs["review"] = view["reviewDecision"]
+    return obs
 
 
 def obs_id(task, pr, obs):
     """`pr-<task>-<pr>-<obs>` of docs/coordinator.md section 2."""
     parts = [obs["head"], obs["state"], obs["ci"], obs["unresolved"], obs["updated"], obs["run"]]
+    parts += [obs[k] for k in ("base", "draft", "review") if k in obs]  # an old observation keeps its id
     digest = hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()[:16]
     return f"pr-{task}-{pr}-{digest}"
 
 
 def pr_input(feature, task, attempt, pr, obs, ts):
-    data = {"pr": pr, **{k: obs[k] for k in ("state", "head", "ci", "unresolved")}}
+    data = {"pr": pr, **{k: obs[k] for k in ("state", "head", "ci", "unresolved", "base", "draft", "review") if k in obs}}
     return {"v": flowy_inbox.VERSION, "id": obs_id(task, pr, obs), "type": "pr-state", "feature": feature,
             "task": str(task), "attempt": attempt, "ts": ts, "data": data}
 
@@ -523,6 +566,29 @@ def ask(gh, args, cwd, timeout, what):
         raise PollError(f"{what}: the answer is not JSON") from None
 
 
+def unresolved_of(gh, view, repo, timeout, pr, bases=None):
+    """The unresolved review threads of an open PR view (0 for one that is not open). `bases`, a list, gets the
+    `baseRefName` of each answered page (None when an answer has none), so a caller can check the base last."""
+    if not (isinstance(view, dict) and view.get("state") == "OPEN" and not view.get("mergedAt")):
+        return 0
+    found = PR_URL_RE.fullmatch(str(view.get("url") or ""))
+    if not found:
+        raise PollError(f"gh pr view {pr}: no url")
+    host, owner, name, number = found.groups()
+
+    def page(cursor):
+        args = ["api", "graphql", "--hostname", host, "-f", f"query={THREADS_QUERY}", "-f", f"o={owner}",
+                "-f", f"n={name}", "-F", f"p={number}"] + (["-f", f"c={cursor}"] if cursor else [])
+        answer = ask(gh, args, repo, timeout, f"gh api graphql {pr}")
+        if bases is not None:
+            try:
+                bases.append(answer["data"]["repository"]["pullRequest"].get("baseRefName"))
+            except (KeyError, TypeError, AttributeError):
+                bases.append(None)
+        return answer
+    return count_unresolved(page)
+
+
 def poll(fdir, n, pr, gh, now=None):
     """Read the pull request with gh and write one `pr-state` input. Returns the input id. Raises PollError, and
     writes nothing, when gh fails, times out or answers with something that is not understood; the state file is
@@ -541,17 +607,7 @@ def poll(fdir, n, pr, gh, now=None):
         raise PollError(f"repo {repo!r} is not an existing directory")
     timeout = gh_timeout()
     view = ask(gh, ["pr", "view", str(pr), "--json", VIEW_FIELDS], repo, timeout, f"gh pr view {pr}")
-    unresolved = 0
-    if isinstance(view, dict) and view.get("state") == "OPEN" and not view.get("mergedAt"):
-        found = PR_URL_RE.fullmatch(str(view.get("url") or ""))
-        if not found:
-            raise PollError(f"gh pr view {pr}: no url")
-        host, owner, name, number = found.groups()
-        def page(cursor):
-            args = ["api", "graphql", "--hostname", host, "-f", f"query={THREADS_QUERY}", "-f", f"o={owner}",
-                    "-f", f"n={name}", "-F", f"p={number}"] + (["-f", f"c={cursor}"] if cursor else [])
-            return ask(gh, args, repo, timeout, f"gh api graphql {pr}")
-        unresolved = count_unresolved(page)
+    unresolved = unresolved_of(gh, view, repo, timeout, pr)
     event = pr_input(state.get("feature") or fdir.name, str(n), attempt, int(pr), observe(view, unresolved),
                      now or now_iso())
     inbox = fdir / "inbox"
@@ -665,6 +721,15 @@ def main(argv):
     try:
         if len(argv) == 4 and argv[0] == "poll-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit():
             what = poll(argv[1], argv[2], int(argv[3]), make_gh(argv[1]))
+        elif (len(argv) == 6 and argv[0] == "merge-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit()
+              and int(argv[3]) > 0 and HEAD_RE.fullmatch(argv[4]) and BASE_RE.fullmatch(argv[5])):
+            import flowy_merge
+            pr = int(argv[3])  # one canonical number, so `07` and `7` share one claim
+            code = flowy_merge.run(argv[1], argv[2], pr, argv[4], argv[5], make_gh(argv[1]),
+                                   claim=flowy_merge.claim_head(argv[1], argv[2], pr, argv[4]))
+            if code:
+                return code
+            what = "done"
         elif len(argv) == 2 and argv[0] == "feature-pr":
             what = feature_pr(argv[1])
         elif len(argv) == 2 and argv[0] == "cleanup":
@@ -696,7 +761,7 @@ def main(argv):
             except (Exception, SystemExit) as exc:  # noqa: BLE001  (a bad workspace config exits; never fail the helper)
                 what = f"not sent: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         else:
-            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | cleanup <feature dir> | wrapup <feature dir> <signature> <attempt> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body> [<key>]",
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | merge-pr <feature dir> <task> <pr> <head> <base> | feature-pr <feature dir> | close-session <feature dir> <task> | cleanup <feature dir> | wrapup <feature dir> <signature> <attempt> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body> [<key>]",
                   file=sys.stderr)
             return 2
     except PollError as exc:
@@ -741,6 +806,30 @@ def poll_pr(cmd, ctx, state):
         start_helper(ctx, run_dir(ctx, n) / "poll.log", "poll-pr", str(ctx.fdir), n, str(pr))
     except OSError as exc:
         ctx.log(f"poll-pr {cmd.get('id')}: cannot start the helper: {exc}")
+
+
+def merge_pr(cmd, ctx, state):
+    n, pr, head, base = str(cmd.get("task")), cmd.get("pr"), cmd.get("head"), cmd.get("base")
+    if not (NAME_RE.fullmatch(n) and type(pr) is int and pr > 0 and isinstance(head, str) and HEAD_RE.fullmatch(head)
+            and isinstance(base, str) and BASE_RE.fullmatch(base)):
+        ctx.log(f"merge-pr {cmd.get('id')}: needs a valid task, pr number, head and base, skipped")
+        return
+    try:
+        rdir = run_dir(ctx, n)
+        rdir.mkdir(parents=True, exist_ok=True)
+        marker = rdir / f"merge-{pr}-{head}.launch"
+        try:  # one helper per task PR and head: a replayed outbox or a restart meets the marker (ADR 0084)
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        except FileExistsError:
+            ctx.log(f"merge-pr {cmd.get('id')}: already started for PR {pr} at {head}, skipped")
+            return
+        try:
+            start_helper(ctx, rdir / "merge.log", "merge-pr", str(ctx.fdir), n, str(pr), head, base)
+        except OSError:
+            marker.unlink(missing_ok=True)  # not started: a replay may start it (the helper's claim still holds)
+            raise
+    except OSError as exc:
+        ctx.log(f"merge-pr {cmd.get('id')}: cannot start the helper: {exc}")
 
 
 def in_flight(ctx, name):
@@ -884,7 +973,7 @@ def not_yet(what):
     return handler
 
 
-HANDLERS = {"launch": launch, "stop": stop, "outcome": outcome, "notify": notify,
+HANDLERS = {"merge-pr": merge_pr, "launch": launch, "stop": stop, "outcome": outcome, "notify": notify,
             "poll-pr": poll_pr, "need-session": need_session, "feature-pr": feature_pr_command, "cleanup": cleanup,
             "wrapup": wrapup}
 

@@ -800,6 +800,41 @@ class LoopPollTest(LoopCase):
             self.assertNotIn("pr_poll", rig.state()["coordinator"])
         self.assertEqual(start, due(0))
 
+    def test_each_step_sees_the_merge_setting(self):
+        key = "coordinator.merge_task_prs"
+        for name, effect, want in (("true", True, True), ("false", False, False),
+                                   ("a bad setting", flowy_config.ConfigError(f"{key} must be a bool"), False)):
+            with self.subTest(name), mock.patch.dict(os.environ, {"FLOWY_WRAPUP": "off", "FLOWY_NEED": "off"}):
+                rig = self.waiting("m" + name.replace(" ", ""), {})
+                flowy_inbox.write(rig.fdir / "inbox", {
+                    "v": "coord-1", "id": "sc-poke", "type": "state-change", "feature": rig.state()["feature"],
+                    "ts": BASE.isoformat(timespec="seconds"), "data": {"op": "phase", "phase": "running"}})
+                seen = []
+                real = flowy_step.step
+
+                def record(state, event, now, real=real, seen=seen, **kw):
+                    seen.append((state["coordinator"].get("merge_task_prs"), "merge_task_prs" in state["coordinator"]))
+                    return real(state, event, now, **kw)
+
+                def get(k, ws=None, effect=effect, real_get=flowy_config.get):
+                    if k != key:
+                        return real_get(k, ws)
+                    if isinstance(effect, BaseException):
+                        raise effect
+                    return effect
+
+                with mock.patch.object(flowy_config, "get", side_effect=get), \
+                        mock.patch.object(flowy_step, "step", side_effect=record):
+                    loop = rig.loop(pr_poll=None)
+                    self.assertEqual(loop.run(), 0)
+                self.assertTrue(seen)
+                self.assertEqual({fact for fact, _ in seen}, {want})
+                self.assertTrue(all(present for _, present in seen))
+                self.assertNotIn("merge_task_prs", rig.state()["coordinator"])
+                self.assertNotEqual(rig.state()["tasks"]["1"]["stage"], "merged")
+                if isinstance(effect, BaseException):
+                    self.assertEqual(len([l for l in rig.lines if key in l]), 1)
+
     def test_the_poll_timer_finds_a_merge_after_a_failed_poll_and_the_loop_exits(self):
         merged = flowy_commands.observe(MERGED, 0)
         rig = self.waiting("pmerge", {"1": [None, None, merged], "2": [merged]})
