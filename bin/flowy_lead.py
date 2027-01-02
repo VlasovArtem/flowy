@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """flowy lead: draft, confirm and show the away plan of a milestone run (docs/leader.md, #873)."""
 import argparse
+import fcntl
 import glob
 import hashlib
 import json
 import math
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import time
@@ -62,24 +64,69 @@ class LockHeld(Exception):
 
 
 class RunLock:
-    """Stub: the non-blocking run lock is not written yet."""
+    """The run lock: a non-blocking flock on <run>/run.lock; the holder is in <run>/run.lock.json."""
 
     def __init__(self, run_dir):
         self.run_dir = pathlib.Path(run_dir)
+        self.fd = None
 
     def __enter__(self):
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.run_dir / "run.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            try:
+                info = json.loads((self.run_dir / "run.lock.json").read_text())
+            except (OSError, ValueError):
+                info = {}
+            raise LockHeld(f"run {self.run_dir.name} is held by pid {info.get('pid', '?')} on "
+                           f"{info.get('host', '?')} since {info.get('started', '?')}")
+        self.fd = fd
+        write_atomic(self.run_dir / "run.lock.json", json.dumps(
+            {"pid": os.getpid(), "host": socket.gethostname(),
+             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
         return self
 
     def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
         return False
 
 
 def load_state(run_dir):
-    return None
+    """The run's state.json, or None; read-only."""
+    try:
+        return json.loads((pathlib.Path(run_dir) / "state.json").read_text())  # statefile-ok: the run's own state
+    except FileNotFoundError:
+        return None
 
 
 def save_state(run_dir, state, decisions):
-    return None
+    """Write state.json atomically, then append the decisions; only under RunLock."""
+    run_dir = pathlib.Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    tmp = run_dir / "state.json.tmp"
+    try:
+        with open(tmp, "w") as f:
+            f.write(json.dumps(state, indent=2, sort_keys=True))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, run_dir / "state.json")  # statefile-ok: the run's own state
+    except BaseException:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    if decisions:
+        with open(run_dir / "decisions.jsonl", "a") as f:
+            for d in decisions:
+                f.write(json.dumps(d, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def ws_get(name, key):

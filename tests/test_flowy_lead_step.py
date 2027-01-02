@@ -303,7 +303,7 @@ class StoreTest(unittest.TestCase):
         d2 = {"ts": NOW, "issue": 5, "what": "b", "reason": "y", "by": "script"}
         flowy_lead.save_state(self.rd, state, [d1, d2])
         self.assertTrue((self.rd / "state.json").exists())
-        self.assertEqual(json.loads((self.rd / "state.json").read_text()), state)
+        self.assertEqual(json.loads((self.rd / "state.json").read_text()), state)  # raw-state-ok
         lines = (self.rd / "decisions.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(x) for x in lines], [{"what": "earlier"}, d1, d2])
         before = (self.rd / "state.json").read_bytes()
@@ -343,7 +343,7 @@ class LockProcessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rd = pathlib.Path(tmp) / "run"
             rd.mkdir()
-            (rd / "state.json").write_text('{"status": "running"}')
+            (rd / "state.json").write_text('{"status": "running"}')  # raw-state-ok
             before = (rd / "state.json").read_bytes()
             code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport flowy_lead\n"
                     "with flowy_lead.RunLock(sys.argv[2]):\n    print('locked', flush=True)\n    sys.stdin.read()\n")

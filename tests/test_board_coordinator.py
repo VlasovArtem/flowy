@@ -600,8 +600,9 @@ WRITERS = {
                        "or turned into an input first (run_as_input), `init` creates the file",
     "bin/flowy-coordinator": "the coordinator itself (through flowy_store); it exits for a feature with another engine",
     "bin/flowy_version.py": "the version-check state of the install, not a feature's state.json",
+    "bin/flowy_lead.py": "the leader run state (<run>/state.json under RunLock), not a feature state.json",
 }
-WRITE = re.compile(r"write_state\(|flowy_store\.save\(|\bsave_state\(|"
+WRITE =re.compile(r"write_state\(|flowy_store\.save\(|\bsave_state\(|"
                    r"(state\.json|state_path|STATE_FILE|state_file)[^\n]*\.(write_text|write_bytes|replace)\(|"
                    r"(write_text|write_bytes|replace|dump|write_durable)\([^\n]*(state\.json|state_path|STATE_FILE)|"
                    r"open\([^\n]*(state\.json|state_path|STATE_FILE)[^\n]*[\"'][wa]b?[\"']")
