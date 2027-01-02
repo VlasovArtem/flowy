@@ -142,6 +142,7 @@ class StartTest(unittest.TestCase):
         self.assertEqual((task["attempt"], task["stage"], task["updated"]), (1, "implementation", NOW))
         self.assertEqual(task["flow"]["step"], "branch")
         self.assertEqual(task["flow"]["config"], CONFIG)
+        self.assertEqual(task.get("run"), {"started": NOW})
         self.assertEqual(commands[0], {"id": "req-1.0", "type": "launch", "task": "1", "attempt": 1,
                                        "action": "req-1.0", "kind": "branch", "timeout": 30})
         self.assertEqual(commands[-1], {"id": "req-1.c1", "type": "outcome", "task": "1", "input": "req-1", "ok": True,
@@ -383,9 +384,15 @@ class StopTest(unittest.TestCase):
                          ("blocked", True, [], flowy_events.PAUSE_REASON))
         self.assertEqual(flow["before"], before)
         self.assertEqual((task["stage"], task["note"]), ("blocked", flowy_events.PAUSE_REASON))
-        again, commands = step(new, request("req-9", "retry", task=1), NOW)
+        later = "2026-12-27T15:30:00"
+        again, commands = step(new, request("req-9", "retry", task=1), later)
         task = again["tasks"]["1"]
         self.assertEqual((task["attempt"], task["flow"]["step"], task["note"]), (2, "branch", ""))
+        self.assertEqual(task.get("run"), {"started": NOW})
+        old = deepcopy(new)
+        del old["tasks"]["1"]["run"]
+        legacy, _ = step(old, request("req-9", "retry", task=1), later)
+        self.assertEqual(legacy["tasks"]["1"].get("run"), {"started": later})
         self.assertNotIn("paused", task["flow"])
         self.assertNotIn("paused", task["flow"].get("before", {}))
         self.assertEqual(kinds(commands, "launch")[0]["id"], "req-9.0")
@@ -1134,6 +1141,13 @@ class PrStateTest(unittest.TestCase):
         [launch] = kinds(commands, "launch")
         self.assertEqual((launch["kind"], launch["round"], launch["attempt"]), ("pr-fix", 1, 2))
         self.assertEqual(flow_of(new)["pr_round"], rnd)
+        self.assertNotIn("run", done_state()["tasks"]["1"])
+        self.assertEqual(new["tasks"]["1"].get("run"), {"started": NOW})
+        with self.subTest("a finished task keeps its run.started"):
+            state = done_state()
+            state["tasks"]["1"]["run"] = {"started": "2026-12-01T00:00:00", "x": 1}
+            kept, _ = step(state, request("r", "start-task", task=1, pr_round=dict(rnd)), NOW)
+            self.assertEqual(kept["tasks"]["1"].get("run"), {"started": "2026-12-01T00:00:00", "x": 1})
         with self.subTest("a request without the keys stores only round and only"):
             new, _ = step(done_state(), request("r", "start-task", task=1, pr_round={"round": 1, "only": []}), NOW)
             self.assertEqual(flow_of(new)["pr_round"], {"round": 1, "only": []})
