@@ -484,7 +484,10 @@ class Loop:
     def pass_(self):
         now = self.clock()
         try:
-            self.plan, _ = flowy_lead_plan.verify(self.ws_dir, self.run_name)
+            plan, _ = flowy_lead_plan.verify(self.ws_dir, self.run_name)
+            if plan != self.plan:  # a re-confirmed plan: the rules follow it before anything acts on it
+                flowy_lead.write_rules(self.rd, plan)
+            self.plan = plan
             self.ctx.plan = self.plan
         except flowy_lead_plan.PlanError as exc:
             state, _, decs = ls.halt(self.state, "stopped: plan changed", now, self.plan)
@@ -591,8 +594,8 @@ def main(argv):
         rd = flowy_lead.run_dir(ws, a.run)
         with flowy_lead.RunLock(rd):
             state, decs = _open_state(rd, plan, a.leader_model, _now())
+            flowy_lead.write_rules(rd, plan)  # before the state is published: a failed write leaves a stopped run stopped
             flowy_lead.save_state(rd, state, decs)
-            flowy_lead.write_rules(rd, plan)
             if state.get("status") != "done" or state.get("outbox"):
                 loop = Loop(ws, a.run, poll=a.poll)
                 loop.keep_awake = flowy_config.get("leader.keep_awake", ws)
