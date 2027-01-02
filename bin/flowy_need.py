@@ -180,14 +180,23 @@ def adapter_line(brief_path, model, effort, env):
 NO_TRANSCRIPT = "no transcript of session"
 
 
+def _has_usage(models):
+    """True when a snapshot's `models` map holds at least one model with a counted request."""
+    return isinstance(models, dict) and any(
+        isinstance(t, dict) and type(t.get("messages")) is int and t["messages"] > 0 for t in models.values())
+
+
 def _snapshot_of(task_dir, session_id, spawn):
-    """True when tasks/<n>/cost/ holds a snapshot of this session written for this spawn."""
+    """True when tasks/<n>/cost/ holds a snapshot of this session written for this spawn that records usage: a
+    snapshot with no model requests (a transcript of metadata only, or truncated usage) would price the session
+    at 0 and hide its cost from the budget recheck."""
     for path in glob.glob(os.path.join(glob.escape(str(task_dir)), "cost", glob.escape(session_id) + "*.json")):
         try:
             snap = json.loads(pathlib.Path(path).read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(snap, dict) and snap.get("session_id") == session_id and snap.get("spawn") == spawn:
+        if isinstance(snap, dict) and snap.get("session_id") == session_id and snap.get("spawn") == spawn \
+                and _has_usage(snap.get("models")):
             return True
     return False
 

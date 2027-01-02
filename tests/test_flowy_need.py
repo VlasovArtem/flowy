@@ -24,6 +24,9 @@ NEED = "stop-1-a1"
 SENTINEL = "PLANNING-SENTINEL"
 REAL_BUDGET = flowy_need.budget_usd
 REAL_RECORD = flowy_need.record_cost
+# one model entry as `flowy-cost.py record` writes it
+MODELS = {"claude-opus-4-1": {"input": 1200, "output": 340, "cache_read": 5000, "cache_write_5m": 800,
+                              "cache_write_1h": 0, "messages": 3, "usd": 0.1}}
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -393,7 +396,15 @@ class NeedRunTest(NeedCase):
 
     def test_a_retry_without_a_cost_snapshot_of_the_session_escalates(self):
         for name, snapshot in (("nothing written", lambda env, sid: None),
-                               ("another spawn", lambda env, sid: {"session_id": sid, "spawn": "other", "usd": 1})):
+                               ("another spawn", lambda env, sid: {"session_id": sid, "spawn": "other", "usd": 1,
+                                                                   "models": MODELS}),
+                               ("empty models", lambda env, sid: {"session_id": sid, "spawn": env["FLOWY_SPAWN"],
+                                                                  "usd": 0, "models": {}}),
+                               ("no requests", lambda env, sid: {"session_id": sid, "spawn": env["FLOWY_SPAWN"],
+                                                                 "usd": 0, "models": {"claude-opus-4-1": {
+                                                                     **MODELS["claude-opus-4-1"], "messages": 0}}}),
+                               ("no models key", lambda env, sid: {"session_id": sid, "spawn": env["FLOWY_SPAWN"],
+                                                                   "usd": 0})):
             with self.subTest(name):
                 data, log = self._cost_run(snapshot)
                 self.assertEqual(data["decision"], "escalate")
@@ -406,7 +417,8 @@ class NeedRunTest(NeedCase):
                     p.unlink()
 
     def test_a_retry_with_the_cost_snapshot_of_the_session_stays_a_retry(self):
-        data, log = self._cost_run(lambda env, sid: {"session_id": sid, "spawn": env["FLOWY_SPAWN"], "usd": 0.1})
+        data, log = self._cost_run(lambda env, sid: {"session_id": sid, "spawn": env["FLOWY_SPAWN"], "usd": 0.1,
+                                                   "models": MODELS})
         self.assertEqual(data["decision"], "retry")
         self.assertNotIn("cost not recorded", log)
 
