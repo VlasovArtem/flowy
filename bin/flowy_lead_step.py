@@ -407,6 +407,37 @@ def _after_rules(ctx, features):
                 break
 
 
+def _ask_rules(ctx, features):
+    """One `ask` per plain task question of a running feature, once per need id (task 8 of 873)."""
+    if ctx.st["status"] != "running":
+        return
+    asked = ctx.st.setdefault("asked", {})
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        if ctx.st["issues"][str(n)]["status"] != "running":
+            continue
+        for need in (features.get(str(n)) or {}).get("needs") or []:
+            key = f"{n}:{need.get('id')}"
+            if need.get("plain") is True and key not in asked:
+                asked[key] = "asking"
+                ctx.emit("ask", n, need=need["id"], task=need.get("task"))
+
+
+def _on_ask(ctx, cmd, ev):
+    n = cmd["issue"]
+    asked = ctx.st.setdefault("asked", {})
+    key = f"{n}:{cmd['need']}"
+    if ev.get("ok") and ev.get("answered"):
+        by = ev.get("by") if ev.get("by") in ("leader", "advisor") else "leader"
+        asked[key] = f"answered by {by}"
+        ctx.decide(n, f"question {cmd['need']} answered", f"a {by} model answer was recorded", by=by)
+        return
+    why = ev.get("developer") or ev.get("reason") or "no answer"
+    asked[key] = f"developer: {why}"
+    ctx.decide(n, f"question {cmd['need']} left to the developer", why)
+    ctx.emit("notify", n, title=f"flowy lead: #{n} question {cmd['need']} needs you", body=why)
+
+
 def _gave_up(ctx, n, what, reason):
     ctx.decide(n, f"{what} gave up", f"{reason} (tried {AFTER_TRIES} times)")
     ctx.emit("notify", n, title=f"flowy lead: #{n} {what} failed", body=f"{reason}; the run goes on")
@@ -454,7 +485,7 @@ def _on_after(ctx, cmd, ev):
 
 RESULTS = {"ff": _on_ff, "start": _on_start, "rerun": _on_rerun, "report": _on_report,
            "close-session": _on_close, "notify": _on_notify, "baseline": _on_baseline, "merge": _on_merge,
-           "base-ci": _on_base_ci, "close-issues": _on_after, "close-sessions": _on_after, "cleanup": _on_after}
+           "base-ci": _on_base_ci, "close-issues": _on_after, "close-sessions": _on_after, "cleanup": _on_after, "ask": _on_ask}
 
 
 def _apply_result(ctx, ev):
@@ -939,6 +970,7 @@ def step(state, event, now, plan):
         _merge_rule(ctx, facts, features)
         _planning_rules(ctx, facts)
         _pause_rule(ctx, facts)
+        _ask_rules(ctx, features)
         if ctx.st["status"] == "running":
             _retry_starts(ctx, facts)
         _skip_dependents(ctx)

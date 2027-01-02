@@ -131,6 +131,25 @@ leader started. It never closes another session, nor its own. Then it runs `flow
 step is tried 3 times, then a decision `gave up` and a notification; the run goes on. The run is `done` only after
 these steps.
 
+## Questions
+
+Only a plain task question goes to a model: the task flow waits on a `question` need, and the newest question event of
+that task has no `kind` (no `scope`, no `test-change`). Every other need (`test-change`, `blocked`, `step-failed`,
+scope, visual sign-off, spec and parameter questions, plan approval, budget, dependency, stop) stays with the developer.
+
+The run starts one short read-only `leader` session (tools Read, Grep, Glob; turn limit 8). Its last line is one
+decision, `FLOWY-LEAD-ANSWER {json}`: `answer` (with `cite` as `path:line`), `advisor` (one question; one `advisor`
+session with turn limit 4 answers in the same shape, and may not ask again) or `developer` (with a reason; required
+for destructive data, deletes, security, permissions, budget and scope). Nothing else of the output is used.
+
+An answer is recorded with `flowy-state answer` and starts with `[leader model answer, cites <cite>]`
+(`(advisor)` when the advisor gave it); it never starts with `allow`.
+
+A failed, timed-out, invalid session, or one that reports 100K context tokens or more, is not retried: the need stays
+with the developer, who is notified. Each need is asked once. A question blocks the loop for at most 10 minutes
+(300 s per session). Leader and advisor cost is kept in `<run>/cost/`, counts against the away budget, and each
+session's context tokens are in `<run>/sessions.jsonl`.
+
 ## Rules for feature sessions
 
 `flowy lead run` writes `<run>/rules.md` at every start: the shipped `skills/flowy-lead/rules.md` plus a `## This run`

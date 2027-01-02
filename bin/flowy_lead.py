@@ -322,6 +322,9 @@ def record_cost(run_dir_, session_id, spawn, cwd, step):
         return f"cost record failed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
 
 
+TURN_LIMITS = {"ask": 8, "plan": 8, "advisor": 4}
+
+
 def headless(run_dir_, kind, model, brief_text, timeout, run=None, notes=None):
     """One read-only claude session: (exit code or None, output, why it failed or "", session id)."""
     if run is None:
@@ -340,14 +343,15 @@ def headless(run_dir_, kind, model, brief_text, timeout, run=None, notes=None):
         env.update({"FLOWY_CLAUDE_HEADLESS": "1", "FLOWY_HEADLESS": "1", "FLOWY_CLAUDE_SESSION_ID": session,
                     "FLOWY_CLAUDE_LEAN": "1", "FLOWY_CLAUDE_TOOLS": "Read,Grep,Glob",
                     "FLOWY_CLAUDE_MCP": "0", "FLOWY_CLAUDE_SLASH": "0", "FLOWY_AGENT_SESSION": "1",
-                    "FLOWY_TASK_DIR": str(run_dir_), "FLOWY_STEP": step, "FLOWY_SPAWN": spawn})
+                    "FLOWY_TASK_DIR": str(run_dir_), "FLOWY_STEP": step, "FLOWY_SPAWN": spawn,
+                    "FLOWY_CLAUDE_MAX_TURNS": str(TURN_LIMITS.get(kind, 8))})
         name = os.environ.get("FLOWY_CONFIG_WS", "")
         budget = ws_get(name, "sessions.budget_usd.leader") if name else ""
         if budget:
             env["FLOWY_CLAUDE_BUDGET"] = budget
         (folder / "launch.sh").write_text(flowy_need.adapter_line(folder / "brief.md", model, "medium", env))
         row = {"spawn": spawn, "name": step, "step": step, "role": "leader", "provider": "claude", "model": model,
-               "started": int(time.time()), "cwd": str(run_dir_),
+               "started": int(time.time()), "cwd": str(run_dir_), "context_tokens": None,
                "brief_sha256": hashlib.sha256(brief_text.rstrip("\n").encode()).hexdigest(), "log_root": "",
                "session_id": session}
         with open(run_dir_ / "sessions.jsonl", "a") as f:
