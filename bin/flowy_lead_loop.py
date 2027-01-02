@@ -28,6 +28,7 @@ import flowy_github  # noqa: E402
 import flowy_lead_after  # noqa: E402
 import flowy_launch  # noqa: E402
 import flowy_lead  # noqa: E402
+import flowy_lead_ask  # noqa: E402
 import flowy_lead_merge  # noqa: E402
 import flowy_lead_plan  # noqa: E402
 import flowy_lead_step as ls  # noqa: E402
@@ -153,6 +154,20 @@ def _open_need_tasks(state):
     return found
 
 
+def _open_needs(fdir, state):
+    """[{id, task, plain}] of the open needs of the feature; `plain` says a model may answer it (task 8)."""
+    found = []
+    for need in state.get("needs") or []:
+        if not isinstance(need, dict) or need.get("answer") or need.get("status") in OPEN_NEED_DONE:
+            continue
+        if not isinstance(need.get("id"), str) or need.get("task") is None:
+            continue
+        item = {"id": need["id"], "task": need["task"]}
+        item["plain"] = flowy_lead_ask.plain_question(fdir, state, item)
+        found.append(item)
+    return found
+
+
 def feature_facts(ws_dir, ticket, known=None):
     """Facts of the feature folder of `ticket` (see flowy_lead_step's docstring); None when there is no folder."""
     name, state = find_folder(ws_dir, ticket, known)
@@ -202,7 +217,8 @@ def feature_facts(ws_dir, ticket, known=None):
             "planner_live": None, "branch": branch, "pr_numbers": prs,
             "coordinator_running": coordinator_running(fdir),
             "all_tasks_merged": bool(live_tasks) and all(t["stage"] in TASK_DONE for t in live_tasks),
-            "partial_plan": _plan_rows(fdir) > len(tasks), "tasks": tasks, "base_prs": []}
+            "partial_plan": _plan_rows(fdir) > len(tasks), "tasks": tasks, "base_prs": [],
+            "needs": _open_needs(fdir, state)}
 
 
 # ---- PR, checkout, agterm facts -----------------------------------------------------------------------------------
@@ -486,7 +502,11 @@ def _cleanup(cmd, ctx):
     return flowy_lead_after.cleanup(pathlib.Path(ctx.ws_dir) / "features" / name)
 
 
-EXEC = {"base-ci": _base_ci, "close-issues": _close_issues, "close-sessions": _close_sessions,
+def _ask(cmd, ctx):
+    return flowy_lead_ask.ask(ctx, cmd["issue"], {"id": cmd["need"], "task": cmd["task"]})
+
+
+EXEC = {"ask": _ask, "base-ci": _base_ci, "close-issues": _close_issues, "close-sessions": _close_sessions,
         "cleanup": _cleanup, "ff": _ff, "start": _start, "close-session": _close, "rerun": _rerun, "notify": _notify,
         "report": _report, "baseline": _baseline, "merge": _merge}
 
@@ -526,7 +546,8 @@ class Loop:
         self.gh = make_gh(self.ws_name)
         self.ctx = types.SimpleNamespace(ws_dir=self.ws_dir, run=self.run_name, run_dir=self.rd, plan=self.plan,
                                          repo=self.repo, ws_name=self.ws_name, base=self.plan["base"],
-                                         state=self.state, gh=self.gh, record=self.record)
+                                         state=self.state, gh=self.gh, record=self.record,
+                                         folders=self.folders)
 
     def run(self):
         with keep_awake(self.keep_awake):
@@ -581,6 +602,9 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": "the run stopped"}
             elif cmd["type"] not in EXEC:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
+            elif cmd["type"] == "ask" and self.state.get("status") != "running":
+                # a paused or stopped run (or one whose plan check failed) starts no model
+                res = {"id": cmd["id"], "ok": False, "released": True, "reason": "the run is not running"}
             elif cmd["type"] == "merge" and (self.state.get("status") != "running" or merged_now):
                 # a paused or stopped run writes nothing remote, and after a merge the next waits for its base CI:
                 # the intent is released, not executed

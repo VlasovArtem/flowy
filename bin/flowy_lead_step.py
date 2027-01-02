@@ -407,6 +407,45 @@ def _after_rules(ctx, features):
                 break
 
 
+def _ask_rules(ctx, facts, features):
+    """One `ask` per plain task question of a running feature, once per need id (task 8 of 873).
+    Nothing is asked when the run cost is unknown or at the budget (no model launch then)."""
+    if ctx.st["status"] != "running":
+        return
+    cost = facts.get("cost", 0)
+    if cost is None or cost >= ctx.plan["budget_usd"]:
+        return
+    asked = ctx.st.setdefault("asked", {})
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        if ctx.st["issues"][str(n)]["status"] != "running":
+            continue
+        for need in (features.get(str(n)) or {}).get("needs") or []:
+            key = f"{n}:{need.get('id')}"
+            if need.get("plain") is True and key not in asked:
+                asked[key] = "asking"
+                ctx.emit("ask", n, need=need["id"], task=need.get("task"))
+
+
+def _on_ask(ctx, cmd, ev):
+    n = cmd["issue"]
+    asked = ctx.st.setdefault("asked", {})
+    key = f"{n}:{cmd['need']}"
+    if ev.get("deferred") or ev.get("released"):
+        asked.pop(key, None)  # no model ran: the need is asked again when the run may
+        return
+    if ev.get("ok") and ev.get("answered"):
+        by = ev.get("by") if ev.get("by") in ("leader", "advisor") else "leader"
+        asked[key] = f"answered by {by}"
+        ctx.decide(n, f"question {cmd['need']} answered", f"a {by} model answer was recorded", by=by)
+        return
+    why = ev.get("developer") or ev.get("reason") or "no answer"
+    asked[key] = f"developer: {why}"
+    ctx.decide(n, f"question {cmd['need']} left to the developer", why)
+    ctx.emit("notify", n, title=f"flowy lead: #{n} question {cmd['need']} needs you",
+             body=f"question {cmd['need']} was not answered by a model; see the run decisions")
+
+
 def _gave_up(ctx, n, what, reason):
     ctx.decide(n, f"{what} gave up", f"{reason} (tried {AFTER_TRIES} times)")
     ctx.emit("notify", n, title=f"flowy lead: #{n} {what} failed", body=f"{reason}; the run goes on")
@@ -454,7 +493,7 @@ def _on_after(ctx, cmd, ev):
 
 RESULTS = {"ff": _on_ff, "start": _on_start, "rerun": _on_rerun, "report": _on_report,
            "close-session": _on_close, "notify": _on_notify, "baseline": _on_baseline, "merge": _on_merge,
-           "base-ci": _on_base_ci, "close-issues": _on_after, "close-sessions": _on_after, "cleanup": _on_after}
+           "base-ci": _on_base_ci, "close-issues": _on_after, "close-sessions": _on_after, "cleanup": _on_after, "ask": _on_ask}
 
 
 def _apply_result(ctx, ev):
@@ -800,6 +839,14 @@ def recover(state, facts, now, plan=None):
     cost = facts.get("cost", 0)
     launch = ctx.st["status"] == "running" and cost is not None and (plan is None or cost < plan["budget_usd"]) \
         and not ci_waiting(ctx.st) and not _unseen_merge(ctx.st, facts)
+    for c in [c for c in ctx.st["outbox"] if c["type"] == "ask"]:
+        # a model may have run and been charged: never replayed, the developer decides
+        ctx.st["outbox"] = [x for x in ctx.st["outbox"] if x["id"] != c["id"]]
+        why = "the run stopped while the question session ran; it is not asked again"
+        ctx.st.setdefault("asked", {})[f"{c.get('issue')}:{c.get('need')}"] = f"developer: {why}"
+        ctx.decide(c.get("issue"), f"question {c.get('need')} left to the developer", why)
+        ctx.emit("notify", c.get("issue"), title=f"flowy lead: #{c.get('issue')} question {c.get('need')} needs you",
+                 body=f"question {c.get('need')} was not answered by a model; see the run decisions")
     for n, iss in list(ctx.st["issues"].items()):
         mine = [c for c in ctx.st["outbox"] if str(c.get("issue")) == n]
         backoff = iss["status"] == "starting" and not iss.get("intent") and (iss.get("next_try") or iss.get("start_attempts"))
@@ -944,6 +991,7 @@ def step(state, event, now, plan):
         _skip_dependents(ctx)
         active = _any_active(ctx, features)
         _check_stop(ctx, facts, active)
+        _ask_rules(ctx, facts, features)
         _after_rules(ctx, features)
         _merge_schedule(ctx, facts, features)
         if ctx.st["status"] == "running":

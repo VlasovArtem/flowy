@@ -200,6 +200,23 @@ class AwayGrantTest(AwayBase):
             os.close(fd)
         self.assertEqual(flowy_away.recorded_cost(self.ws), 1.0)
 
+    def test_leader_cost_counts_against_the_budget(self):
+        snapshot(self.ws, "a/cost/s1.json", 3.0)
+        p = self.ws / "leader" / "r1" / "cost"
+        p.mkdir(parents=True)
+        (p / "x.json").write_text(json.dumps({"step": "lead-ask", "session_id": "x", "models": {"m": {"usd": 2.0}}}))
+        self.assertEqual(flowy_away.recorded_cost(self.ws), 5.0)
+        self.grant_file.parent.mkdir(parents=True, exist_ok=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        g = {"id": "g1", "created": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "expires": (now + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "workspace": str(self.ws),
+             "scopes": ["merge"], "budget_usd": 4.0, "cost_baseline": 0.0, "leader": None, "rules_added": [],
+             "approvals": []}
+        self.grant_file.write_text(json.dumps(g))
+        ok, why = flowy_away.check("merge", self.ws)
+        self.assertFalse(ok)
+        self.assertIn("budget", why)
+
     def test_on_refuses_a_grant_that_is_already_expired(self):
         code, _, err, _ = self.run_main("on", "--for", "0.01m", "--budget", "2", "--approve-plans")
         self.assertNotEqual(code, 0)
