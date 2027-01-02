@@ -103,8 +103,8 @@ class _Ctx:
         self.prev = {n: i.get("reason") for n, i in state["issues"].items()
                      if i.get("status") == "waiting" and i.get("wait") == "ci"}
 
-    def decide(self, issue, what, reason):
-        self.decs.append({"ts": self.now, "issue": issue, "what": what, "reason": reason, "by": "script"})
+    def decide(self, issue, what, reason, by="script"):
+        self.decs.append({"ts": self.now, "issue": issue, "what": what, "reason": reason, "by": by})
 
     def set(self, n, status, reason="", wait=None):
         iss = self.st["issues"][str(n)]
@@ -263,8 +263,173 @@ def _on_merge(ctx, cmd, ev):
     iss["grace"] = True  # one more poll for a new head before the run ends on this wait
 
 
+# ---- after a merge (task 7 of 873): base CI, closing issues and sessions, cleanup ---------------------------------------
+
+CI_VALUES = ("passed", "failed", "pending", "none", "unknown")
+AFTER_TRIES = 3
+AFTER_KEYS = {"close-issues": "issues", "close-sessions": "sessions"}
+
+
+def _ci_waits(rec):
+    """True while the base CI of a merged PR is not known well enough to go on."""
+    return rec.get("ci") == "pending" or (rec.get("ci") == "unknown" and not rec.get("unknown_said"))
+
+
+def _after_recs(after):
+    return list((after.get("prs") or {}).values())
+
+
+def ci_waiting(state):
+    """True when the base CI of any merged base PR is pending (or unknown for fewer than 3 checks)."""
+    return any(_ci_waits(r) for iss in state["issues"].values() for r in _after_recs(iss.get("after") or {}))
+
+
+def ci_failed(state):
+    return any(r.get("ci") == "failed" for iss in state["issues"].values() for r in _after_recs(iss.get("after") or {}))
+
+
+def after_open(iss):
+    """True while the after-merge work of an issue is not finished (base CI, closing, cleanup of a done issue)."""
+    after = iss.get("after")
+    if not after:
+        return False
+    if any(_ci_waits(r) for r in _after_recs(after)):
+        return True
+    if iss.get("status") == "done":
+        return any(after.get(k) is None for k in AFTER_KEYS.values()) or any(
+            r.get("cleanup") is None for r in _after_recs(after))
+    return False
+
+
+def _after_sync(after):
+    recs = _after_recs(after)
+    after["sha"] = recs[-1].get("sha") if recs else None
+    cis = [r.get("ci") for r in recs]
+    for ci in ("failed", "pending", "unknown", "passed"):
+        if ci in cis:
+            after["ci"] = ci
+            return
+    after["ci"] = "none"
+
+
+def _track_merges(ctx, features):
+    """Record every merged base PR once; a merge the run did not make is reported as such."""
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        iss = ctx.st["issues"][str(n)]
+        feat = features.get(str(n))
+        if feat is None or iss["status"] in ("todo", "skipped"):
+            continue
+        for p in feat.get("base_prs") or []:
+            if p.get("state") != "merged":
+                continue
+            after = iss.setdefault("after", {"sha": None, "ci": "pending", "issues": None, "sessions": None,
+                                             "tries": {}, "prs": {}})
+            key = str(p["pr"])
+            if key in after["prs"]:
+                continue
+            by_run = _tried(ctx.st, p["pr"], p.get("head"))
+            sha = p.get("merged_sha")
+            after["prs"][key] = {"sha": sha, "head": p.get("head"), "by": "run" if by_run else "outside",
+                                 "ci": "pending" if sha else "none", "unknown": 0, "cleanup": None}
+            _after_sync(after)
+            if not by_run:
+                reason = f"#{p['pr']} was merged into {ctx.plan['base']} by someone else"
+                ctx.decide(n, "merged outside the run", reason, by="outside the run")
+                ctx.emit("notify", n, title=f"flowy lead: #{n} merged outside the run", body=reason)
+
+
+def _inflight(ctx, type_, n, pr=None):
+    return any(c["type"] == type_ and c.get("issue") == n and (pr is None or c.get("pr") == pr)
+               for c in ctx.st["outbox"])
+
+
+def _cleanup_due(feat, iss):
+    """A task PR (the issue is not done): only once the coordinator recorded a merge for each merged base PR."""
+    if iss["status"] == "done" or feat is None or feat.get("all_tasks_merged"):
+        return True
+    merged = [t for t in (feat.get("tasks") or {}).values() if t.get("stage") in ("merged", "released")]
+    return len(merged) >= len(_after_recs(iss.get("after") or {}))
+
+
+def _after_rules(ctx, features):
+    if ctx.st["status"] != "running":
+        return
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        iss = ctx.st["issues"][str(n)]
+        after = iss.get("after")
+        if not after:
+            continue
+        waiting = False
+        for pr, rec in after["prs"].items():
+            if _ci_waits(rec):
+                waiting = True
+                ctx.emit("base-ci", n, pr=int(pr), sha=rec["sha"])
+        if waiting:
+            continue
+        if iss["status"] == "done":
+            nxt = next((t for t, k in AFTER_KEYS.items() if after.get(k) is None), None)
+            if nxt:
+                if not _inflight(ctx, nxt, n):
+                    ctx.emit(nxt, n, pr=int(list(after["prs"])[-1]))
+                continue
+        if not _cleanup_due(features.get(str(n)), iss):
+            continue
+        for pr, rec in after["prs"].items():
+            if rec.get("cleanup") is None and not _inflight(ctx, "cleanup", n, int(pr)):
+                ctx.emit("cleanup", n, pr=int(pr))
+                break
+
+
+def _gave_up(ctx, n, what, reason):
+    ctx.decide(n, f"{what} gave up", f"{reason} (tried {AFTER_TRIES} times)")
+    ctx.emit("notify", n, title=f"flowy lead: #{n} {what} failed", body=f"{reason}; the run goes on")
+
+
+def _on_base_ci(ctx, cmd, ev):
+    n = cmd["issue"]
+    after = ctx.st["issues"][str(n)].get("after") or {}
+    rec = (after.get("prs") or {}).get(str(cmd["pr"]))
+    if rec is None:
+        return
+    ci = ev.get("ci") if ev.get("ok") and ev.get("ci") in CI_VALUES else "unknown"
+    rec["ci"] = ci
+    if ci == "unknown":
+        rec["unknown"] = rec.get("unknown", 0) + 1
+        if rec["unknown"] >= AFTER_TRIES and not rec.get("unknown_said"):
+            rec["unknown_said"] = True
+            ctx.decide(n, "base CI unknown", f"#{cmd['pr']} at {cmd.get('sha')}: unreadable {AFTER_TRIES} times; "
+                       "the run goes on and keeps checking")
+    else:
+        rec["unknown"] = 0
+    _after_sync(after)
+
+
+def _on_after(ctx, cmd, ev):
+    n = cmd["issue"]
+    after = ctx.st["issues"][str(n)].get("after") or {}
+    if cmd["type"] == "cleanup":
+        holder, key = (after.get("prs") or {}).get(str(cmd["pr"])), "cleanup"
+    else:
+        holder, key = after, AFTER_KEYS[cmd["type"]]
+    if holder is None:
+        return
+    if ev.get("ok"):
+        holder[key] = "ok"
+        return
+    tries = after.setdefault("tries", {})
+    tkey = f"{cmd['type']}-{cmd.get('pr')}" if cmd["type"] == "cleanup" else cmd["type"]
+    tries[tkey] = tries.get(tkey, 0) + 1
+    ctx.decide(n, f"{cmd['type']} failed", ev.get("reason", ""))
+    if tries[tkey] >= AFTER_TRIES:
+        holder[key] = "gave up"
+        _gave_up(ctx, n, cmd["type"], ev.get("reason", ""))
+
+
 RESULTS = {"ff": _on_ff, "start": _on_start, "rerun": _on_rerun, "report": _on_report,
-           "close-session": _on_close, "notify": _on_notify, "baseline": _on_baseline, "merge": _on_merge}
+           "close-session": _on_close, "notify": _on_notify, "baseline": _on_baseline, "merge": _on_merge,
+           "base-ci": _on_base_ci, "close-issues": _on_after, "close-sessions": _on_after, "cleanup": _on_after}
 
 
 def _apply_result(ctx, ev):
@@ -378,8 +543,8 @@ def _merge_schedule(ctx, facts, features):
     stopped in the same pass. The gate itself is flowy_lead_merge's; every eligible pair is queued, so a refused PR
     never starves the next one."""
     grant = facts.get("grant") if isinstance(facts.get("grant"), dict) else {}
-    if ctx.st["status"] != "running" or not grant.get("ok"):
-        return
+    if ctx.st["status"] != "running" or not grant.get("ok") or ci_waiting(ctx.st):
+        return  # a merged base PR whose CI is not known yet holds the next merge
     for entry in ctx.plan["issues"]:
         n = entry["number"]
         iss = ctx.st["issues"][str(n)]
@@ -462,10 +627,12 @@ def _stop(ctx, status):
 
 def _check_stop(ctx, facts, active):
     issues = ctx.st["issues"]
-    if all(i["status"] in FINISHED for i in issues.values()):
-        return _stop(ctx, "done")
-    if facts.get("base_ci") == "failed":
+    if facts.get("base_ci") == "failed" or ci_failed(ctx.st):
         return _stop(ctx, "stopped: red base CI")
+    if all(i["status"] in FINISHED for i in issues.values()):
+        return None if any(after_open(i) for i in issues.values()) else _stop(ctx, "done")
+    if any(after_open(i) for i in issues.values()):
+        return None
     cost = facts.get("cost", 0)
     if cost is not None and cost >= ctx.plan["budget_usd"] and not active:
         return _stop(ctx, "stopped: run budget spent")
@@ -489,6 +656,8 @@ def _maybe_start(ctx, facts, active):
         return
     cost = facts.get("cost", 0)
     if cost is None or cost >= ctx.plan["budget_usd"]:  # unknown cost: no start until a consistent total exists
+        return
+    if ci_waiting(ctx.st):  # the base CI of a merge is not known yet
         return
     if ctx.st.get("launch_hold"):  # the first listing after a restart was incomplete: a session may exist already
         return
@@ -714,6 +883,7 @@ def step(state, event, now, plan):
             ctx.st.pop("launch_hold", None)
         _resolve_holds(ctx, facts)
         _update_issues(ctx, features)
+        _track_merges(ctx, features)
         _merge_rule(ctx, facts, features)
         _planning_rules(ctx, facts)
         _pause_rule(ctx, facts)
@@ -722,6 +892,7 @@ def step(state, event, now, plan):
         _skip_dependents(ctx)
         active = _any_active(ctx, features)
         _check_stop(ctx, facts, active)
+        _after_rules(ctx, features)
         _merge_schedule(ctx, facts, features)
         if ctx.st["status"] == "running":
             _maybe_start(ctx, facts, active)

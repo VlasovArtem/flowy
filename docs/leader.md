@@ -115,6 +115,22 @@ Each (PR, head) is tried once; a failed or interrupted merge makes the issue wai
 changes. Without a grant the issue stays `ready-for-merge` (reason `no merge grant: <why>`) and independent issues
 go on. A rule `developer` is never merged by the run.
 
+## After a merge
+
+For every PR into `git.base` that is merged (by the run, or by someone else: a decision `merged outside the run` and a
+notification) the run reads the check runs of the merge commit until they are not pending. Red stops the run
+(`stopped: red base CI`, also before `done`); `unknown` (gh cannot be read) never stops it: after 3 unreadable checks
+the run records one decision and goes on, still checking. While a merged PR's CI is pending no merge and no new issue
+starts.
+
+When every base PR of an issue is merged (the issue is `done`) the run closes the sub-issues linked to the parent
+issue on GitHub and then the parent when all of them are closed (a linked sub-issue that `state.json` does not know
+keeps the parent open), then closes the sessions the feature recorded (orchestrator, task sessions) and the one the
+leader started. It never closes another session, nor its own. Then it runs `flowy-state cleanup --auto` when
+`cleanup.auto` allows it; for a task PR only once the coordinator recorded the merge (task stage `merged`). A failed
+step is tried 3 times, then a decision `gave up` and a notification; the run goes on. The run is `done` only after
+these steps.
+
 ## Rules for feature sessions
 
 `flowy lead run` writes `<run>/rules.md` at every start: the shipped `skills/flowy-lead/rules.md` plus a `## This run`

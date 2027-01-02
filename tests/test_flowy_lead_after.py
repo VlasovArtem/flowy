@@ -162,7 +162,7 @@ class AfterTest(unittest.TestCase):
 def write_feature(root):
     fdir = root / "features" / "5_x"
     fdir.mkdir(parents=True)
-    (fdir / "state.json").write_text(json.dumps({"feature": "5_x", "ticket": "5", "stage": "in-progress",
+    (fdir / "state.json").write_text(json.dumps({"feature": "5_x", "ticket": "5", "stage": "in-progress",  # raw-state-ok
                                                  "tasks": {"1": {"stage": "merged"}}}))  # raw-state-ok
     (fdir / "state.local.json").write_text(json.dumps({  # raw-state-ok
         "dir": os.path.realpath(fdir), "device": "dev-1", "orchestrator": {"session": "S1"},
@@ -279,7 +279,7 @@ class AfterStepTest(unittest.TestCase):
                     st, more, _ = ls.step(st, answer(c, ci="pending", pending=9), NOW, plan2)
                     self.assertNotIn("merge", [m["type"] for m in more])
             st, cmds, _ = drive(st, plan2, T.facts({"5": feat}, grant={"ok": True}), passes=4)
-            self.assertIn(("merge", 42), [(c["type"], c["issue"]) for c in cmds])
+            self.assertIn(("merge", 42), [(c["type"], c["pr"]) for c in cmds])
         with self.subTest("a one-issue run stops on a red base CI, not done"):
             plan1, st = self.one()
             st, cmds, _ = ls.step(st, T.facts({"5": done_feature()}, base_ci="failed"), NOW, plan1)
