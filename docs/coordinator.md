@@ -216,7 +216,7 @@ New block (`state.coordinator`):
 |---|---|---|
 | `seen` | list of strings | the last 500 input ids handled |
 | `outbox` | list of commands | commands saved but not yet confirmed as run |
-| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay, `pr-poll`, `wrapup` (the timeout of a wrap-up helper, `WRAPUP_TIMEOUT` 900 s, and the retry after a failure, `WRAPUP_RETRY` 300 s, at most `WRAPUP_MAX` 5 attempts; see `coordinator.wrapup`) and `need-session` (`{id, due, task, need, since}`: the deadline of a need session, due = start + `sessions.need_timeout_seconds`; it fires once and escalates the need) |
+| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay, `pr-poll`, `wrapup` (the timeout of a wrap-up helper, `WRAPUP_TIMEOUT` 1200 s, and the retry after a failure, `WRAPUP_RETRY` 300 s, at most `WRAPUP_MAX` 5 attempts; see `coordinator.wrapup`) and `need-session` (`{id, due, task, need, since}`: the deadline of a need session, due = start + `sessions.need_timeout_seconds`; it fires once and escalates the need) |
 | `seq` | int | number of inputs handled; used for the `updated` order; request ids are `r<k>` with k above `seq` and every stored request number |
 | `need_session` | `{on, timeout}` or `{on: false, why}` | a fact the loop hands to `step` (from `sessions.need`, `sessions.need_timeout_seconds` and the provider check); never saved |
 

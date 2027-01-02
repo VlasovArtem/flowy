@@ -81,7 +81,7 @@ TERMINAL = flowy_schedule.TERMINAL  # merged, released, closed
 PR_STATES = ("open", "merged", "closed")
 PR_CIS = ("pending", "passed", "failed", "none")
 TIMER_KINDS = ("action-timeout", "wake", "pr-poll", "need-session", "wrapup")
-WRAPUP_TIMEOUT = 900  # seconds the wrap-up helper has to send its result
+WRAPUP_TIMEOUT = 1200  # seconds the wrap-up helper has to send its result (above the sum of its own step limits)
 WRAPUP_RETRY = 300  # seconds before a failed wrap-up runs again
 WRAPUP_MAX = 5  # attempts of one wrap-up
 PR_POLL_ID = "pr-poll"
@@ -1036,10 +1036,25 @@ def _wrapup_failed(run, reason):
                 need={"id": f"wrapup-{sig}", "text": f"wrap-up failed after {WRAPUP_MAX} attempts: {record['reason']}"[:MAX_TEXT]})
 
 
+def _wrapup_drop(run):
+    """Forget a wrap-up record that is still running or waiting, with its timer (it is obsolete or held)."""
+    coord = run.state.setdefault("coordinator", {})
+    coord.pop("wrapup", None)
+    _wrapup_timer(run, None)
+
+
 def _wrapup(run):
-    """All tasks merged and no wrap-up for this set yet: start one (a record of the same set is never restarted)."""
+    """All tasks merged and no wrap-up for this set yet: start one (a record of the same set is never restarted).
+    A running or waiting record whose set is gone (a task was added, the feature ended) is dropped with its timer."""
     sig = _wrapup_signature(run.state)
     record = (run.state.get("coordinator") or {}).get("wrapup")
+    if record and record.get("status") in ("running", "waiting") and record.get("signature") != sig:
+        _wrapup_drop(run)
+        record = None
+    if sig is not None and held(run.state):
+        if record and record.get("status") in ("running", "waiting"):
+            _wrapup_drop(run)  # the plan approval is missing again: it starts anew after the approval
+        return
     if sig is not None and sig != (record or {}).get("signature"):
         _wrapup_start(run, sig, 1)
 
@@ -1064,6 +1079,9 @@ def _op_wrapup(run, data):
             _reject(f"{key} must be one line of text of at most {MAX_TEXT} characters")
     record = (run.state.get("coordinator") or {}).get("wrapup") or {}
     if not (record.get("signature") == sig and record.get("attempts") == attempt and record.get("status") == "running"):
+        return
+    if _wrapup_signature(run.state) != sig:  # the set of merged tasks changed meanwhile: the result is obsolete
+        _wrapup_drop(run)
         return
     if not ok:
         _wrapup_failed(run, data.get("reason") or "the wrap-up failed")
@@ -1194,7 +1212,10 @@ def _on_timer(run):
     coord["timers"] = [t for t in coord["timers"] if t is not timer]
     if kind == "wrapup":
         record = coord.get("wrapup") or {}
-        if record.get("status") == "running":
+        if record.get("status") in ("running", "waiting") and (_wrapup_signature(run.state) != record.get("signature")
+                                                               or held(run.state)):
+            _wrapup_drop(run)  # obsolete or held: `_wrapup` starts a fresh one when it is due
+        elif record.get("status") == "running":
             _wrapup_failed(run, f"no wrap-up result within {WRAPUP_TIMEOUT} s")
         elif record.get("status") == "waiting":
             _wrapup_start(run, record["signature"], record["attempts"] + 1)
@@ -1616,7 +1637,7 @@ def _approval_refusal(state):
     return "plan approval not recorded: answer the approve-plan need first"
 
 
-HELD = ("launch", "feature-pr")  # outbox commands that wait for the plan approval (no agent starts, nothing is published)
+HELD = ("launch", "feature-pr", "wrapup")  # outbox commands that wait for the plan approval (no agent starts, nothing is published)
 
 
 def held(state):

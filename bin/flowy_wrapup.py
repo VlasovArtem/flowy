@@ -9,6 +9,7 @@ done is noted in `<feature dir>/.run/wrapup.json` for the signature, and a rerun
 import json
 import os
 import pathlib
+import subprocess
 import sys
 
 BIN = pathlib.Path(__file__).resolve().parent
@@ -174,6 +175,9 @@ def run(fdir, signature, attempt, deps=None):
                 table[step](fdir, state, deps)
             except RuntimeError as exc:
                 ok, reason = False, f"{step}: {exc}"
+                break
+            except subprocess.TimeoutExpired as exc:
+                ok, reason = False, f"{step}: timed out after {exc.timeout:g}s"
                 break
             except OSError as exc:
                 ok, reason = False, f"{step}: {type(exc).__name__}: {_one_line(exc)}"

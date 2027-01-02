@@ -334,12 +334,29 @@ def notify(cmd, ctx, state):
     need = need if isinstance(need, dict) else {}
     ctx.log(f"notify {need.get('id')}: {need.get('text')}")
     if isinstance(need.get("id"), str) and os.environ.get("FLOWY_NOTIFY") != "off":
+        if str(need["id"]).startswith("wrapup-") and not first_send(ctx, cmd):
+            ctx.log(f"notify {cmd.get('id')}: already sent, skipped")
+            return
         title = cmd.get("title") or f"{state.get('feature')} needs you"
         body = str(need.get("text") or need["id"])[:200]
         try:
             start_helper(ctx, ctx.fdir / "notify.log", "notify", str(ctx.fdir), title, body)
         except OSError as exc:
             ctx.log(f"notify {cmd.get('id')}: cannot start the helper: {exc}")
+
+
+def first_send(ctx, cmd):
+    """True once per command id: a marker file makes a replayed wrap-up notification (after a crash) a no-op."""
+    name = hashlib.sha1(str(cmd.get("id")).encode()).hexdigest()[:16]
+    marker = ctx.fdir / ".run" / f"notified-{name}"
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 class PollError(Exception):
@@ -671,6 +688,10 @@ def in_flight(ctx, name):
     return count(name) if callable(count) else 0
 
 
+def wrapup_busy(ctx):
+    return bool(in_flight(ctx, "wrapup") or "wrapup" in ctx.deferred)
+
+
 def start_feature_pr(ctx, signature, label):
     ctx.pr_signature = signature
     try:
@@ -686,13 +707,16 @@ def feature_pr_command(cmd, ctx, state):
         if sig != ctx.pr_signature:
             ctx.pr_pending = sig  # a duplicate never cancels a request that is already owed
         return
+    if wrapup_busy(ctx):  # the wrap-up makes the feature PR itself: this run waits for it
+        ctx.pr_pending = sig
+        return
     ctx.pr_pending = None
     start_feature_pr(ctx, sig, cmd.get("id"))
 
 
 def start_pending_feature_pr(ctx, state=None):
     """Start the feature-pr request that waited for the running helper; the signature is the state at launch."""
-    if ctx.pr_pending is None or in_flight(ctx, "feature-pr"):
+    if ctx.pr_pending is None or in_flight(ctx, "feature-pr") or wrapup_busy(ctx):
         return
     sig, ctx.pr_pending = ctx.pr_pending, None
     if state is not None:
@@ -703,12 +727,12 @@ def start_pending_feature_pr(ctx, state=None):
 
 def cleanup(cmd, ctx, state):
     """`what: session`: close the task's agterm sessions in a background helper (Popen and forget; nothing waits for
-    agtermctl). Outside agterm there is nothing to close. `worktree` is only logged: worktrees are removed by
-    `flowy-state cleanup`, never by the coordinator."""
+    agtermctl). Outside agterm there is nothing to close. `merged` (with `cleanup.auto`) runs `flowy-state cleanup
+    --auto` in a helper. `worktree` is only logged: worktrees are removed by that pass, not by this command."""
     n = str(cmd.get("task"))
     if cmd.get("what") == "worktree":
         ctx.log(f"cleanup {cmd.get('id')}: worktrees are removed by `flowy-state <feature> cleanup` "
-                "(the board's pass), never by the coordinator")
+                "(the board's pass, or the coordinator's helper with cleanup.auto)")
         return
     if cmd.get("what") == "merged":
         import flowy_cleanup
@@ -745,7 +769,7 @@ def close_session_helper(fdir, n):
         flowy_actions.task_close_wait(fdir, n, fdir / "tasks" / n, flowy_actions.session_log(fdir, n, "flowy-coordinator"))
 
 
-BLOCKERS = {"cleanup": ("cleanup", "close-session"), "wrapup": ("wrapup", "feature-pr", "close-session", "cleanup")}
+BLOCKERS = {"cleanup": ("cleanup", "close-session", "wrapup"), "wrapup": ("wrapup", "feature-pr", "close-session", "cleanup")}
 
 
 def defer(ctx, name, log, *args):
@@ -753,8 +777,13 @@ def defer(ctx, name, log, *args):
     ctx.deferred[name] = (log, args)
 
 
-def start_pending_helpers(ctx):
-    """Start each deferred helper none of whose blockers is in flight, and forget it."""
+def start_pending_helpers(ctx, state=None):
+    """Start each deferred helper none of whose blockers is in flight, and forget it. A deferred wrap-up is dropped
+    while the plan approval is missing (the step starts a new one after the approval)."""
+    if state is not None and "wrapup" in ctx.deferred:
+        import flowy_step
+        if flowy_step.held(state):
+            del ctx.deferred["wrapup"]
     for name in list(ctx.deferred):
         if any(in_flight(ctx, blocker) for blocker in BLOCKERS[name]):
             continue

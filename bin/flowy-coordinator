@@ -524,7 +524,7 @@ class Loop:
                 pass
             state = self.load()
             flowy_commands.start_pending_feature_pr(self.ctx, state)
-            flowy_commands.start_pending_helpers(self.ctx)
+            flowy_commands.start_pending_helpers(self.ctx, state)
             seen = set((state.get("coordinator") or {}).get("seen") or [])
             due = flowy_step.due_inputs(state, self.clock())
             if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}) and not self.helpers() \
