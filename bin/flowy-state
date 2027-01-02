@@ -588,7 +588,8 @@ def any_items(st, fdir, agterm, runner, listing):
         owned = dep and (dep.group(1) or dep.group(2))
         if nid.startswith("tq-") or nid == "budget" or (
                 owned and isinstance(tasks.get(owned), dict)
-                and flowy_schedule.is_tick_task(tasks[owned], runner)):
+                and (flowy_schedule.is_tick_task(tasks[owned], runner)
+                     or flowy_engine.task_engine(st, owned) == "coordinator")):
             continue
         answers.append(need)
     requests = [r for r in (st.get("requests") if isinstance(st.get("requests"), list) else [])
@@ -2749,10 +2750,12 @@ def run_as_input(fdir, cmd, args):
     if cmd in OTHER_WRITERS:
         refuse_for_coordinator(cmd)
     text = args[2] if len(args) == 3 and args[1] == "--" else (args[1] if len(args) == 2 else None)
-    if cmd == "answer" and text not in (None, "--sent", "--failed") and args and (m := re.fullmatch(r"(?:dep-|stop-)([0-9]+)(?:-a[0-9]+)?", args[0])):
+    if cmd == "answer" and text not in (None, "--sent", "--failed") and args and (m := re.fullmatch(r"dep-([0-9]+)|stop-([0-9]+)-a[0-9]+", args[0])):
         need = next((x for x in st.get("needs") or [] if x.get("id") == args[0]), None)
-        if need and "answer" not in need and one_line(text) == f"close task {m.group(1)}":
-            close_for_answer(fdir, m.group(1), args[0])
+        m_task = m.group(1) or m.group(2)
+        if need and "answer" not in need and str(need.get("task")) == m_task \
+                and one_line(text) == f"close task {m_task}":
+            close_for_answer(fdir, m_task, args[0])
             return True
     if cmd == "stall-branch":  # tasks of a coordinator feature run headless: there is no session to end
         if not args:

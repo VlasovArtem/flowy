@@ -635,6 +635,16 @@ class WaitAnyTest(Base):
             self.write_state(st)
             self.assertEqual(self.run_any("--any", "--timeout", "5", runtime="harness", runner="coordinator")[0], 124)
 
+    def test_wait_any_skips_answered_stops_of_a_coordinator_feature_without_runner(self):
+        answered = dict(self.polled("stop-3-a1", "retry", task=3), text="task 3 blocked: red repeats", applied="r1")
+        plain = self.stop_need(ago(3), "stop-4-a1", 4)
+        st = self.state()
+        st["engine"] = "coordinator"
+        self.write_state(st)
+        self.seed([answered, plain], [], {"3": {"stage": "blocked"}, "4": {"stage": "blocked"}})
+        code, out, _ = self.run_any("--any", "--timeout", "5", runtime="harness", runner="model")
+        self.assertEqual([(i["kind"], i["id"]) for i in self.items(out)], [("stop", "stop-4-a1")])
+
     def test_a_stop_is_not_marked_seen_when_the_print_fails(self):
         self.seed([self.stop_need(ago(5))], [], {"2": {"stage": "blocked"}})
         args = ("--any", "--timeout", "5")

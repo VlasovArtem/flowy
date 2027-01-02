@@ -144,6 +144,8 @@ class AnswerForm(Widget):
             return ""
         text = self.options[index] if index < len(self.options) else self.query_one("#other", Input).value.strip()
         note = self.query_one("#note", Input).value.strip()
+        if text == "leave it" or re.fullmatch(r"close task [0-9]+", text):
+            return text  # an action the coordinator matches exactly: a note would turn it into a free-text retry
         return f"{text} — {note}" if text and note else text
 
     def update_preview(self) -> None:

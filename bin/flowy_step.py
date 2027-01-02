@@ -56,7 +56,7 @@ error: it adds its id to `seen`, bumps `seq`, sets the feature `updated`, and re
 import hashlib
 import re
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import flowy_feature_pr_state
 import flowy_flow
@@ -1227,7 +1227,8 @@ def _apply_needs(run):
 def _need_fact(state):
     """`coordinator.need_session` (`{on, timeout}` or `{on: False, why}`): a fact the loop hands over, never saved."""
     fact = (state.get("coordinator") or {}).get("need_session")
-    if isinstance(fact, dict) and fact.get("on") is True and type(fact.get("timeout")) is int and fact["timeout"] > 0:
+    if isinstance(fact, dict) and fact.get("on") is True and type(fact.get("timeout")) is int \
+            and 1 <= fact["timeout"] <= 86400:
         return {"on": True, "timeout": fact["timeout"]}
     if isinstance(fact, dict) and fact.get("on") is False and _text(fact.get("why")):
         return {"on": False, "why": fact["why"]}
@@ -1294,7 +1295,7 @@ def _to_developer(run, n, need, why, direct=False):
     if direct:
         new["why"] = why
     else:
-        suffix = f" ({why})"
+        suffix = f" ({why[:MAX_TEXT // 2]})"
         new["text"] = str(need.get("text", ""))[:max(0, MAX_TEXT - len(suffix))] + suffix
     _replace_need(run, new)
     _drop_session_timer(run, new["id"])
@@ -1378,6 +1379,18 @@ def _live_need(run, nid, since):
     return need if isinstance(owner, dict) and "ended" not in owner and "decision" not in owner else None
 
 
+def _finished_late(owner, ts):
+    """The result was written after the saved deadline (a restart can apply it later than the timer is due)."""
+    try:
+        moment = datetime.fromisoformat(ts)
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+        deadline = _parse(owner["started"]) + timedelta(seconds=owner["timeout"])
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return False
+    return moment > deadline
+
+
 def _on_need_result(run):
     """The decision of a need session: `retry` is queued as a request, `escalate` goes to the developer."""
     inp, data = run.inp, run.inp["data"]
@@ -1394,6 +1407,9 @@ def _on_need_result(run):
     if need is None:
         return  # gone, another raise, or already decided: resolved, nothing to do
     task = run.task(n)
+    if _finished_late(need["owner"], inp.get("ts")):
+        _to_developer(run, n, need, f"need session finished after its time limit of {need['owner'].get('timeout')} s")
+        return
     if data["decision"] == "escalate":
         _to_developer(run, n, need, f"need session: {reason or 'no reason given'}")
         return

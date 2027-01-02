@@ -598,7 +598,7 @@ def _allowed_text(key: str) -> str:
         if key == "coordinator.pr_poll_seconds":
             return "integer >= 30"
         if key == "sessions.need_timeout_seconds":
-            return "integer >= 60"
+            return "integer 60 to 86400"
         return "integer 1 to 10" if key == "tick.max_fixes" else "integer >= 1"
     return "a number and s, m, h or d, for example 30m"
 
@@ -625,7 +625,7 @@ def validate(key: str, value: object, where: str = "") -> object:
     elif spec.type == "enum":
         ok = isinstance(value, str) and value in spec.allowed
     elif spec.type == "int":
-        ok = type(value) is int and value >= {"coordinator.pr_poll_seconds": 30, "sessions.need_timeout_seconds": 60}.get(key, 1) and (key != "tick.max_fixes" or value <= 10)
+        ok = type(value) is int and value >= {"coordinator.pr_poll_seconds": 30, "sessions.need_timeout_seconds": 60}.get(key, 1) and (key != "tick.max_fixes" or value <= 10) and (key != "sessions.need_timeout_seconds" or value <= 86400)
     elif spec.type == "duration":
         ok = isinstance(value, str) and bool(_DURATION.match(value))
     if not ok:

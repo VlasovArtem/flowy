@@ -367,6 +367,9 @@ class Loop:
                     and flowy_step.RETRY_OPTION in (need.get("options") or []) and text not in need["options"]):
                 return None
             n = m.group(1)
+            task = (state.get("tasks") or {}).get(n)
+            if not isinstance(task, dict) or flowy_step._stop_case(None, n, task) != "flow":
+                return None  # only a stopped flow applies free text as a retry
         else:
             return None
         text = text.strip()

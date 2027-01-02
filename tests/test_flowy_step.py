@@ -1689,6 +1689,22 @@ class NeedSessionTest(unittest.TestCase):
                 self.assertTrue(bookkeeping_only(base, new))
                 self.assertEqual((commands, new.get("requests") or []), ([], []))
 
+    def test_a_result_written_after_the_deadline_escalates(self):
+        base = owned_stop()
+        late = dict(need_result("nr-late", decision="retry", note="x"), ts=at(901))
+        new, commands = step(base, late, at(950))
+        self.assertEqual(new.get("requests") or [], [])
+        self.escalated(new, commands)
+        self.assertIn("after its time limit", need_of(new)["text"])
+        ok = dict(need_result("nr-ok", decision="retry", note="x"), ts=at(899))
+        new, _ = step(base, ok, at(950))
+        self.assertEqual(len(new.get("requests") or []), 1)
+
+    def test_a_timeout_above_a_day_is_no_session(self):
+        state, _ = fail_checks(checking())
+        self.assertFalse(flowy_step._need_fact({"coordinator": {"need_session": {"on": True, "timeout": 86401}}})["on"])
+        self.assertFalse(flowy_step._need_fact({"coordinator": {"need_session": {"on": True, "timeout": 10 ** 12}}})["on"])
+
     def escalated(self, new, commands):
         need = need_of(new)
         self.assertEqual((need.get("reply"), need.get("options")), ("board", OPTIONS))
