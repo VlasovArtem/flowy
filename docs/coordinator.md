@@ -53,7 +53,7 @@ The `id` inside the file is unchanged. Envelope:
 |---|---|---|
 | `v` | string | `"coord-1"` |
 | `id` | string, `[A-Za-z0-9._-]{1,100}` | unique per feature; a repeat of an id in `seen` is a no-op whatever its payload. Producers must not reuse an id for different data. The producer's own check is best effort (two producers can race); `step` is the authority through `seen` |
-| `type` | string | one of the six below |
+| `type` | string | one of the seven below |
 | `feature` | string | the feature folder name |
 | `ts` | string | ISO time of the producer (information only; the decision uses `now`) |
 | `task` | string | task number, where the type has one |
@@ -70,6 +70,7 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 | `pr-state` | the PR-state action (task 7) | `pr-<task>-<pr>-<obs>`, `<obs>` = first 16 hex of sha256 over `head`, `state`, `ci`, `unresolved`, the PR's GitHub `updatedAt`, and the id and attempt of the latest CI run | `{"pr": int, "state": "open" or "merged" or "closed", "head": str, "ci": "pending" or "passed" or "failed" or "none", "unresolved": int}` |
 | `state-change` | `flowy-state` (every write that is not one of the types above) | `sc-<uuid4 hex>` | `{"op": str, ...}`, see below |
 | `timer` | the coordinator, for a timer in `state.timers` that is due | `timer-<timer id>-<digits of its due time>` (cut and hashed above 100 characters) | `{"timer": "<timer id>", "kind": "action-timeout" or "wake"}` |
+| `need-result` | the `need-session` helper (`bin/flowy_need.py`) | `need-<task>-<need id>-<8 hex of sha256(since)>`, the same for one raise | `{"need": str, "since": str, "decision": "retry" or "escalate", "note"?: str (retry, at most 2000), "reason"?: str (escalate), "spawn"?: str, "session"?: str}`; `step` applies it (task 3 of #569) |
 
 `result.type` is one of the values of `flowy_flow.RESULTS[kind]` for the open action (`branch-ready`, `tests-written`,
 `red-ok`, `red-invalid`, `red-unjudged`, `committed`, `implemented`, `generated`, `checks-passed`, `checks-failed`,
@@ -121,6 +122,16 @@ so the flow takes it. `flowy-state request` is the `request` input. Read-only co
 
 A caller of `flowy-state` waits for the outcome: the coordinator writes `outcome/<id>.json` (`{"ok": true}` or
 `{"ok": false, "reason": str}`) after the save, and the caller reads it with a time limit (task 9).
+
+The `need-session` helper (`python -I flowy_commands.py need-session <feature dir> <task> <need id> <since> <timeout>`,
+[ADR 0083](adr/0083-no-resident-model-session-one-short-session-per-need.md)) claims the raise, then runs one headless
+`orchestrator` session with the tools `Read`, `Grep` and `Glob` only (no MCP, no slash commands) and the cap
+`sessions.budget_usd.orchestrator`. The brief is at most 8000 characters: the need text as data, the task fields and
+paths, no file content. The session ends with one line `FLOWY-NEED-DECISION {json}`: `retry` (optional `note`, at
+most 2000 characters) or `escalate` (`reason`). No provider other than `claude`, a need that is not open, a failed
+budget lookup, a budget cap, a non-zero exit, a timeout or unreadable output each give an `escalate` input with the
+reason. The ledger row (with `need` and `since`) is written before the launch and the cost snapshot before the input;
+`cost.md` lists the sessions per need. The helper never writes `state.json`.
 
 Examples:
 
@@ -221,6 +232,7 @@ a crash.
 | `launch` | `action` (id), `kind`, `task`, `attempt`, `timeout`, kind fields (`name`, `failures`, `findings`, ...) | starts the wrapper of the action | the wrapper creates `.run/actions/<id>/claim.json` exclusively (`flowy_actions.claim`); a second launch finds the claim and does nothing |
 | `stop` | `action` | stops the process group recorded in `proc.json` | stopping a group that is gone is a no-op |
 | `poll-pr` | `task`, `pr` | background action: reads the PR with `gh` and writes a `pr-state` input | read only; the input id is a hash of the observation, so the same observation is a duplicate and a real change is not |
+| `need-session` | `task`, `need`, `since`, `timeout` | background helper: one read-only session for one stop raise, writes one `need-result` input | the helper's exclusive claim per raise (`tasks/<n>/.run/need/<need>-<hash>/claim.json`); a second start writes nothing |
 | `feature-pr` | none (`task` is the task that merged) | background action: runs `bin/flowy-feature-pr <feature dir>`, which opens the feature PR, rewrites its body and marks it ready, as `flowy-state sync` does today | the script reuses the PR it finds; `step` emits it only when `flowy_feature_pr_state.needs_run(state)` is true, after a task became `merged` |
 | `notify` | `need` (a need object) | writes a log line and sends one desktop notification through `flowy_notify` (`FLOWY_NOTIFY=off` disables it); a failure is only logged | keyed by the need id; the log line repeats, and a repeat of a notification is harmless |
 | `outcome` | `input`, `ok`, `reason?` | writes `outcome/<input>.json` for a waiting `flowy-state` caller | the file is written by rename and the content is the same |
@@ -321,10 +333,12 @@ Fields the pure `step` reads or writes that sections 2-4 did not list. The modul
 ## 8. What starts the coordinator again
 
 The coordinator exits when no action is open, no timer is set, no background helper is running and the inbox is empty
-(section 1). A background helper (`poll-pr`, `feature-pr`) counts as running until its process exits, which is bounded
+(section 1). A background helper (`poll-pr`, `feature-pr`, `need-session`) counts as running until its process exits, which is bounded
 by its gh time limit (`FLOWY_GH_TIMEOUT`, `FLOWY_FEATURE_PR_TIMEOUT`). The loop keeps reading the inbox meanwhile, and
 once the last helper has exited it reads the inbox once more before it releases the lock. So a start that polls the
 open PRs handles the answers in the same run: a merge starts the dependent task before the process exits.
+
+`need-session` calls `wake` once after it wrote its `need-result` input (one start per raise, so it cannot loop).
 
 `wake` (`bin/flowy_wake.py`, [ADR 0079](adr/0079-wake-the-coordinator-and-the-orchestrator.md)) starts a coordinator only
 for an `engine: coordinator` feature whose `coordinator.lock` is free and that has an inbox input, an open action, a

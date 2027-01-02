@@ -21,6 +21,9 @@ reports through the inbox). Tests pass a fake runner.
   poll-pr   start `python -I flowy_commands.py poll-pr <feature dir> <task> <pr>` and forget it. The helper runs
             `gh` with a time limit and writes one `pr-state` input; on any failure it writes nothing, logs one line and
             exits 1, and the next poll retries (docs/coordinator.md section 4).
+  need-session   start `python -I flowy_commands.py need-session <feature dir> <task> <need> <since> <timeout>` and
+            forget it: one read-only orchestrator session for one stop raise (bin/flowy_need.py); it writes one
+            `need-result` input.
   feature-pr   the same for `flowy_commands.py feature-pr <feature dir>`, which runs bin/flowy-feature-pr.
   cleanup   `what: session`: inside agterm, start `python -I flowy_commands.py close-session <feature dir> <task>` and
             forget it; the helper closes the companions of wrappers that are gone and the task session once none of
@@ -55,7 +58,7 @@ EXEC = BIN / "flowy-exec"
 
 
 def helper_of(argv):
-    """`poll-pr`, `feature-pr`, `close-session` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
+    """`poll-pr`, `feature-pr`, `close-session`, `need-session` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
     argv = [str(a) for a in argv]
     return argv[3] if len(argv) > 3 and argv[2].endswith("flowy_commands.py") else None
 
@@ -513,10 +516,10 @@ def poll(fdir, n, pr, gh, now=None):
     return event["id"]
 
 
-def run_group(argv, timeout):
+def run_group(argv, timeout, env=None, cwd=None):
     """(code, stdout, stderr) of argv, in its own process group that is killed on a timeout (gh holds the pipes)."""
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          start_new_session=True) as p:
+                          start_new_session=True, env=env, cwd=cwd) as p:
         try:
             out, err = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -571,6 +574,13 @@ def main(argv):
                 what = "done"
             except Exception as exc:  # noqa: BLE001  (a close never fails the helper)
                 what = f"not closed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
+        elif (len(argv) == 6 and argv[0] == "need-session" and NAME_RE.fullmatch(argv[2])
+              and re.fullmatch(r"stop-\d+-a\d+", argv[3]) and argv[5].isdigit()):
+            import flowy_need
+            try:
+                what = flowy_need.run(argv[1], argv[2], argv[3], argv[4], int(argv[5]), run=run_group)
+            except Exception as exc:  # noqa: BLE001  (the helper never raises into the runner)
+                what = f"not run: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         elif len(argv) == 4 and argv[0] == "notify":
             import flowy_notify
             try:
@@ -579,7 +589,7 @@ def main(argv):
             except (Exception, SystemExit) as exc:  # noqa: BLE001  (a bad workspace config exits; never fail the helper)
                 what = f"not sent: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         else:
-            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | notify <feature dir> <title> <body>",
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body>",
                   file=sys.stderr)
             return 2
     except PollError as exc:
@@ -592,6 +602,19 @@ def main(argv):
 def start_helper(ctx, log, *args):
     log.parent.mkdir(parents=True, exist_ok=True)
     ctx.runner.start([sys.executable, "-I", BIN / "flowy_commands.py", *args], cwd=str(ctx.fdir), log=str(log))
+
+
+def need_session(cmd, ctx, state):
+    n, need, since = str(cmd.get("task")), str(cmd.get("need")), str(cmd.get("since"))
+    timeout = cmd.get("timeout", 900)
+    if not (NAME_RE.fullmatch(n) and re.fullmatch(rf"stop-{re.escape(n)}-a\d+", need)
+            and re.fullmatch(r"[0-9T:.+Z-]{1,40}", since) and type(timeout) is int and 1 <= timeout <= 86400):
+        ctx.log(f"need-session {cmd.get('id')}: needs a valid task, stop need, since and timeout, skipped")
+        return
+    try:
+        start_helper(ctx, run_dir(ctx, n) / "need.log", "need-session", str(ctx.fdir), n, need, since, str(timeout))
+    except OSError as exc:
+        ctx.log(f"need-session {cmd.get('id')}: cannot start the helper: {exc}")
 
 
 def poll_pr(cmd, ctx, state):
@@ -680,7 +703,7 @@ def not_yet(what):
 
 
 HANDLERS = {"launch": launch, "stop": stop, "outcome": outcome, "notify": notify,
-            "poll-pr": poll_pr, "feature-pr": feature_pr_command, "cleanup": cleanup}
+            "poll-pr": poll_pr, "need-session": need_session, "feature-pr": feature_pr_command, "cleanup": cleanup}
 
 
 def run(cmd, ctx, state):
