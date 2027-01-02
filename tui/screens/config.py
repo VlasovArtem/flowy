@@ -22,6 +22,8 @@ def show(value) -> str:
         return "-"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, list):
+        return ", ".join(str(i) for i in value) if value else "[]"
     return str(value)
 
 

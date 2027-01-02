@@ -130,6 +130,7 @@ class WorkspacesScreen(BoardScreen):
                  _pair("tracker", ws["tracker"]),
                  _pair("github", ws["github_repo"] or "-"),
                  _pair("linked", ", ".join(ws["linked"]) or "-"),
+                 _pair("leader", ws.get("leader") or "-"),
                  _pair("stale after", _duration(ws["stale_after"])),
                  "",
                  f"[b {RED}]● WAITING ON YOU[/]",

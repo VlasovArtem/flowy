@@ -143,5 +143,11 @@ class ConfigCommandTest(unittest.TestCase):
                          ["set", "cleanup.auto", "true", "--global", "--expect-hash", "g1"])
         self.assertEqual(build("engine", "tick", "workspace", "flowy", hashes),
                          ["set", "engine", "tick", "--workspace", "flowy", "--expect-hash", "w1"])
+        from tui.screens.config import show as tui_show
+        import flowy_config
+        key = "leader.required_checks"
+        for value in (["ci", "lint"], []):
+            text = tui_show(value)
+            self.assertEqual(flowy_config.parse_cli(key, build(key, text, "global", "flowy", hashes)[2]), value)
         self.assertEqual(build("engine", "", "workspace", "flowy", hashes),
                          ["unset", "engine", "--workspace", "flowy", "--expect-hash", "w1"])
