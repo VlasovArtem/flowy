@@ -229,6 +229,115 @@ class UnreadableEvidenceTest(MergeCase):
         self.assert_not_merged(FakeGh())
 
 
+class StrictEvidenceTest(MergeCase):
+    def assert_not_merged(self, gh):
+        code, out = self.run_helper(gh)
+        self.assertEqual(code, 0)
+        self.assertFalse([n for n in gh.names() if n.startswith("pr ready") or n.startswith("pr merge")], out)
+
+    def test_a_truncated_newer_retry_beside_a_clean_summary_is_no_permission(self):
+        (self.rdir / "revmux-r1.json").write_text(json.dumps({"outcome": "ok"}))
+        (self.rdir / "revmux-r1-retry1.json").write_text('{"outcome": "pau')
+        self.assert_not_merged(FakeGh())
+
+    def test_an_empty_summary_or_an_unknown_level_is_no_permission(self):
+        (self.rdir / "revmux-r1.json").write_text("{}")
+        self.assert_not_merged(FakeGh())
+        (self.rdir / "revmux-r1.json").unlink()
+        self.set_up_feature(level="bogus")
+        self.assert_not_merged(FakeGh())
+
+    def test_the_newest_readable_retry_is_judged(self):
+        old = self.rdir / "revmux-r1.json"
+        old.write_text(json.dumps({"outcome": "ok"}))
+        os.utime(old, (1, 1))
+        (self.rdir / "revmux-r1-retry1.json").write_text(json.dumps({"outcome": "paused"}))
+        self.assert_not_merged(FakeGh())
+
+
+class LastMomentTest(MergeCase):
+    """Changes made while the last network read runs: each write is checked again under the close lock."""
+
+    def during_graphql(self, fn):
+        test = self
+
+        class Late(FakeGh):
+            def __call__(self, args, cwd, timeout):
+                if args[0] == "api":
+                    fn(test)
+                return super().__call__(args, cwd, timeout)
+        return Late(view(isDraft=False))
+
+    def test_the_setting_turned_off_during_the_last_query_merges_nothing(self):
+        def off(test):
+            test.setting = False
+        gh = self.during_graphql(off)
+        self.assertEqual(self.run_helper(gh)[0], 0)
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")])
+
+    def test_a_need_or_a_close_hold_during_the_last_query_merges_nothing(self):
+        import flowy_statefile
+        edits = {"need": lambda s: s.update(needs=[{"id": "n1", "task": "1"}]),
+                 "close hold": lambda s: s.setdefault("coordinator", {}).update(closing={"1": {"since": "t"}})}
+        for name, fn in edits.items():
+            with self.subTest(name):
+                self.set_up_feature()
+
+                def edit(test, fn=fn):
+                    state = flowy_statefile.load(test.fdir)
+                    fn(state)
+                    write_state(test.fdir, state)
+                gh = self.during_graphql(edit)
+                self.assertEqual(self.run_helper(gh)[0], 0)
+                self.assertFalse([n for n in gh.names() if n.startswith("pr merge")])
+
+    def test_a_running_close_holds_off_the_write(self):
+        import fcntl
+        gh = FakeGh(view(isDraft=False))
+        with open(self.fdir / ".close.lock", "w") as lock, mock.patch.object(flowy_merge, "LOCK_WAIT", 0):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            code, out = self.run_helper(gh)
+        self.assertEqual(code, 0)
+        self.assertIn("close lock", out)
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")])
+
+    def test_a_refusal_after_ready_is_notified(self):
+        class Pending(FakeGh):
+            def __call__(self, args, cwd, timeout):
+                result = super().__call__(args, cwd, timeout)
+                if list(args[:2]) == ["pr", "ready"]:
+                    self.view = dict(self.view, statusCheckRollup=[{"__typename": "CheckRun", "name": "u",
+                                                                    "status": "IN_PROGRESS"}])
+                return result
+        gh = Pending()
+        self.assertEqual(self.run_helper(gh)[0], 0)
+        self.assertIn("pr ready 7", gh.names())
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("not merged", json.dumps(self.notes[0][1]))
+
+
+class HeadClaimTest(MergeCase):
+    def run_claimed(self, gh):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return flowy_merge.run(self.fdir, "1", 7, HEAD, "epic/x", gh, git_base=lambda f: "main",
+                                   notify=self.notify, setting=lambda f: True,
+                                   claim=flowy_merge.claim_head(self.fdir, "1", "7", HEAD))
+
+    def test_a_failed_merge_is_not_tried_again_for_the_same_head(self):
+        self.assertEqual(self.run_claimed(FakeGh(view(isDraft=False), merge=1)), 1)
+        gh = FakeGh(view(isDraft=False))
+        self.assertEqual(self.run_claimed(gh), 0)
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")])
+        self.assertEqual(len(self.notes), 1)
+
+    def test_a_refusal_before_any_write_takes_no_claim(self):
+        self.assertEqual(self.run_claimed(FakeGh(view(isDraft=False, reviewDecision="CHANGES_REQUESTED"))), 0)
+        gh = FakeGh(view(isDraft=False))
+        self.assertEqual(self.run_claimed(gh), 0)
+        self.assertIn(f"pr merge 7 --squash --match-head-commit {HEAD}", gh.names())
+
+
 class RevalidationTest(MergeCase):
     def edit_state(self, fn):
         import flowy_statefile

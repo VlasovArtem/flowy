@@ -489,6 +489,27 @@ class BackgroundCommandTest(CommandsCase):
         flowy_commands.run(dict(cmd, id="i.c5", head="abc1235"), self.ctx, state())
         self.assertEqual(len(self.runner.started), 2)
 
+    def test_a_merge_pr_that_cannot_start_leaves_no_marker(self):
+        cmd = {"id": "i.c3", "type": "merge-pr", "task": "1", "pr": 7, "head": "abc1234", "base": "epic/x"}
+        self.runner.fail = OSError("no fork")
+        flowy_commands.run(cmd, self.ctx, state())
+        self.assertEqual(len(self.lines), 1)
+        self.assertFalse((self.fdir / "tasks" / "1" / ".run" / "merge-7-abc1234.launch").exists())
+        self.runner.fail = None
+        flowy_commands.run(dict(cmd, id="i.c4"), self.ctx, state())
+        self.assertEqual(len(self.runner.started), 1)
+
+    def test_the_merge_pr_cli_claims_the_head(self):
+        import flowy_merge
+        seen = []
+
+        def fake_run(*args, claim=None, **kwargs):
+            seen.append(claim)
+            return 0
+        with mock.patch.object(flowy_merge, "run", fake_run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(flowy_commands.main(["merge-pr", str(self.fdir), "1", "7", "abc1234", "epic/x"]), 0)
+        self.assertTrue(callable(seen[0]))
+
     def test_feature_pr_starts_the_detached_helper(self):
         flowy_commands.run({"id": "i.c1", "type": "feature-pr", "task": "1"}, self.ctx, state())
         self.assertEqual([s["argv"] for s in self.runner.started], [HELPER + ["feature-pr", str(self.fdir)]])

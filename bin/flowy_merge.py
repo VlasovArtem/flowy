@@ -5,15 +5,19 @@ PR is open, its head is `head` and the head the flow finished with (`tasks/<n>/.
 base is `base`, the recorded feature branch and not `git.base`; CI passed, no unresolved review thread, a review
 decision that is not `CHANGES_REQUESTED`; the ship gate of the review rounds says `ship`. Then it marks a draft
 ready and squash-merges with `--match-head-commit`. A refusal prints one line and returns 0 (it is not a failure);
-a failed ready or merge sends one notification and returns 1. It never writes `state.json`: the merged state comes
+a failed ready or merge sends one notification and returns 1. Right before each write the saved state, the setting
+and the review evidence are checked again under the feature's `.close.lock`, held through the write; the CLI claims
+the head (`merge-<pr>-<head>.claim`) before its first write, so a head is tried once on every entry path. It never writes `state.json`: the merged state comes
 back as a `pr-state` input (`flowy_commands.poll`). No branch is deleted here (cleanup owns that). Every `gh` call
 goes through the `gh` runner it is given (`flowy_commands.make_gh`). Standard library plus flowy modules."""
+import fcntl
 import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import time
 
 BIN = pathlib.Path(__file__).resolve().parent
 if str(BIN) not in sys.path:
@@ -26,6 +30,9 @@ import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
 
 PollError = flowy_commands.PollError
+LEVELS = ("fast", "standard", "heavy")
+OUTCOMES = ("ok", "degraded", "paused", "failed")
+LOCK_WAIT = 60.0  # seconds the final check waits for a running close (`.close.lock`) before it refuses
 
 
 class Refused(Exception):
@@ -65,22 +72,35 @@ def plan_level(fdir, n):
         raise Refused("the plan is not readable, so the review level is unknown") from None
     block = text.split("---", 2) if text.startswith("---") else []
     found = re.search(r"^review:\s*(\S+)\s*$", block[1] if len(block) > 2 else "", re.M)
-    if not found:
-        raise Refused("the plan names no review level")
+    if not found or found.group(1) not in LEVELS:
+        raise Refused("the plan names no known review level")
     return found.group(1)
 
 
 def review_attempts(run_dir):
-    """The newest attempts of the review rounds; a round whose summaries are all unreadable raises Refused."""
+    """The newest attempt of each review round ({round: (path, summary)}, the order of
+    `flowy_review_ship.newest_attempts`). Every summary file of every round must be readable and name a known
+    outcome, so a truncated newer retry never lets an older summary stand in for it; else Refused."""
     try:
-        names = os.listdir(run_dir)
+        names = sorted(os.listdir(run_dir))
     except OSError:
         raise Refused("the review evidence is not readable") from None
-    attempts = flowy_review_ship.newest_attempts(run_dir)
-    rounds = {m.group(1) for m in map(flowy_review_ship.ROUND.match, names) if m}
-    if rounds - set(attempts):
-        raise Refused("a review summary is unreadable or malformed")
-    return attempts
+    best = {}
+    for name in names:
+        m = flowy_review_ship.ROUND.match(name)
+        if not m:
+            continue
+        path = pathlib.Path(run_dir) / name
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            key = (path.stat().st_mtime, len(name))
+        except (OSError, ValueError):
+            raise Refused(f"the review summary {name} is unreadable") from None
+        if not (isinstance(data, dict) and data.get("outcome") in OUTCOMES):
+            raise Refused(f"the review summary {name} is malformed")
+        if m.group(1) not in best or key > best[m.group(1)][0]:
+            best[m.group(1)] = (key, path, data)
+    return {r: (p, d) for r, (_, p, d) in best.items()}
 
 
 def read_facts(fdir, n, pr, head, setting):
@@ -125,11 +145,28 @@ def accepted_digest(run_dir):
     return value if isinstance(value, str) and value else None
 
 
-def check(fdir, n, pr, head, base, gh, git_base, setting):
-    """The live observation when every condition holds; raises Refused (or returns None for a merged PR)."""
-    task, repo, branch, finished = read_facts(fdir, n, pr, head, setting)
+def local_facts(fdir, n, pr, head, base, setting, gate=True):
+    """(repo, feature branch) when the saved state, the setting read now, the finished head and the review evidence
+    all still allow the merge; raises Refused. No network: it runs again right before each write."""
+    _, repo, branch, finished = read_facts(fdir, n, pr, head, setting)
     if not (head == finished and base == branch):
         raise Refused("the command no longer matches the finished head or the feature branch")
+    if gate:
+        ship_gate(fdir, n)
+    return repo, branch
+
+
+def ship_gate(fdir, n):
+    run_dir = pathlib.Path(fdir) / "tasks" / str(n) / ".run"
+    decision, message = flowy_review_ship.gate(plan_level(fdir, n), review_attempts(run_dir),
+                                               accepted_digest(run_dir), False)
+    if decision != "ship":
+        raise Refused(f"the ship gate says {decision}" + (f": {message}" if message else ""))
+
+
+def check(fdir, n, pr, head, base, gh, git_base, setting):
+    """The live observation when every condition holds; raises Refused (or returns None for a merged PR)."""
+    repo, _ = local_facts(fdir, n, pr, head, base, setting, gate=False)
     timeout = flowy_commands.gh_timeout()
     try:
         view = flowy_commands.ask(gh, ["pr", "view", str(pr), "--json", flowy_commands.VIEW_FIELDS], repo, timeout,
@@ -158,12 +195,56 @@ def check(fdir, n, pr, head, base, gh, git_base, setting):
         raise Refused("the review decision is missing or asks for changes")
     if "draft" not in obs:
         raise Refused("the draft flag is missing")
-    run_dir = pathlib.Path(fdir) / "tasks" / str(n) / ".run"
-    decision, message = flowy_review_ship.gate(plan_level(fdir, n), review_attempts(run_dir),
-                                               accepted_digest(run_dir), False)
-    if decision != "ship":
-        raise Refused(f"the ship gate says {decision}" + (f": {message}" if message else ""))
+    ship_gate(fdir, n)
     return obs
+
+
+class close_lock:
+    """The feature's `.close.lock` (the one `flowy-state close` holds from its hold to its close), so a close and
+    the final check plus write of a merge never interleave. Waiting longer than LOCK_WAIT is a refusal."""
+
+    def __init__(self, fdir):
+        self.path = pathlib.Path(fdir) / ".close.lock"
+
+    def __enter__(self):
+        try:
+            self.file = open(self.path, "w")
+        except OSError as exc:
+            raise Refused(f"cannot open the close lock: {flowy_events.one_line(exc)}") from None
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    self.file.close()
+                    raise Refused("a close of the feature holds the close lock") from None
+                time.sleep(0.05)
+            except OSError as exc:
+                self.file.close()
+                raise Refused(f"cannot take the close lock: {flowy_events.one_line(exc)}") from None
+
+    def __exit__(self, *exc):
+        self.file.close()
+        return False
+
+
+def claim_path(fdir, n, pr, head):
+    return pathlib.Path(fdir) / "tasks" / str(n) / ".run" / f"merge-{pr}-{head}.claim"
+
+
+def claim_head(fdir, n, pr, head):
+    """Take the one write attempt of this PR head (`merge-<pr>-<head>.claim`, exclusive create); a claim that
+    exists (an earlier ready or merge, even a failed one, or one running now) is a refusal."""
+    def claim():
+        try:
+            os.close(os.open(claim_path(fdir, n, pr, head), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        except FileExistsError:
+            raise Refused(f"a ready or merge of PR #{pr} at {head} was already tried") from None
+        except OSError as exc:
+            raise Refused(f"cannot claim the merge of {head}: {flowy_events.one_line(exc)}") from None
+    return claim
 
 
 def fail_reason(gh, args, repo, timeout):
@@ -179,41 +260,53 @@ def fail_reason(gh, args, repo, timeout):
     return flowy_events.one_line((err or "").strip().splitlines()[:1]) or f"exit {code}"
 
 
-def run(fdir, n, pr, head, base, gh, git_base=None, notify=None, setting=None):
+def run(fdir, n, pr, head, base, gh, git_base=None, notify=None, setting=None, claim=None):
     """Re-check the PR live, mark it ready and squash-merge it. Returns the exit code (0 done or refused, 1 failed).
-    Everything is checked again (state, setting and the live PR) before each remote write, so the merge is
-    checked right after a `gh pr ready` that took time; `--match-head-commit` guards the head, and a base changed in
-    that last moment is the one race `gh` cannot close."""
+    Before each remote write the live PR is read again, then, under the feature's close lock, the saved state, the
+    setting, the finished head and the review evidence are checked once more and the write runs while the lock is
+    held, so a close, a need or the setting turned off during the slow reads wins. `claim` (the CLI passes
+    `claim_head`) is called before the first write: one ready/merge attempt per head for every entry path.
+    `--match-head-commit` guards the head; a base changed between the last read and the merge is the one race `gh`
+    cannot close. A refusal after a `gh pr ready` that worked is notified (the PR is left ready, not merged)."""
     fdir, n = pathlib.Path(fdir), str(n)
     args = (fdir, n, pr, head, base, gh, git_base or default_git_base, setting or default_setting)
     merge = ["pr", "merge", str(pr), "--squash", "--match-head-commit", head]
-    first = True
+
+    def send(title, body):
+        sender = notify
+        if sender is None:
+            import flowy_notify
+            sender = flowy_notify.send
+        sender(fdir, [(title, body)])
+
+    readied = False
+    claimed = False
     while True:
         try:
             obs = check(*args)
+            if obs is None:
+                print(f"merge-pr: task {n}: already merged")
+                return 0
+            what, cmd = ("ready", ["pr", "ready", str(pr)]) if obs["draft"] and not readied else ("merge", merge)
+            with close_lock(fdir):
+                repo, _ = local_facts(fdir, n, pr, head, base, args[-1])
+                if not claimed and claim is not None:
+                    claim()
+                claimed = True
+                why = fail_reason(gh, cmd, repo, flowy_commands.gh_timeout())
         except Refused as exc:
-            print(f"merge-pr: task {n}: not merged: {flowy_events.one_line(exc)}")
+            reason = flowy_events.one_line(exc)
+            print(f"merge-pr: task {n}: not merged: {reason}")
+            if readied:
+                send(f"task {n}: PR #{pr} is ready but not merged", reason)
             return 0
-        if obs is None:
-            print(f"merge-pr: task {n}: already merged")
-            return 0
-        if first and obs["draft"]:
-            first = False
-            what, cmd = "ready", ["pr", "ready", str(pr)]
-        else:
-            what, cmd = "merge", merge
-        repo, timeout = flowy_statefile.load(fdir)["repo"], flowy_commands.gh_timeout()
-        why = fail_reason(gh, cmd, repo, timeout)
         if why is not None:
-            send = notify
-            if send is None:
-                import flowy_notify
-                send = flowy_notify.send
-            send(fdir, [(f"task {n}: merge of PR #{pr} failed", f"gh pr {what}: {why}")])
+            send(f"task {n}: merge of PR #{pr} failed", f"gh pr {what}: {why}")
             print(f"merge-pr: task {n}: gh pr {what} failed: {why}", file=sys.stderr)
             return 1
         if what == "merge":
             break
+        readied = True
     print(f"merge-pr: task {n}: PR #{pr} merged")
     try:
         flowy_commands.poll(fdir, n, pr, gh)

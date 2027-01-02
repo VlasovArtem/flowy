@@ -717,7 +717,8 @@ def main(argv):
         elif (len(argv) == 6 and argv[0] == "merge-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit()
               and HEAD_RE.fullmatch(argv[4]) and BASE_RE.fullmatch(argv[5])):
             import flowy_merge
-            code = flowy_merge.run(argv[1], argv[2], argv[3], argv[4], argv[5], make_gh(argv[1]))
+            code = flowy_merge.run(argv[1], argv[2], argv[3], argv[4], argv[5], make_gh(argv[1]),
+                                   claim=flowy_merge.claim_head(argv[1], argv[2], argv[3], argv[4]))
             if code:
                 return code
             what = "done"
@@ -808,12 +809,17 @@ def merge_pr(cmd, ctx, state):
     try:
         rdir = run_dir(ctx, n)
         rdir.mkdir(parents=True, exist_ok=True)
+        marker = rdir / f"merge-{pr}-{head}.launch"
         try:  # one helper per task PR and head: a replayed outbox or a restart meets the marker (ADR 0084)
-            os.close(os.open(rdir / f"merge-{pr}-{head}.launch", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
         except FileExistsError:
             ctx.log(f"merge-pr {cmd.get('id')}: already started for PR {pr} at {head}, skipped")
             return
-        start_helper(ctx, rdir / "merge.log", "merge-pr", str(ctx.fdir), n, str(pr), head, base)
+        try:
+            start_helper(ctx, rdir / "merge.log", "merge-pr", str(ctx.fdir), n, str(pr), head, base)
+        except OSError:
+            marker.unlink(missing_ok=True)  # not started: a replay may start it (the helper's claim still holds)
+            raise
     except OSError as exc:
         ctx.log(f"merge-pr {cmd.get('id')}: cannot start the helper: {exc}")
 
