@@ -80,7 +80,10 @@ FLOW_ONLY = ("config", "last", "before")
 TERMINAL = flowy_schedule.TERMINAL  # merged, released, closed
 PR_STATES = ("open", "merged", "closed")
 PR_CIS = ("pending", "passed", "failed", "none")
-TIMER_KINDS = ("action-timeout", "wake", "pr-poll", "need-session")
+TIMER_KINDS = ("action-timeout", "wake", "pr-poll", "need-session", "wrapup")
+WRAPUP_TIMEOUT = 900  # seconds the wrap-up helper has to send its result
+WRAPUP_RETRY = 300  # seconds before a failed wrap-up runs again
+WRAPUP_MAX = 5  # attempts of one wrap-up
 PR_POLL_ID = "pr-poll"
 DEFAULT_PR_POLL = 120  # seconds between the polls of the open task PRs (coordinator.pr_poll_seconds)
 NEED_KEYS = ("id", "text", "task", "options", "reply", "to", "poll", "kind")
@@ -993,7 +996,11 @@ def _op_cleanup(run, data):
             task["worktree"] = ""
 
 
-OPS = {"close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
+def _op_wrapup(run, data):
+    """Stub (task 4): the result of the wrap-up helper is not handled yet."""
+
+
+OPS = {"wrapup": _op_wrapup, "close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
        "cleanup": _op_cleanup, "init": _op_init, "budget": _op_budget, "config": _op_config, "pause": _op_pause, "task": _op_task, "stage": _op_stage, "phase": _op_phase, "event-done": _op_event_done, "need": _op_need, "answer": _op_answer,
        "done": _op_done, "request-done": _op_request_done, "release": _op_release, "sync": _op_sync,
        "feature": _op_feature, "link": _op_link, "orchestrator": _op_orchestrator}

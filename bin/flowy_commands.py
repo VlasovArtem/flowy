@@ -222,6 +222,8 @@ class Context:
         self._log = log
         self.pr_signature = None
         self.pr_pending = None
+        self.deferred = {}  # helper name -> (log, argv tail): started by `start_pending_helpers` once nothing blocks it
+        self.wrapup = True
 
     def log(self, text):
         line = f"{self.now()} flowy-coordinator: {flowy_events.one_line(text)}"
@@ -702,6 +704,10 @@ def close_session_helper(fdir, n):
     fdir = pathlib.Path(fdir)
     if flowy_actions.agterm_inside():
         flowy_actions.task_close_wait(fdir, n, fdir / "tasks" / n, flowy_actions.session_log(fdir, n, "flowy-coordinator"))
+
+
+def start_pending_helpers(ctx):
+    """Stub (task 4): start the deferred helpers that nothing blocks."""
 
 
 def not_yet(what):
