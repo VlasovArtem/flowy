@@ -14,6 +14,7 @@ from tests.state_helper import write_state
 sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_step  # noqa: E402
 import flowy_wrapup  # noqa: E402
 
 SIG = "0123456789abcdef"
@@ -157,6 +158,54 @@ class WrapupTest(WrapupCase):
         third = Deps(auto=False)
         self.wrap(third, sig="d" * 16)
         self.assertEqual(third.calls, ["feature-pr", "cost", "offer", "add", "diff", "commit"])
+
+
+class WrapupGuardTest(WrapupCase):
+    def record(self, **over):
+        sig = flowy_step._wrapup_signature(make_state())
+        return sig, {"wrapup": dict({"signature": sig, "attempts": 2, "status": "running"}, **over)}
+
+    def test_an_attempt_the_state_no_longer_wants_has_no_effect(self):
+        for name, over, tasks in (("dropped", {"status": "dropped"}, None), ("a newer attempt", {"attempts": 3}, None),
+                                  ("a task was added", {}, dict(TASKS, **{"3": {"stage": "todo"}}))):
+            with self.subTest(name):
+                sig, coord = self.record(**over)
+                extra = {"coordinator": coord}
+                if tasks:
+                    extra["tasks"] = tasks
+                self.state(branch="feature/x", github_repo="o/r", pr=100, **extra)
+                deps = Deps()
+                self.assertEqual(self.wrap(deps, sig=sig, attempt=2), (False, "obsolete"))
+                self.assertEqual(deps.calls, [])
+                data = inputs(self.fdir)[-1]["data"]
+                self.assertEqual((data["ok"], data["attempt"]), (False, 2))
+                self.assertIn("obsolete", data["reason"])
+
+    def test_a_state_change_during_a_step_stops_before_the_next_one(self):
+        sig, coord = self.record()
+        self.state(branch="feature/x", github_repo="o/r", pr=100, coordinator=coord)
+        case = self
+
+        class Moving(Deps):
+            def feature_pr(self, fdir):
+                out = super().feature_pr(fdir)
+                case.state(branch="feature/x", github_repo="o/r", pr=100, tasks=dict(TASKS, **{"3": {"stage": "todo"}}),
+                           coordinator=case.record(status="dropped")[1])
+                return out
+        deps = Moving(auto=False)
+        ok, reason = self.wrap(deps, sig=sig, attempt=2)
+        self.assertEqual((ok, deps.calls), (False, ["feature-pr"]))
+        self.assertTrue(reason.startswith("cost: obsolete"), reason)
+
+    def test_a_step_that_times_out_fails_with_the_time(self):
+        self.state()
+
+        class Slow(Deps):
+            def run(self, argv, timeout, env=None, cwd=None):
+                raise subprocess.TimeoutExpired(argv, timeout)
+        ok, reason = self.wrap(Slow(auto=False))
+        self.assertEqual((ok, reason), (False, "cost: timed out after 120s"))
+        self.assertIn("timed out", inputs(self.fdir)[-1]["data"]["reason"])
 
 
 class WrapupGitTest(WrapupCase):

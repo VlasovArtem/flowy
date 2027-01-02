@@ -2477,5 +2477,70 @@ class WrapupTest(unittest.TestCase):
                          {"signature": cmd["signature"], "attempts": 1, "status": "running"})
 
 
+
+class WrapupGuardTest(unittest.TestCase):
+    """A wrap-up whose set of merged tasks changed, or whose plan approval is missing again, is dropped; attempts
+    of one signature are never numbered twice."""
+
+    def started(self):
+        new, commands = last_merge()
+        [cmd] = wrapups(commands)
+        return new, cmd["signature"]
+
+    def test_a_task_added_while_a_wrapup_runs_drops_it_and_its_result(self):
+        started_, sig = self.started()
+        added, out = step(started_, change("sc-t3", op="task", task="3", set={"title": "later"}), at(10))
+        self.assertEqual((added["coordinator"]["wrapup"]["status"], wrap_timers(added), wrapups(out)),
+                         ("dropped", [], []))
+        late, out = step(added, wrap_result("sc-w1", sig, 1, True, report="report.md"), at(20))
+        self.assertEqual((kinds(out, "notify"), late["coordinator"]["wrapup"]["status"]), ([], "dropped"))
+
+    def test_an_obsolete_timer_or_result_starts_nothing(self):
+        started_, sig = self.started()
+        failed, _ = step(started_, wrap_result("sc-w1", sig, 1, False, reason="x"), NOW)
+        [event] = wrap_due(failed, at(flowy_step.WRAPUP_RETRY))
+        for name, base in (("waiting timer", failed), ("running result", started_)):
+            with self.subTest(name):
+                changed = deepcopy(base)
+                changed["tasks"]["3"] = {"stage": "implementation", "attempt": 1}  # no step has seen it yet
+                if name == "waiting timer":
+                    new, out = step(changed, event, at(flowy_step.WRAPUP_RETRY))
+                else:
+                    new, out = step(changed, wrap_result("sc-w2", sig, 1, True, report="report.md"), NOW)
+                self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+                self.assertEqual((new["coordinator"]["wrapup"]["status"], wrap_timers(new)), ("dropped", []))
+
+    def test_a_missing_plan_approval_holds_the_wrapup_and_the_approval_restarts_it(self):
+        self.assertIn("wrapup", flowy_step.HELD)
+        held_state, commands = last_merge(wrap_state(approval_required=True))
+        self.assertEqual((wrapups(commands), "wrapup" in held_state["coordinator"]), ([], False))
+        started_, sig = self.started()
+        started_["approval_required"] = True
+        held_, out = poke(started_, "sc-poke-h")
+        self.assertEqual((held_["coordinator"]["wrapup"]["status"], wrap_timers(held_), wrapups(out)),
+                         ("dropped", [], []))
+        held_["plan_approval"] = {"by": "dev"}
+        approved, out = poke(held_, "sc-poke-a")
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+        self.assertEqual(approved["coordinator"]["wrapup"]["status"], "running")
+
+    def test_a_set_that_comes_back_keeps_its_retry_count_and_new_result_ids(self):
+        started_, sig = self.started()
+        failed, _ = step(started_, wrap_result("sc-w1", sig, 1, False, reason="x"), NOW)
+        added, _ = step(failed, change("sc-t3", op="task", task="3", set={"title": "later"}), at(10))
+        added["tasks"]["3"].update(wrap_task(n="3", pr=45))
+        other, out = step(added, pr_state("pr-3-45-aa", "merged", "passed", pr=45, task="3"), at(20))
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["attempt"], other["coordinator"]["wrapup_tries"]), (1, {sig: 1}))
+        other["tasks"]["3"]["stage"] = "closed"  # closed unmerged: the first set is back
+        back, out = poke(other, "sc-poke-b")
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+        done, out = step(back, wrap_result(f"wrapup-{sig}-2", sig, 2, True, report="report.md"), at(30))
+        self.assertEqual(done["coordinator"]["wrapup"]["status"], "done")
+        self.assertEqual(len(kinds(out, "notify")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

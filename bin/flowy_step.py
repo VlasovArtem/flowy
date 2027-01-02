@@ -1036,11 +1036,32 @@ def _wrapup_failed(run, reason):
                 need={"id": f"wrapup-{sig}", "text": f"wrap-up failed after {WRAPUP_MAX} attempts: {record['reason']}"[:MAX_TEXT]})
 
 
+WRAPUP_TRIES_KEPT = 20  # signatures whose last attempt number is remembered (`coordinator.wrapup_tries`)
+
+
 def _wrapup_drop(run):
-    """Forget a wrap-up record that is still running or waiting, with its timer (it is obsolete or held)."""
-    coord = run.state.setdefault("coordinator", {})
-    coord.pop("wrapup", None)
+    """Stop a wrap-up record that is still running or waiting (it is obsolete or held): its status becomes `dropped`
+    (a helper that is still deferred or running sees it and stops) and its timer goes."""
+    record = run.state.setdefault("coordinator", {}).get("wrapup")
+    if isinstance(record, dict):
+        record["status"] = "dropped"
     _wrapup_timer(run, None)
+
+
+def _wrapup_next_attempt(run, sig):
+    """The next attempt number of `sig`: attempts of a signature are never numbered twice, so the result id
+    `wrapup-<sig>-<attempt>` of each launch is new and a dropped set that comes back keeps its retry count."""
+    coord = run.state.setdefault("coordinator", {})
+    tries = coord.get("wrapup_tries") if isinstance(coord.get("wrapup_tries"), dict) else {}
+    record = coord.get("wrapup") if isinstance(coord.get("wrapup"), dict) else {}
+    last = tries.get(sig, 0) if type(tries.get(sig, 0)) is int else 0
+    if record.get("signature") == sig and type(record.get("attempts")) is int:
+        last = max(last, record["attempts"])
+    if record.get("signature") and record.get("signature") != sig and type(record.get("attempts")) is int:
+        tries = {k: v for k, v in tries.items() if k != record["signature"]}
+        tries[record["signature"]] = record["attempts"]  # the replaced record's count, for when its set comes back
+        coord["wrapup_tries"] = dict(list(tries.items())[-WRAPUP_TRIES_KEPT:])
+    return last + 1
 
 
 def _wrapup(run):
@@ -1055,8 +1076,8 @@ def _wrapup(run):
         if record and record.get("status") in ("running", "waiting"):
             _wrapup_drop(run)  # the plan approval is missing again: it starts anew after the approval
         return
-    if sig is not None and sig != (record or {}).get("signature"):
-        _wrapup_start(run, sig, 1)
+    if sig is not None and (sig != (record or {}).get("signature") or record.get("status") == "dropped"):
+        _wrapup_start(run, sig, _wrapup_next_attempt(run, sig))
 
 
 def _cleanup_owed(state):

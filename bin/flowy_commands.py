@@ -48,6 +48,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 BIN = pathlib.Path(__file__).resolve().parent
@@ -334,29 +335,37 @@ def notify(cmd, ctx, state):
     need = need if isinstance(need, dict) else {}
     ctx.log(f"notify {need.get('id')}: {need.get('text')}")
     if isinstance(need.get("id"), str) and os.environ.get("FLOWY_NOTIFY") != "off":
-        if str(need["id"]).startswith("wrapup-") and not first_send(ctx, cmd):
-            ctx.log(f"notify {cmd.get('id')}: already sent, skipped")
-            return
         title = cmd.get("title") or f"{state.get('feature')} needs you"
         body = str(need.get("text") or need["id"])[:200]
+        # a wrap-up notice carries a delivery key: the detached sender sends it once, also when a replayed outbox
+        # (after a crash) starts the helper again
+        key = [delivery_key(cmd)] if str(need["id"]).startswith("wrapup-") else []
         try:
-            start_helper(ctx, ctx.fdir / "notify.log", "notify", str(ctx.fdir), title, body)
+            start_helper(ctx, ctx.fdir / "notify.log", "notify", str(ctx.fdir), title, body, *key)
         except OSError as exc:
             ctx.log(f"notify {cmd.get('id')}: cannot start the helper: {exc}")
 
 
-def first_send(ctx, cmd):
-    """True once per command id: a marker file makes a replayed wrap-up notification (after a crash) a no-op."""
-    name = hashlib.sha1(str(cmd.get("id")).encode()).hexdigest()[:16]
-    marker = ctx.fdir / ".run" / f"notified-{name}"
+def delivery_key(cmd):
+    """The stable key of one notification: the same for a command replayed from the saved outbox."""
+    return hashlib.sha1(str(cmd.get("id")).encode()).hexdigest()[:16]
+
+
+def send_once(fdir, title, body, key):
+    """The notify helper with a delivery key: send unless `.run/notified-<key>` says it was sent, and write that
+    marker only after the send succeeded (a failed or interrupted send is sent again by a replay)."""
+    import flowy_notify
+    fdir = pathlib.Path(fdir)
+    marker = fdir / ".run" / f"notified-{key}"
+    if marker.exists():
+        return "already sent"
+    flowy_notify.send(fdir, [(title, body)])
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
-        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
-    except FileExistsError:
-        return False
-    except OSError:
-        return True
-    return True
+        marker.touch()
+    except OSError as exc:
+        return f"sent (marker not written: {flowy_events.one_line(exc)})"
+    return "sent"
 
 
 class PollError(Exception):
@@ -554,12 +563,46 @@ def run_group(argv, timeout, env=None, cwd=None):
         return p.returncode, out, err
 
 
-def feature_pr(fdir, run=None):
+FEATURE_PR_LOCK_WAIT = 600  # seconds a feature-pr run waits for another one of the same feature
+
+
+def feature_pr(fdir, run=None, wait=None):
     """Run bin/flowy-feature-pr for the feature when the tasks call for it (flowy_feature_pr_state.needs_run).
     Returns its last output line; raises PollError on a failure or a timeout. The script is the one that
-    `flowy-state sync` runs; this helper only adds the process, the time limit and the log line."""
-    import flowy_feature_pr_state
+    `flowy-state sync` runs; this helper only adds the process, the time limit and the log line.
+    Runs of one feature never overlap, also across coordinator lifetimes (a helper outlives its coordinator): each
+    holds an flock on `feature_pr_lock(fdir)` and reads the state only once it has the lock."""
+    import fcntl
     fdir = pathlib.Path(fdir)
+    try:
+        fd = os.open(feature_pr_lock(fdir), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise PollError(f"the feature-pr lock cannot be opened: {exc}") from None
+    try:
+        deadline = time.monotonic() + (FEATURE_PR_LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise PollError("another feature-pr run of this feature still holds its lock") from None
+                threading.Event().wait(0.2)  # pause between lock tries
+        return _feature_pr_locked(fdir, run)
+    finally:
+        os.close(fd)  # releases the lock
+
+
+def feature_pr_lock(fdir):
+    """The lock file of the feature-pr runs of one feature: in the temp folder (the feature folder holds only what
+    the state owns), named by the resolved feature path."""
+    import tempfile
+    key = hashlib.sha1(str(pathlib.Path(fdir).resolve()).encode()).hexdigest()[:16]
+    return pathlib.Path(tempfile.gettempdir()) / f"flowy-feature-pr-{key}.lock"
+
+
+def _feature_pr_locked(fdir, run):
+    import flowy_feature_pr_state
     try:
         state = flowy_statefile.load(fdir)
         wanted = flowy_feature_pr_state.needs_run(state)
@@ -628,15 +671,18 @@ def main(argv):
                 what = flowy_need.run(argv[1], argv[2], argv[3], argv[4], int(argv[5]), run=run_group)
             except Exception as exc:  # noqa: BLE001  (the helper never raises into the runner)
                 what = f"not run: {type(exc).__name__}: {flowy_events.one_line(exc)}"
-        elif len(argv) == 4 and argv[0] == "notify":
+        elif len(argv) in (4, 5) and argv[0] == "notify" and (len(argv) == 4 or re.fullmatch(r"[0-9a-f]{16}", argv[4])):
             import flowy_notify
             try:
-                flowy_notify.send(pathlib.Path(argv[1]), [(argv[2], argv[3])])
-                what = "sent"
+                if len(argv) == 5:
+                    what = send_once(argv[1], argv[2], argv[3], argv[4])
+                else:
+                    flowy_notify.send(pathlib.Path(argv[1]), [(argv[2], argv[3])])
+                    what = "sent"
             except (Exception, SystemExit) as exc:  # noqa: BLE001  (a bad workspace config exits; never fail the helper)
                 what = f"not sent: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         else:
-            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | cleanup <feature dir> | wrapup <feature dir> <signature> <attempt> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body>",
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | cleanup <feature dir> | wrapup <feature dir> <signature> <attempt> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body> [<key>]",
                   file=sys.stderr)
             return 2
     except PollError as exc:
@@ -772,6 +818,20 @@ def close_session_helper(fdir, n):
 BLOCKERS = {"cleanup": ("cleanup", "close-session", "wrapup"), "wrapup": ("wrapup", "feature-pr", "close-session", "cleanup")}
 
 
+def wrapup_current(state, sig, attempt):
+    """True while the state still wants this wrap-up attempt: its record is running for that signature and attempt,
+    every live task is merged with that signature and the plan approval is not missing. A state with no record
+    (none was stored yet) does not stop it."""
+    import flowy_step
+    coord = state.get("coordinator") if isinstance(state.get("coordinator"), dict) else {}
+    record = coord.get("wrapup")
+    if record is None:
+        return True
+    return (isinstance(record, dict) and record.get("signature") == sig and str(record.get("attempts")) == str(attempt)
+            and record.get("status") == "running" and flowy_step._wrapup_signature(state) == sig
+            and not flowy_step.held(state))
+
+
 def defer(ctx, name, log, *args):
     """Store a helper to start later: a `close-session` started later in the same outbox run is then always seen."""
     ctx.deferred[name] = (log, args)
@@ -780,10 +840,8 @@ def defer(ctx, name, log, *args):
 def start_pending_helpers(ctx, state=None):
     """Start each deferred helper none of whose blockers is in flight, and forget it. A deferred wrap-up is dropped
     while the plan approval is missing (the step starts a new one after the approval)."""
-    if state is not None and "wrapup" in ctx.deferred:
-        import flowy_step
-        if flowy_step.held(state):
-            del ctx.deferred["wrapup"]
+    if state is not None and "wrapup" in ctx.deferred and not wrapup_current(state, *ctx.deferred["wrapup"][1][2:4]):
+        del ctx.deferred["wrapup"]
     for name in list(ctx.deferred):
         if any(in_flight(ctx, blocker) for blocker in BLOCKERS[name]):
             continue

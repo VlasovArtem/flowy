@@ -4,7 +4,8 @@
 pass (only with `cleanup.auto`; a failure is a `cleanup:` line in the report, never a failed wrap-up), then
 `feature-pr` (the feature PR is ready; features with a feature branch only), `cost` (`cost.md`), `report`
 (`report.md` with the `templates:` line) and `commit` (the feature path alone in the workspace repo). A step that is
-done is noted in `<feature dir>/.run/wrapup.json` for the signature, and a rerun skips it. The result is one
+done is noted in `<feature dir>/.run/wrapup.json` for the signature, and a rerun skips it. Before the run and
+before each step the state must still want this attempt (`flowy_commands.wrapup_current`); else it stops. The result is one
 `wrapup` state-change input; the coordinator notifies from it. Standard library only."""
 import json
 import os
@@ -154,6 +155,14 @@ def run(fdir, signature, attempt, deps=None):
     fdir = pathlib.Path(fdir)
     notes = []
     try:
+        state = flowy_statefile.load(fdir)
+        current = not isinstance(state, dict) or flowy_commands.wrapup_current(state, signature, attempt)
+    except (OSError, ValueError):
+        current = True  # the steps below report an unreadable state
+    if not current:  # a task was added, the feature ended or a newer attempt runs: no effect at all
+        result_input(fdir, signature, attempt, False, "obsolete: the state no longer wants this attempt", "", now=deps.now())
+        return False, "obsolete"
+    try:
         if deps.auto(fdir):
             deps.cleanup(fdir)
     except flowy_commands.PollError as exc:
@@ -171,6 +180,12 @@ def run(fdir, signature, attempt, deps=None):
         for step in STEPS:
             if step in done:
                 continue
+            state = flowy_statefile.load(fdir)  # the coordinator may have moved on while a step ran
+            if not isinstance(state, dict):
+                raise ValueError("state.json is not an object")
+            if not flowy_commands.wrapup_current(state, signature, attempt):
+                ok, reason = False, f"{step}: obsolete, the state no longer wants attempt {attempt} of {signature}"
+                break
             try:
                 table[step](fdir, state, deps)
             except RuntimeError as exc:
