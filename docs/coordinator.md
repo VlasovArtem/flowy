@@ -368,8 +368,8 @@ A helper (`poll-pr`, `feature-pr`) never starts the coordinator (a start polls a
 When a person is still needed: nothing runs by itself, so a coordinator killed with no living `flowy-exec` wrapper, no
 `wait --any` and no board stays stopped until one of the starters runs. A merge is noticed only at the next start that
 polls; no timer or daemon polls GitHub while nothing runs. A coordinator that crashes on start is started again by each
-later starter; see `coordinator.log` in the feature folder. What the coordinator does not do itself (stop needs,
-`add-task`, `revise-plan`, PR merges into the epic branch) is listed in [runtime.md](runtime.md).
+later starter; see `coordinator.log` in the feature folder. What the coordinator does not do itself (`release`, saving
+templates, escalated stops and questions, which go to the developer on the board) is listed in [runtime.md](runtime.md).
 
 ## 9. Plans, PR rounds, close and cleanup
 

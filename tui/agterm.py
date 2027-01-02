@@ -509,6 +509,8 @@ def plan_request(st: dict, rid: str, run=subprocess.run, kind: str = "add-task")
         return None, "the feature has no repo"
     if not re.fullmatch(r"r[0-9]+", rid):
         return None, f"invalid request {rid!r}"
+    if kind not in ("add-task", "revise-plan"):
+        return None, f"invalid request kind {kind!r}"
     base = pathlib.Path(st["_dir"]) / ".run" / f"plan-{rid}"
     marker = pathlib.Path(f"{base}.session")
     with planner_lock(st):  # check and reserve as one step
@@ -516,10 +518,15 @@ def plan_request(st: dict, rid: str, run=subprocess.run, kind: str = "add-task")
         if other:
             return None, f"planner already running: {other}"
         try:
+            if kind == "add-task":
+                again = ("If 1_plan.md or tasks/ already has the task of this request (an earlier session stopped), "
+                         "continue it instead of adding a second one.")
+            else:
+                again = ("If 1_plan.md already has the change of this request (an earlier session stopped), "
+                         "continue it instead of applying it twice.")
             write_private(f"{base}.md", f"Plan-only session for feature {st['feature']}. Follow the Plan-only session "
-                                        f"section of flowy-feature (`planning.md`) for request {rid}. If 1_plan.md or tasks/ already has the "
-                                        f"task of this request (an earlier session stopped), continue it instead "
-                                        f"of adding a second one.\n")
+                                        f"section of flowy-feature (`planning.md`) for the {kind.upper()} request "
+                                        f"{rid}. {again}\n")
             write_private(str(marker), "pending\n")
         except OSError as e:
             return None, str(e)

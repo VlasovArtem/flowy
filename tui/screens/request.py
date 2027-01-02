@@ -1,4 +1,4 @@
-"""A requested task: start a plan-only session for it, or withdraw it."""
+"""A requested plan change: start a plan-only session for it, or withdraw it."""
 from __future__ import annotations
 
 import json
@@ -38,7 +38,7 @@ def _fresh(st: dict) -> dict:
 
 def _refusal(st: dict, rid: str) -> str:
     """Why request rid cannot be started or withdrawn now, else ""."""
-    if not any(r["id"] == rid for r in plan_requests.open_add_requests(st)):
+    if not any(r["id"] == rid for r in plan_requests.open_plan_requests(st)):
         return f"{rid} is no longer open"
     live, complete = agterm.live_snapshot()
     if plan_requests.request_state(st, rid, live, complete)[0] in ("starting", "planning"):
@@ -59,7 +59,8 @@ def start_planning(st: dict, rid: str) -> tuple[bool, str]:
         st = _fresh(st)
         if why := plan_requests.ended(st) or _refusal(st, rid):
             return False, why
-        sid, why = agterm.plan_request(st, rid)
+        kind = next(r["kind"] for r in plan_requests.open_plan_requests(st) if r["id"] == rid)
+        sid, why = agterm.plan_request(st, rid, kind=kind)
     if sid is None:
         return False, f"{rid}: planner not started: {why}"
     return True, f"{rid}: planning started"
@@ -78,7 +79,7 @@ def withdraw(st: dict, rid: str) -> tuple[bool, str]:
 
 
 class RequestDialog(ModalScreen):
-    """A requested task with the buttons Start planning and Withdraw."""
+    """A requested plan change with the buttons Start planning and Withdraw."""
 
     DEFAULT_CSS = """
     RequestDialog { align: center middle; }
@@ -102,14 +103,17 @@ class RequestDialog(ModalScreen):
         payload = self.request["payload"]
         deps = payload.get("depends_on")
         deps = " ".join(f"#{d}" for d in deps) if isinstance(deps, list) and deps else "-"
+        title, body = plan_requests.request_summary(self.request)
+        add = self.request.get("kind") != "revise-plan"
         with Vertical(classes="dialog"):
             with Vertical(classes="head"):
-                yield Static(Text(f"{self.request['id']} · {payload.get('title') or ''}\n"))
+                yield Static(Text(f"{self.request['id']} · {title}\n"))
             with VerticalScroll(classes="body"):
                 yield Static(Text(f"state: {self.state_text()}"))
                 yield Static(Text(f"requested {format_time(self.request.get('since'))}"))
-                yield Static(Text(f"depends on: {deps}\n"))
-                yield Static(Text(str(payload.get("what") or "")))
+                if add:
+                    yield Static(Text(f"depends on: {deps}\n"))
+                yield Static(Text(body))
             with Vertical(classes="fixed"):
                 yield Static(HINT, classes="hint")
                 with ButtonRow(classes="buttons"):

@@ -331,7 +331,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         groups: dict[str, list[str]] = {g: [] for g in GROUPS}
         for n in sorted(tasks, key=task_order):
             groups[task_group(tasks[n])].append(n)
-        requests = plan_requests.open_add_requests(self.st)
+        requests = plan_requests.open_plan_requests(self.st)
         groups["requested"] = [r["id"] for r in requests]
         by_id = {r["id"]: r for r in requests}
         if not self.app.show_released:
@@ -360,7 +360,9 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         color = RED if state == "not planned" else DIM if state == "starting" else GREEN
         deps = payload.get("depends_on")
         deps = " ".join(f"#{esc(d)}" for d in deps) if isinstance(deps, list) and deps else f"[{DIM}]-[/]"
-        title = esc(" ".join(str(payload.get("title") or "-").split()))
+        if request.get("kind") == "revise-plan":
+            deps = f"[{DIM}]-[/]"
+        title = esc(plan_requests.request_summary(request)[0] or "-")
         return ["", esc(rid), title, f"[{color}]{esc(state)}[/]", deps, "", "", "", self.request_session(sid), ""]
 
     def request_session(self, sid: str | None) -> str:
@@ -375,7 +377,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
         key = self.current_key()
         if not key or not key.startswith("r:"):
             return None
-        return next((r for r in plan_requests.open_add_requests(self.st) if r["id"] == key[2:]), None)
+        return next((r for r in plan_requests.open_plan_requests(self.st) if r["id"] == key[2:]), None)
 
     def retry_hint(self, task: dict) -> str:
         closes = [f"{label} #{esc(task[key])}" for key, label in (("pr", "PR"), ("issue", "issue")) if task.get(key)]
@@ -426,7 +428,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
     def update_panel(self) -> None:
         needs = open_needs(self.st)
         request = self.current_request()
-        has_requests = bool(plan_requests.open_add_requests(self.st))
+        has_requests = bool(plan_requests.open_plan_requests(self.st))
         lines = [] if self.st.get("tasks") or has_requests else [Text("No tasks yet.")]
         if cur := self.current():
             lines.append(self.dates_line(*cur))
@@ -434,8 +436,11 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             payload = request["payload"]
             deps = payload.get("depends_on")
             deps = " ".join(f"#{d}" for d in deps) if isinstance(deps, list) and deps else "-"
-            lines.append(Text(f"{request['id']} · requested {format_time(request.get('since'))} · depends on {deps}"))
-            lines.append(Text(str(payload.get("what") or "")))
+            head = f"{request['id']} · requested {format_time(request.get('since'))}"
+            if request.get("kind") != "revise-plan":
+                head += f" · depends on {deps}"
+            lines.append(Text(head))
+            lines.append(Text(plan_requests.request_summary(request)[1]))
         if needs:
             lines.append(self.inbox_line(needs))
         panel = self.query_one("#detail", Static)
