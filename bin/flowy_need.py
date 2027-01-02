@@ -177,13 +177,28 @@ def adapter_line(brief_path, model, effort, env):
     return r.stdout
 
 
+NO_TRANSCRIPT = "no transcript of session"
+
+
+def _snapshot_of(task_dir, session_id, spawn):
+    """True when tasks/<n>/cost/ holds a snapshot of this session written for this spawn."""
+    for path in glob.glob(os.path.join(glob.escape(str(task_dir)), "cost", glob.escape(session_id) + "*.json")):
+        try:
+            snap = json.loads(pathlib.Path(path).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(snap, dict) and snap.get("session_id") == session_id and snap.get("spawn") == spawn:
+            return True
+    return False
+
+
 def record_cost(task_dir, session_id, spawn, cwd):
     """None when the snapshot was recorded, else why not. Never raises."""
     try:
         root = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
         found = glob.glob(os.path.join(glob.escape(root), "projects", "*", f"{session_id}.jsonl"))
         if not found:
-            return f"no transcript of session {session_id} under {root}"
+            return f"{NO_TRANSCRIPT} {session_id} under {root}"
         hook = {"transcript_path": found[0], "session_id": session_id, "cwd": str(cwd),
                 "hook_event_name": "SessionEnd"}
         env = dict(os.environ, FLOWY_TASK_DIR=str(task_dir), FLOWY_STEP="need", FLOWY_SPAWN=spawn)
@@ -191,8 +206,8 @@ def record_cost(task_dir, session_id, spawn, cwd):
                            env=env, capture_output=True, text=True, timeout=60)
         if r.returncode:
             return f"cost record exited {r.returncode}: {flowy_events.one_line(r.stderr)}"
-        if not glob.glob(os.path.join(glob.escape(str(task_dir)), "cost", glob.escape(session_id) + "*.json")):
-            return f"no cost snapshot of session {session_id} was written"
+        if not _snapshot_of(task_dir, session_id, spawn):
+            return f"no cost snapshot of session {session_id} and spawn {spawn} was written"
         return None
     except (OSError, subprocess.SubprocessError) as exc:
         return f"cost record failed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
@@ -316,4 +331,9 @@ def run(fdir, n, need_id, since, timeout, run=None, now=None):
     skipped = record_cost(task_dir, session, spawn, cwd)
     if skipped:
         _say(f"need {need_id}: cost not recorded: {skipped}")
+        # A transcript was there but its snapshot is missing (busy cost lock, failed record): the budget
+        # recheck would price the feature without this session, so a retry is not handed back.
+        # No transcript at all is the plan's known gap (the ledger row stays untracked in cost.md).
+        if decision and decision["decision"] == "retry" and not skipped.startswith(NO_TRANSCRIPT):
+            decision, why = None, f"cost not recorded: {_cut(skipped, 300)}"
     return finish(decision or {"decision": "escalate", "reason": why})

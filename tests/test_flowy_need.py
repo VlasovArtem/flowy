@@ -364,6 +364,86 @@ class NeedRunTest(NeedCase):
         self.assertEqual(self.only_input()["data"]["decision"], "retry")
 
 
+    def _cost_run(self, snapshot):
+        """A retry run whose transcript exists and whose `flowy-cost.py record` exits 0; `snapshot(env)` gives
+        the snapshot it writes (None: it writes nothing, as with a busy cost lock)."""
+        self.patch("record_cost", side_effect=REAL_RECORD)
+        claude = self.home / ".claude"
+
+        def run(argv, timeout, env=None, cwd=None):
+            sid = env["FLOWY_CLAUDE_SESSION_ID"]
+            transcript = claude / "projects" / "x" / f"{sid}.jsonl"
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_text("{}\n")
+            return 0, RETRY, ""
+
+        def sub(argv, **kw):
+            snap = snapshot(kw["env"], json.loads(kw["input"])["session_id"])
+            if snap is not None:
+                cost = pathlib.Path(kw["env"]["FLOWY_TASK_DIR"]) / "cost"
+                cost.mkdir(parents=True, exist_ok=True)
+                (cost / f"{snap['session_id']}.json").write_text(json.dumps(snap))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude)}), \
+                mock.patch("subprocess.run", side_effect=sub), contextlib.redirect_stdout(out):
+            flowy_need.run(self.fdir, "1", NEED, SINCE, 900, run=run)
+        return self.only_input()["data"], out.getvalue()
+
+    def test_a_retry_without_a_cost_snapshot_of_the_session_escalates(self):
+        for name, snapshot in (("nothing written", lambda env, sid: None),
+                               ("another spawn", lambda env, sid: {"session_id": sid, "spawn": "other", "usd": 1})):
+            with self.subTest(name):
+                data, log = self._cost_run(snapshot)
+                self.assertEqual(data["decision"], "escalate")
+                self.assertIn("cost not recorded", data["reason"])
+                self.assertIn("cost not recorded", log)
+                self.clear_inbox()
+                for p in self.need_dir().glob("*/claim.json"):
+                    p.unlink()
+                for p in (self.fdir / "tasks" / "1" / "cost").glob("*.json"):
+                    p.unlink()
+
+    def test_a_retry_with_the_cost_snapshot_of_the_session_stays_a_retry(self):
+        data, log = self._cost_run(lambda env, sid: {"session_id": sid, "spawn": env["FLOWY_SPAWN"], "usd": 0.1})
+        self.assertEqual(data["decision"], "retry")
+        self.assertNotIn("cost not recorded", log)
+
+    def test_a_launch_line_timeout_escalates_without_a_process(self):
+        self.adapter.side_effect = subprocess.TimeoutExpired("claude", 60)
+        run = fake_run(out=RETRY)
+        with mock.patch("sys.stdout"):
+            flowy_need.run(self.fdir, "1", NEED, SINCE, 900, run=run)
+        data = self.only_input()["data"]
+        self.assertEqual(data["decision"], "escalate")
+        self.assertIn("cannot start the session", data["reason"])
+        self.assertEqual(run.calls, [])
+
+    def test_undecodable_output_escalates(self):
+        run = fake_run(raises=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"))
+        with mock.patch("sys.stdout"):
+            flowy_need.run(self.fdir, "1", NEED, SINCE, 900, run=run)
+        data = self.only_input()["data"]
+        self.assertEqual((data["decision"], data["reason"]), ("escalate", "unreadable output"))
+
+    def test_a_refused_result_escalates_as_undeliverable(self):
+        real_check = flowy_inbox.check
+        calls = []
+
+        def check(event):
+            calls.append(event)
+            if len(calls) == 1:
+                raise flowy_inbox.InboxError("refused")
+            return real_check(event)
+
+        with mock.patch("flowy_inbox.check", side_effect=check), mock.patch("sys.stdout"):
+            flowy_need.run(self.fdir, "1", NEED, SINCE, 900, run=fake_run(out=RETRY))
+        data = self.only_input()["data"]
+        self.assertEqual((data["decision"], data["reason"]),
+                         ("escalate", "the session result could not be delivered"))
+
+
 class NeedCliTest(NeedCase):
     def test_the_real_launch_line_is_read_only_and_capped(self):
         cli = fake_cli(self.root / "claude", f'retry done\n{flowy_need.MARK} {{"decision":"retry"}}\n')
