@@ -524,10 +524,11 @@ class Loop:
                 pass
             state = self.load()
             flowy_commands.start_pending_feature_pr(self.ctx, state)
+            flowy_commands.start_pending_helpers(self.ctx)
             seen = set((state.get("coordinator") or {}).get("seen") or [])
             due = flowy_step.due_inputs(state, self.clock())
             if not busy(state, {e["data"]["timer"] for e in due if e["id"] in self.refused}) and not self.helpers() \
-                    and self.ctx.pr_pending is None:
+                    and self.ctx.pr_pending is None and not self.ctx.deferred:
                 return
             wrote = False
             for event in due:
@@ -760,7 +761,10 @@ def main(argv):
         extra = {"pr_poll": None} if test and os.environ.get("FLOWY_PR_POLL") == "off" else {}
         if test and os.environ.get("FLOWY_NEED") == "off":
             extra["need"] = None
-        return Loop(fdir, poll=poll, **extra).run()
+        loop = Loop(fdir, poll=poll, **extra)
+        if test and os.environ.get("FLOWY_WRAPUP") == "off":
+            loop.ctx.wrapup = False
+        return loop.run()
     except (CoordinatorError, flowy_store.StoreError, flowy_inbox.InboxError, OSError, ValueError) as exc:
         print(f"flowy-coordinator: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

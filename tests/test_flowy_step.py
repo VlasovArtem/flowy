@@ -401,6 +401,7 @@ class StopTest(unittest.TestCase):
             with self.subTest(name):
                 kept = deepcopy(refused)
                 new, commands = step(refused, change("sc-3", op="pause", task="1"), NOW)
+                commands = [c for c in commands if c["type"] != "wrapup"]
                 self.assertEqual([(c["type"], c["ok"]) for c in commands], [("outcome", False)])
                 self.assertTrue(commands[0]["reason"])
                 self.assertEqual(new["tasks"], kept["tasks"])
@@ -1223,7 +1224,7 @@ class StateChangeTest(unittest.TestCase):
         state = state_with(stage="merged")
         first, commands = step(state, change("sc-1", op="event-done", task="1", event="e-1"), NOW)
         self.assertEqual(first["tasks"]["1"].get("handled"), ["e-1"])
-        self.assertTrue(commands[-1]["ok"])
+        self.assertTrue([c for c in commands if c["type"] == "outcome"][-1]["ok"])
         second, commands = step(first, change("sc-2", op="event-done", task="1", event="e-1"), NOW)
         self.assertEqual(second["tasks"]["1"].get("handled"), ["e-1"])
         self.assertTrue(commands[-1]["ok"])

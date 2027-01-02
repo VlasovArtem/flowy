@@ -996,8 +996,84 @@ def _op_cleanup(run, data):
             task["worktree"] = ""
 
 
+def _wrapup_signature(state):
+    """The id of the set of merged tasks a wrap-up is for; None while a task is live or the feature is over."""
+    if state.get("stage") in ("released", "closed"):
+        return None
+    tasks = state.get("tasks") or {}
+    live = [n for n in _numbers(tasks) if isinstance(tasks[n], dict) and tasks[n].get("stage") != "closed"]
+    if not live or any(tasks[n].get("stage") not in ("merged", "released") for n in live):
+        return None
+    return hashlib.sha256(repr([[n, tasks[n].get("pr")] for n in live]).encode()).hexdigest()[:16]
+
+
+def _wrapup_timer(run, timer):
+    coord = run.state.setdefault("coordinator", {})
+    coord["timers"] = [t for t in coord.get("timers") or [] if t.get("kind") != "wrapup"] + ([timer] if timer else [])
+
+
+def _wrapup_start(run, sig, attempt):
+    t = _feature_pr_task(run.state)
+    run.state.setdefault("coordinator", {})["wrapup"] = {"signature": sig, "attempts": attempt, "status": "running"}
+    run.command("wrapup", t, signature=sig, attempt=attempt)
+    _wrapup_timer(run, {"id": f"wrapup-{sig}-{attempt}", "kind": "wrapup", "task": t,
+                        "due": _stamp(_parse(run.now) + timedelta(seconds=WRAPUP_TIMEOUT))})
+
+
+def _wrapup_failed(run, reason):
+    record = run.state["coordinator"]["wrapup"]
+    sig, attempt = record["signature"], record["attempts"]
+    record["reason"] = " ".join(str(reason).split())[:MAX_TEXT]
+    t = _feature_pr_task(run.state)
+    if attempt < WRAPUP_MAX:
+        record["status"] = "waiting"
+        _wrapup_timer(run, {"id": f"wrapup-{sig}-{attempt}-retry", "kind": "wrapup", "task": t,
+                            "due": _stamp(_parse(run.now) + timedelta(seconds=WRAPUP_RETRY))})
+        return
+    record["status"] = "failed"
+    _wrapup_timer(run, None)
+    run.command("notify", t, title=f"{run.state.get('feature')}: wrap-up failed",
+                need={"id": f"wrapup-{sig}", "text": f"wrap-up failed after {WRAPUP_MAX} attempts: {record['reason']}"[:MAX_TEXT]})
+
+
+def _wrapup(run):
+    """All tasks merged and no wrap-up for this set yet: start one (a record of the same set is never restarted)."""
+    sig = _wrapup_signature(run.state)
+    record = (run.state.get("coordinator") or {}).get("wrapup")
+    if sig is not None and sig != (record or {}).get("signature"):
+        _wrapup_start(run, sig, 1)
+
+
+def _cleanup_owed(state):
+    """The first merged or released task whose cleanup is not done or off (a missing status is owed)."""
+    tasks = state.get("tasks") or {}
+    for n in _numbers(tasks):
+        task = tasks[n]
+        if isinstance(task, dict) and task.get("stage") in ("merged", "released") \
+                and (task.get("cleanup") or {}).get("status") not in ("done", "off"):
+            return n
+    return None
+
+
 def _op_wrapup(run, data):
-    """Stub (task 4): the result of the wrap-up helper is not handled yet."""
+    sig, attempt, ok = data.get("signature"), data.get("attempt"), data.get("ok")
+    if not (_text(sig) and type(attempt) is int and attempt >= 1 and type(ok) is bool):
+        _reject("wrapup needs signature, attempt (a number from 1) and ok")
+    for key in ("reason", "report"):
+        if key in data and not (isinstance(data[key], str) and len(data[key]) <= MAX_TEXT and "\n" not in data[key]):
+            _reject(f"{key} must be one line of text of at most {MAX_TEXT} characters")
+    record = (run.state.get("coordinator") or {}).get("wrapup") or {}
+    if not (record.get("signature") == sig and record.get("attempts") == attempt and record.get("status") == "running"):
+        return
+    if not ok:
+        _wrapup_failed(run, data.get("reason") or "the wrap-up failed")
+        return
+    record["status"] = "done"
+    record.pop("reason", None)
+    _wrapup_timer(run, None)
+    run.command("notify", _feature_pr_task(run.state), title=f"{run.state.get('feature')}: wrap-up done",
+                need={"id": f"wrapup-{sig}",
+                      "text": f"{run.state.get('feature')}: all tasks merged, wrap-up done ({data.get('report', '')})"})
 
 
 OPS = {"wrapup": _op_wrapup, "close-hold": _op_close_hold, "close": _op_close, "close-release": _op_close_release,
@@ -1111,8 +1187,18 @@ def _on_timer(run):
             return  # a replay of an earlier firing
         coord["timers"] = [t for t in coord["timers"] if t is not timer]
         _poll_open(run, timer=True)
+        owed = _cleanup_owed(run.state)
+        if owed is not None:
+            run.command("cleanup", owed, what="merged")
         return
     coord["timers"] = [t for t in coord["timers"] if t is not timer]
+    if kind == "wrapup":
+        record = coord.get("wrapup") or {}
+        if record.get("status") == "running":
+            _wrapup_failed(run, f"no wrap-up result within {WRAPUP_TIMEOUT} s")
+        elif record.get("status") == "waiting":
+            _wrapup_start(run, record["signature"], record["attempts"] + 1)
+        return
     if kind == "need-session":
         need = _live_need(run, timer.get("need"), timer.get("since"))
         if need is not None:
@@ -1835,6 +1921,7 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
         _block(run, exc.task, exc)
     _after(run)
     _close_sessions(state, run)
+    _wrapup(run)
     coord = run.state.setdefault("coordinator", {})
     if not (input["type"] == "timer" and input["data"].get("kind") == "pr-poll") and not _stale_attempt(state, input):
         coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
