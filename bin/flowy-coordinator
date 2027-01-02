@@ -35,8 +35,6 @@ coordinator exits; whoever writes the answer into inbox/ (`flowy-state`, task 9)
 only."""
 import fcntl
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import os
 import pathlib
@@ -55,6 +53,7 @@ import flowy_away  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_scope  # noqa: E402
 import flowy_tick_report  # noqa: E402
+import flowy_tick_spec  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
@@ -90,20 +89,10 @@ def probe(folder):
 SCOPE_WHY = "approved scope answer"
 
 
-_TICK = None
-
-
 def flow_config(fdir, plan):
-    """The flow config of a task plan, built by `flow_config` of bin/flowy-tick (task 7 of #771 moves it to
-    `flowy_tick_spec`). Any failure is a ValueError."""
-    global _TICK
+    """The flow config of a task plan, built by `flowy_tick_spec.flow_config`. Any failure is a ValueError."""
     try:
-        if _TICK is None:
-            loader = importlib.machinery.SourceFileLoader("flowy_tick_config", str(BIN / "flowy-tick"))
-            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-            loader.exec_module(module)
-            _TICK = module
-        return _TICK.flow_config(fdir, plan)
+        return flowy_tick_spec.flow_config(fdir, plan)
     except Exception as exc:
         raise ValueError(str(exc)) from exc
 

@@ -336,7 +336,7 @@ class InboxScreen(BoardScreen):
         if nid.startswith(("tq-", "dep-")) or nid == "budget":
             error = agterm.trigger_tick(st)
             if error:
-                self._say(f"{st['feature']}: {nid} recorded, tick not started: {error}", "error")
+                self._say(f"{st['feature']}: {nid} recorded, coordinator not started: {error}", "error")
             else:
                 self._say(f"{st['feature']}: {nid} recorded")
         else:

@@ -86,7 +86,8 @@ class StateTest(StateBase):
             r = self.st_real("request", "retry", '{"task":2}', env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(self.state()["requests"][-1]["kind"], "retry")
-            self.assertEqual(self.state()["requests"][-1]["payload"], {"task": 2})
+            self.assertEqual(self.state()["requests"][-1]["payload"]["task"], 2)
+            self.assertIn("seen", self.state()["requests"][-1]["payload"])
         with self.subTest("close --task of the tick task"):
             dry = self.st_real("close", "--task", "1", "--dry-run", env=env)
             self.assertEqual(dry.returncode, 0, dry.stderr)

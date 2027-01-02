@@ -1,5 +1,5 @@
-"""Starting a task from the board: its coordinator headless (detached) outside agterm, or `flowy tick` for a tick
-task. No Textual here."""
+"""Starting a task from the board: its coordinator, detached, or the orchestrator; a tick task is refused.
+No Textual here."""
 from __future__ import annotations
 
 import json
@@ -16,6 +16,7 @@ import board_model
 
 ROOT = agterm.ROOT
 sys.path.append(str(ROOT / "bin"))
+import flowy_engine  # noqa: E402
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
@@ -218,28 +219,11 @@ def _state(st: dict, strict: bool = False) -> dict | None:
         return None if strict else st
 
 
-def configured_runner(st: dict) -> str:
-    """The workspace's `engine`, "model" when not set. Blocks: call from a thread worker."""
-    done = subprocess.run([*script_argv(ROOT / "bin" / "flowy"), "ws", "engine"], capture_output=True, text=True,
-                          timeout=60, env={**os.environ, "FLOWY_WS": st["_ws"]})
-    rest = flowy_schedule_inputs.forward_warning(done.stderr)
-    if done.returncode == 0:
-        return done.stdout.strip()
-    if flowy_schedule_inputs._FAKE_MISSING.fullmatch(rest.strip()):  # the fakes of the tests only
-        return "model"
-    raise RuntimeError(f"engine: {rest.strip()}")
-
-
 def tick_task(st: dict, n: int) -> bool:
-    """Whether starting task n is a tick start: its runner is tick, or it is new and the config says tick.
-
-    Blocks: call from a thread worker."""
+    """Whether starting task n is not the board's own launch: the coordinator runs it, or it is a tick task."""
     if agterm.coordinator_feature(st):  # the coordinator decides: no start gate, no headless launch here
         return True
-    task = (_state(st).get("tasks") or {}).get(str(n)) or {}
-    if "runner" in task:
-        return task["runner"] == "tick"
-    return task.get("stage") == "todo" and not task.get("attempt", 0) and configured_runner(st) == "tick"
+    return flowy_engine.task_engine(_state(st), n) == "tick"
 
 
 def _close_request(feature_dir: pathlib.Path, rid: str) -> tuple[bool, str]:
@@ -280,7 +264,7 @@ def _waiting(st: dict, state: dict, n: int, request: dict) -> str:
         if task.get("stage") == "todo" and flowy_schedule.approval_open(state):
             return "waits for the plan approval"  # plan() has no entry for a todo task with an open claim
         order, deps = flowy_schedule_inputs.graph(feature_dir, state)
-        runner = flowy_schedule_inputs.runner(feature_dir)
+        runner = flowy_engine.runner_of(state)
         cap = flowy_schedule_inputs.cap(feature_dir)
         live = flowy_schedule_inputs.live_models(feature_dir, state.get("tasks") or {}, runner)
         why = flowy_schedule.plan(state, order, deps, runner, cap, live)["waiting"].get(request["id"])
@@ -313,30 +297,13 @@ def _closed(state: dict, n: int, request: dict | None) -> tuple[str, str]:
 
 
 def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
-    """Run a plain `flowy tick` for the feature, wait for request `rid` to close and say what came of it:
+    """Start the coordinator of the feature, wait for request `rid` to close and say what came of it:
     (severity, text), severity information, warning or error; "" is a started task.
 
-    The tick decides: it starts the request, queues it, or refuses it with a note. Blocks: call from a thread worker."""
-    feature_dir = pathlib.Path(st["_dir"]).resolve()
-    argv = [*script_argv(ROOT / "bin" / "flowy"), "tick", feature_dir.name]
-    timed_out = ""
-    if agterm.coordinator_feature(st):  # `flowy coordinate`, detached: the request is an input already
-        done = subprocess.CompletedProcess(argv, 0, "", "")
-        failed = agterm.start_coordinator(st)
-    else:
-        try:
-            done = subprocess.run(argv, capture_output=True, text=True, timeout=330,
-                                  env={**os.environ, "FLOWY_WS": st["_ws"]})
-        except subprocess.TimeoutExpired as e:  # the request may stay open: the check below says so
-            timed_out = str(e)
-            done = subprocess.CompletedProcess(argv, 1, "", timed_out)
-        except (OSError, subprocess.SubprocessError) as e:
-            return "error", str(e) or type(e).__name__
-        failed = ""
-    # the exit is the whole feature's (another task may have failed): the request says what came of this start
-    if done.returncode != 0:
-        failed = ((done.stderr or "").replace("flowy-tick: ", "").strip()
-                  or f"flowy tick failed (exit {done.returncode})")
+    A tick task is refused. Blocks: call from a thread worker."""
+    if not agterm.coordinator_feature(st):
+        return "error", flowy_engine.tick_refusal(st["_dir"], n)
+    failed = agterm.start_coordinator(st)  # `flowy coordinate`, detached: the request is an input already
     deadline = time.monotonic() + (0 if failed else WAIT_LIMIT)
     while True:
         state = _state(st, strict=True)
@@ -349,7 +316,7 @@ def start_tick(st: dict, n: int, rid: str, payload: dict) -> tuple[str, str]:
             continue
         request = next((r for r in state.get("requests") or [] if r.get("id") == rid), None)
         if request is None or request.get("status") != "open":
-            return ("error", timed_out) if timed_out else _closed(state, n, request)
+            return _closed(state, n, request)
         if failed:
             return "error", f"{failed}; the request stays queued"
         if time.monotonic() >= deadline:

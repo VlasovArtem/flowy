@@ -24,6 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "bin"))
 
 from flowy_cleanup import AGENT_VARS  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_names  # noqa: E402
 import flowy_waiters  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
@@ -304,7 +305,7 @@ def run_flowy_config(*args: str, timeout: int = 15) -> subprocess.CompletedProce
 
 def coordinator_feature(st: dict) -> bool:
     """Whether the feature runs on the coordinator engine (state.json says `engine: coordinator`)."""
-    return st.get("engine") == "coordinator"
+    return flowy_engine.feature_engine(st) == "coordinator"
 
 
 def coordinator_running(fdir: pathlib.Path) -> bool:
@@ -344,25 +345,12 @@ def start_coordinator(st: dict) -> str:
 
 
 def trigger_tick(st: dict) -> str:
-    """Start a detached `flowy tick <feature>` that logs to `.run/tick.log`: "" or why it did not start.
-    A coordinator feature has no tick: it starts its coordinator instead."""
+    """Start what runs the feature: its coordinator. "" or why nothing started: a feature with a tick task
+    gets the tick refusal; a model feature has nothing to start."""
     if coordinator_feature(st):
         return start_coordinator(st)
-    fdir = pathlib.Path(st["_dir"])
-    env = {k: v for k, v in os.environ.items() if k not in AGENT_VARS}
-    env["FLOWY_WS"] = st["_ws"]
-    try:
-        (fdir / ".run").mkdir(exist_ok=True)
-        with open(fdir / ".run" / "tick.log", "a", encoding="utf-8") as log:
-            try:
-                subprocess.Popen([*script_argv(ROOT / "bin" / "flowy"), "tick", st["feature"]], cwd=fdir, env=env,
-                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                 start_new_session=True)
-            except OSError as e:
-                log.write(f"board: tick not started: {e}\n")
-                return str(e)
-    except OSError as e:
-        return str(e)
+    if any(flowy_engine.task_engine(st, n) == "tick" for n in (st.get("tasks") or {})):
+        return flowy_engine.tick_refusal(st.get("_dir"))
     return ""
 
 

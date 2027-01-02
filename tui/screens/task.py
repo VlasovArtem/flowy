@@ -20,6 +20,7 @@ import agterm
 import board_links
 import flowy_task_view as tv
 from flowy_launch import script_argv
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 import headless
 from board_links import esc
@@ -122,7 +123,7 @@ def shared_folder_conflict(st: dict, n: str, worktree: bool) -> str | None:
 def start_refusal(st: dict, n: int, worktree: bool, gate: bool = True) -> str:
     """Why task n must not be started from the board now, or "": it runs, the folder is taken, or the start gate.
 
-    A tick task has no gate here (`gate=False`): the tick checks it. Blocks: call from a thread worker."""
+    A coordinator task has no gate here (`gate=False`): the coordinator checks it. Blocks: call from a thread worker."""
     if running := running_state(st, str(n)):
         return running_refusal(running, str(n))
     return shared_folder_conflict(st, str(n), worktree) or (gate_refusal(st, n) if gate else "")
@@ -162,7 +163,9 @@ def start_block(st: dict, n: str, running: tuple[str, str | None, dict[str, dict
         tick = headless.tick_task(st, int(n))
     except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
         return f"task {n} not started: {e}", "error"
-    return ("" if tick else gate_refusal(st, int(n))), "warning"  # the tick checks its own tasks
+    if tick and not agterm.coordinator_feature(st):  # a tick task: refused whatever the gate says
+        return flowy_engine.tick_refusal(st.get("_dir"), int(n)), "warning"
+    return ("" if tick else gate_refusal(st, int(n))), "warning"  # the coordinator checks its own tasks
 
 
 def start_payload(dialog: "StartDialog", n: int) -> dict:
@@ -487,12 +490,16 @@ class TaskScreen(FeatureScreenBase):
 
     @work(thread=True)
     def _dispatch_start(self, st: dict, n: int, payload: dict) -> None:
-        """A tick task runs `flowy tick`; another goes to the orchestrator, or starts headless outside agterm."""
+        """A tick task is refused; a coordinator task is queued for it; another goes to the orchestrator, or starts
+        headless outside agterm."""
         try:
             try:
                 tick = headless.tick_task(st, n)
             except Exception as e:  # noqa: BLE001 - an unhandled worker error would exit the app
                 self.app.call_from_thread(self.warn, f"task {n} not started: {e}", "error")
+                return
+            if tick and not agterm.coordinator_feature(st):
+                self.app.call_from_thread(self.warn, flowy_engine.tick_refusal(st.get("_dir"), n))
                 return
             if not tick and agterm.has_agterm(st["_ws"]):
                 self._start(st, n, payload)
@@ -517,10 +524,7 @@ class TaskScreen(FeatureScreenBase):
         self.app.call_from_thread(report, self.app, st, *sent)
 
     def _start_here(self, st: dict, n: int, payload: dict, tick: bool) -> None:
-        """Start from the board, by `flowy tick` or a headless coordinator. Blocks: call from a thread worker."""
-        if tick and payload.get("worktree") is False:  # the tick refuses it once it picks it; queued, it blocks others
-            self.app.call_from_thread(self.warn, "a tick task always uses a worktree")
-            return
+        """Start from the board, by the coordinator or a headless launch. Blocks: call from a thread worker."""
         with _start_lock:
             # the dialog may have been open for long; no orchestrator re-gates a start from the board
             if why := start_refusal(st, n, payload.get("worktree", True), gate=not tick):
@@ -536,7 +540,7 @@ class TaskScreen(FeatureScreenBase):
         if tick:
             severity, text = headless.start_tick(st, n, rid, payload)
             self.app.call_from_thread(self.warn, f"task {n} not started: {text}" if severity == "error"
-                                      else f"task {n}: {text}" if text else f"task {n} started on tick", severity)
+                                      else f"task {n}: {text}" if text else f"task {n} started on the coordinator", severity)
             self.app.call_from_thread(self.app.action_refresh)
             return
         ok, error = headless.start_headless(st, n, rid, payload)

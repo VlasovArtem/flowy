@@ -170,6 +170,7 @@ UNIT_FILES = frozenset((
     "test_untrusted_fixtures",
 ))
 INTEGRATION_FILES = frozenset((
+    "test_flowy_engine",
     "test_adr_index", "test_board_actions", "test_board_activation", "test_board_case", "test_flowy_schedule_inputs_parity",
     "test_board_cleanup", "test_board_config", "test_board_coordinator", "test_board_deliver", "test_board_deps",
     "test_board_footer", "test_board_headless", "test_board_links", "test_board_nudge", "test_board_phone", "test_board_poll", "test_board_screens", "test_board_shortcuts",
@@ -223,6 +224,7 @@ MIXED_UNIT_TESTS = {
     "test_flowy_flow_state": ("FlowStateTest.*",),
     "test_flowy_state": ("StateTest.*", "InitOriginTests.*"),
     "test_flowy_state_more": ("StateTest.*",),
+    "test_flowy_engine": ("ResolverTest.*",),
     "test_flowy_state_close": ("CloseTest.*",),
     "test_flowy_store": ("StoreTest.*", "StateFileTest.*"),
     "test_board_model": ("ModelTest.*",),
@@ -603,7 +605,7 @@ MIXED_INTEGRATION_TESTS = {
     "test_board_model": ("ModelTest.test_foreign_feature_reads_without_sessions", "ModelTest.test_foreign_feature_shows_not_taken_over"),  # runs the board's yq
     "test_flowy_flow_state": ("FlowStateTest.test_concurrent_decide", "FlowStateTest.test_lock_busy"),
     "test_flowy_state": ("StateTest.test_concurrent_writers", "StateTest.test_existing_dir_takes_precedence_over_workspace", "StateTest.test_invalid_workspace_and_missing_feature_errors", "StateTest.test_lock_timeout_nan_and_negative_use_default", "StateTest.test_workspace_feature_target_resolution"),
-    "test_flowy_state_more": ("StateTest.test_missing_command_prints_usage", "StateTest.test_release_refused_when_feature_pr_never_opened", "StateTest.test_release_requires_merged_feature_pr", "StateTest.test_release_with_merged_feature_pr", "StateTest.test_release_without_feature_pr_unchanged", "StateTest.test_request_add_task_with_planner"),
+    "test_flowy_state_more": ("StateTest.test_missing_command_prints_usage", "StateTest.test_release_refused_when_feature_pr_never_opened", "StateTest.test_release_requires_merged_feature_pr", "StateTest.test_release_with_merged_feature_pr", "StateTest.test_release_without_feature_pr_unchanged", "StateTest.test_request_add_task_with_planner", "StateTest.test_tick_task_requests_and_attempt_are_refused_and_close_still_works"),
     "test_flowy_state_close": ("CloseTest.test_close_concurrent_sync", "CloseTest.test_close_keeps_session_shared_while_running", "CloseTest.test_close_token_cmd_failure", "CloseTest.test_close_token_cmd_timeout", "CloseTest.test_close_workspace_lookup_failure", "CloseTest.test_close_workspace_lookup_timeout", "CloseTest.test_release_uses_workspace_token"),
     "test_flowy_state_sync": ("SyncTest.test_cas_compares_whole_record", "SyncTest.test_explicit_recovery_after_failed_fix_round", "SyncTest.test_gh_lock_free_and_cas_skips_concurrent_write", "SyncTest.test_gh_timeout_or_error_is_non_fatal", "SyncTest.test_preserved_stages_in_task_and_pr_states_sync", "SyncTest.test_single_task_sync_lock_timeout_and_cas_conflict", "SyncTest.test_single_task_sync_scopes_gh_liveness_and_cas", "SyncTest.test_single_task_sync_unknown_task_and_bad_command", "SyncTest.test_sync_keeps_live_continued_task", "SyncTest.test_sync_token_cmd_failure_empty_timeout_and_lookup_error_are_non_fatal", "SyncTest.test_sync_token_not_leaked", "SyncTest.test_sync_uses_github_token_cmd_once_and_passes_gh_token", "SyncTest.test_sync_without_token_cmd_inherits_env"),
     "test_docs": ("DocsTest.test_tick_runner_documented", "DocsTest.test_github_issue_links_docs_and_adr_0014",

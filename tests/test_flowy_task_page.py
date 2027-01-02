@@ -1424,7 +1424,7 @@ class ControlCallsTest(unittest.TestCase):
                 self.assertEqual(task_page.start_task(self.st, 1), (severity, text))
         with self.subTest("a tick task is refused and nothing is written"):
             write_state(self.fdir, {"feature": "feat", "engine": "tick", "needs": [], "requests": [],
-                                    "tasks": {"1": {"stage": "blocked", "attempt": 1}}})
+                                    "tasks": {"1": {"stage": "blocked", "attempt": 1, "runner": "tick"}}})
             with mock.patch.object(task_page, "run_state", return_value=self.done(0, "r5\n")) as run, \
                     mock.patch.object(task_page.headless, "start_tick", return_value=("information", "")) as tick:
                 self.assertEqual(task_page.start_task(self.st, 1), ("error", flowy_engine.tick_refusal(self.fdir, 1)))

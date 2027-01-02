@@ -19,6 +19,7 @@ import board_links
 import board_sync
 import flowy_cleanup
 import flowy_config
+import flowy_engine
 import headless
 import plan_requests
 from board_links import esc
@@ -30,13 +31,13 @@ from .actions import ActionsDialog
 from .base import (GROUP_COLOR, BoardScreen, ClickAction, FeatureScreenBase, GroupedTable, HeaderBar, group_heading,
                    orchestrator_session, repo_name, rich_text, session_cell)
 from .change_plan import ChangePlanDialog as BaseChangePlanDialog
-from .change_plan import has_number, record_request, report, send_request
+from .change_plan import has_number, report, send_request
 from .cleanup import NOT_WRITTEN, CleanupDialog
 from .close import TIMEOUT, CloseDialog, failure, run_state
 from .deps import DepsScreen
 from .footer import BoardFooter
 from .request import RequestDialog
-from .task import TaskScreen, _start_lock, start_refusal
+from .task import TaskScreen
 
 GROUPS = {"failed": ("✕", "FAILED / ◆ BLOCKED / ⧖ STALLED", RED), "active": ("▶", "ACTIVE", GREEN),
           "requested": ("+", "REQUESTED", YELLOW),
@@ -562,7 +563,7 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
             self.warn(f"retry already requested ({rid})")
         else:
             self._retrying = True
-            if inside:  # outside agterm only a tick task can be retried: the worker finds out
+            if inside:  # the worker finds out whether it can be retried
                 self.warn(f"retrying task {cur[0]}…", "information")
             self._retry(self.st, int(cur[0]))
 
@@ -582,29 +583,13 @@ class FeatureScreen(FeatureScreenBase, BoardScreen):
                 self.app.call_from_thread(self.warn, f"task {n} not retried: {e}", "error")
                 return
             if tick:
-                self._retry_tick(st, n)
+                self.app.call_from_thread(self.warn, flowy_engine.tick_refusal(st.get("_dir"), n))
             elif agterm.has_agterm(st["_ws"]):
                 self.app.call_from_thread(report, self.app, st, *send_request(st, "retry", {"task": n}))
             else:
                 self.app.call_from_thread(self.warn, "needs agterm")
         finally:
             self._retrying = False
-
-    def _retry_tick(self, st: dict, n: int) -> None:
-        """Continue a tick task with `flowy tick`. Blocks: call from a thread worker."""
-        payload = {"task": n}
-        with _start_lock:
-            if why := start_refusal(st, n, True, gate=False):  # the tick checks its own tasks
-                self.app.call_from_thread(self.warn, why)
-                return
-            rid, why = record_request(st, "retry", payload)
-        if rid is None:
-            self.app.call_from_thread(self.warn, f"request not recorded: {why}", "error")
-            return
-        severity, text = headless.start_tick(st, n, rid, payload)
-        self.app.call_from_thread(self.warn, f"task {n} not retried: {text}" if severity == "error"
-                                  else f"task {n}: {text}" if text else f"task {n} retried on tick", severity)
-        self.app.call_from_thread(self.app.action_refresh)
 
     def refresh_cleanup_status(self) -> None:
         """Run `cleanup --status` in a thread worker, then reload; a legacy row has no state.json to write."""

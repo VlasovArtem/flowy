@@ -215,10 +215,10 @@ class ClaimTest(unittest.TestCase):
 
     def test_request_records_seen(self):
         flow = lambda attempt, step: {"attempt": attempt, "step": step, "open": [], "count": 0}  # noqa: E731
-        self.put(tasks={"1": todo(),
-                        "2": {"stage": "implementation", "runner": "tick", "attempt": 1, "flow": flow(1, "run")},
-                        "3": {"stage": "blocked", "runner": "tick", "attempt": 2, "flow": flow(2, "blocked")},
-                        "4": todo()})
+        self.put(tasks={"1": todo(runner="model"),
+                        "2": {"stage": "implementation", "runner": "model", "attempt": 1, "flow": flow(1, "run")},
+                        "3": {"stage": "blocked", "runner": "model", "attempt": 2, "flow": flow(2, "blocked")},
+                        "4": todo(runner="model")})
         self.assertEqual(self.request("start-task", {"task": 1}), "r1")
         self.assertEqual(self.request("start-task", {"task": 2}), "r2")
         self.assertEqual(self.request("start-task", {"task": 3}), "r3")
@@ -237,8 +237,9 @@ class ClaimTest(unittest.TestCase):
         self.put(tasks={"1": {"stage": "failed", "runner": "tick", "attempt": 1, "flow": done},
                         "2": {"stage": "failed", "runner": "tick", "attempt": 1, "flow": stopped,
                               "note": "PR #7 closed unmerged"}})
-        self.assertEqual(self.request("retry", {"task": 1}), "r1")
-        self.assertEqual(self.request("retry", {"task": 2}), "r2")
+        self.put(requests=[  # a tick task's request is refused now, so it is written as an old one
+            {"id": f"r{n}", "kind": "retry", "status": "open", "since": "2026-12-21T10:00:00",
+             "payload": {"task": n, "seen": {"attempt": 1, "stopped": True}}} for n in (1, 2)])
         self.assertEqual(json.loads(self.fast("claim-next")), [])
         st = self.state()
         reqs = {r["id"]: r for r in st["requests"]}
@@ -303,7 +304,7 @@ class ClaimTest(unittest.TestCase):
             return path
 
         def tick(**kw):
-            return {"stage": "implementation", "runner": "tick", "attempt": 1, **kw}
+            return {"stage": "implementation", "runner": "model", "attempt": 1, **kw}
 
         self.put(tasks={str(n): tick(flow=flow("a")) for n in range(2, 9)} | {"9": tick(flow=flow("a", "b")),
                                                                               "10": tick(flow=flow(step="blocked"))})
@@ -335,7 +336,7 @@ class ClaimTest(unittest.TestCase):
 
     def test_request_sees_dead_agent_whose_result_would_be_refused(self):
         def tick(**kw):
-            return {"stage": "implementation", "runner": "tick", "attempt": 1, **kw}
+            return {"stage": "implementation", "runner": "model", "attempt": 1, **kw}
 
         flow = {"attempt": 1, "step": "implement", "count": 0, "open": [{"id": "a", "kind": "implement"}]}
         results = {2: {"type": "review-done", "data": {}},  # not a result of an implement action

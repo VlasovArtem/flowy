@@ -140,7 +140,7 @@ class EngineRoutingTest(Case):
                 self.assertEqual((self.popens, self.runs), ([], []))
         with self.subTest(engine="tick, a tick task"):
             self.popens.clear(), self.runs.clear()
-            st = self.feature("tick")
+            st = self.feature("tick", tasks={"1": dict(TASK, runner="tick")})
             with patches[0], patches[1], patches[2]:
                 check(agterm.trigger_tick(st))
                 severity, text = headless.start_tick(st, 1, "r1", {"task": 1})
