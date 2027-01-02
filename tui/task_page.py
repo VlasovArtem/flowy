@@ -1,6 +1,6 @@
 """The Textual page of one task: header, status, Pause and Start, stage buttons, follow/pin log area.
 
-Reads through bin/flowy_task_view.py; writes no file (bin/flowy_task_status.py appends one tick.log error line) and
+Reads through bin/flowy_task_view.py; writes no file and
 calls no flowy-msg. It records only the answer, a pause and a start, through `flowy-state` (ADR 0051, 0059). The pin
 lives in memory only."""
 from __future__ import annotations
@@ -30,6 +30,7 @@ import re  # noqa: E402
 import headless  # noqa: E402,F401
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 from task_header import TaskDetails, TaskHeader, detail_fields, header_fields  # noqa: E402
 from screens.answer import AnswerForm, record_answer  # noqa: E402,F401
@@ -178,7 +179,14 @@ def _open_retry(st: dict, n: int) -> str:
 
 
 def start_task(st: dict, n: int) -> tuple[str, str]:
-    """Record a retry for task n (or use its open one) and start the engine: (severity, text). Blocks."""
+    """Record a retry for task n (or use its open one) and start the engine: (severity, text). Blocks.
+    A tick task is refused before anything is written."""
+    try:
+        stored = flowy_statefile.load(pathlib.Path(st["_dir"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        stored = st
+    if flowy_engine.task_engine(stored, n) == "tick":
+        return "error", flowy_engine.tick_refusal(st["_dir"], n)
     rid = _open_retry(st, n)
     if not rid:
         done, why = run_state(st, "request", "retry", json.dumps({"task": n}))
@@ -450,7 +458,7 @@ class TaskPage(App):
 
     @work(thread=True, exclusive=False)
     def _open_need(self, need_id: str) -> None:
-        """Run the opener (never answers): a failure is one line in tick.log."""
+        """Run the opener (never answers): a failure is one line in the task log."""
         try:
             hint = (self.opener or default_opener)(str(self.fdir), self.n, need_id)
         except Exception as e:  # noqa: BLE001

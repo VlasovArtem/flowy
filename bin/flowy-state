@@ -76,7 +76,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                revise-plan {"text"}, retry {"task":n} (failed, blocked or
                                                stalled task, or a task whose flow is stopped, a pause too), start-task {"task":n,"force":bool,"text"?:str<=2000,"worktree"?:bool,
                                                "pr_round"?:{"only"?:[ids],"escalate"?:bool,"ci"?:bool}} (coordinator: a PR
-                                               round, checked like `flowy tick --pr-round`)
+                                               round, checked by the same rules as the coordinator's round)
                                                (refused, exit 2, while another start-task request for the task is open)
                                                --planner ADDR (add-task, agterm only): also writes the planner marker
                                                .run/plan-<rid>.session; exit 3 "planner already running: <rid>"
@@ -222,6 +222,7 @@ import flowy_version  # noqa: E402
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 import flowy_engine  # noqa: E402
+import flowy_tick_spec  # noqa: E402
 import flowy_waiters  # noqa: E402
 import flowy_wake  # noqa: E402
 import flowy_store  # noqa: E402
@@ -823,6 +824,8 @@ def check_request(fdir, st, kind, raw):
         n = payload.get("task")
         if not is_task(st, n):
             die(f"retry: task must be a {', '.join(RETRY_STAGES)} task number or a task with a stopped flow")
+        if flowy_engine.task_engine(st, n) == "tick":
+            refuse_flow("request", flowy_engine.tick_refusal(fdir, n))
         task = st["tasks"][str(n)]
         if task.get("stage") in TERMINAL_TASK or not (task.get("stage") in RETRY_STAGES
                                                        or flowy_schedule.stopped(task)):
@@ -833,6 +836,8 @@ def check_request(fdir, st, kind, raw):
     if kind == "start-task":
         if not is_task(st, payload.get("task")):
             die("start-task: task must be an existing task number")
+        if flowy_engine.task_engine(st, payload["task"]) == "tick":
+            refuse_flow("request", flowy_engine.tick_refusal(fdir, payload["task"]))
         if type(payload.get("force", False)) is not bool:
             die("start-task: force must be true or false")
         text = payload.get("text", "")
@@ -841,8 +846,8 @@ def check_request(fdir, st, kind, raw):
         if type(payload.get("worktree", True)) is not bool:
             die("start-task: worktree must be true or false")
         if "pr_round" in payload and st.get("engine") != COORDINATOR:
-            die("start-task: pr_round is for a coordinator feature; a tick task runs "
-                "`flowy tick <feature> --pr-round <n>`")
+            die("start-task: pr_round is for a coordinator feature: move the feature with "
+                f"`flowy-state {fdir} engine coordinator` when it is idle")
     return payload
 
 
@@ -3034,18 +3039,15 @@ class InitError(Exception):
 
 def coordinator_block(fdir):
     """The `coordinator` block of a coordinator feature: the default flow config the tick engine builds
-    (`flow_config` of flowy-tick, reused in-process, with the standard review level) and `cap`
+    (`flow_config` of flowy_tick_spec, with the standard review level) and `cap`
     (planning.max_parallel_tasks, else 2). InitError when the config cannot be built."""
     block = {"seen": [], "outbox": [], "timers": [], "seq": 0}
     try:
-        loader = importlib.machinery.SourceFileLoader("flowy_tick_config", str(pathlib.Path(__file__).resolve().parent / "flowy-tick"))
-        tick = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(tick)
         saved = os.environ.get("FLOWY_WS")
         if feature_ws_name(fdir):
             os.environ["FLOWY_WS"] = feature_ws_name(fdir)  # the reviewer settings are read for this workspace
         try:
-            block["config"] = tick.flow_config(fdir, "")
+            block["config"] = flowy_tick_spec.flow_config(fdir, "")
         finally:
             if saved is None:
                 os.environ.pop("FLOWY_WS", None)
@@ -3890,9 +3892,8 @@ def dispatch(fdir, cmd, args):
                 task = open_task(st, args[0])
             except flowy_events.EventError as e:
                 refuse_event(e)
-            if task.get("runner") == "tick":
-                refuse_flow("attempt", f"task {args[0]} runs on the tick: `flowy tick --task` continues it, "
-                                       "or set runner=model first")
+            if flowy_engine.task_engine(st, args[0]) == "tick":
+                refuse_flow("attempt", flowy_engine.tick_refusal(fdir, args[0]))
             task["attempt"] = task.get("attempt", 0) + 1
             stamp_version(task)
             task["updated"] = now()

@@ -17,11 +17,6 @@
 #   doctor                       check tools, agent accounts, hooks and workspaces
 #   resume <feature> [--agent A]  resume a saved feature in an available agent
 #   features                     list active features in the current workspace
-#   tick <feature>               advance every task of the feature that has an active flow (bin/flowy-tick)
-#   tick <feature> --task <n>    start or continue task n on the tick
-#   tick <feature> --wait <n>    wait for the flow of task n to end or ask
-#   tick <feature> --wait        wait for the feature: a pass every 30 s, print what started, merged or ended
-#   tick <feature> --pr-round <n> [--only C1,C3] [--escalate]   run a PR round of task n's finished flow
 #   coordinate <feature>         run the feature's coordinator loop (bin/flowy-coordinator, docs/coordinator.md)
 #   runtime      agterm | harness: where companions run. FLOWY_RUNTIME, then flowy.yaml `runtime`
 #                (auto | agterm | harness, default auto); auto = agterm when agtermctl is on PATH
@@ -93,7 +88,7 @@ case ${1:-} in
     w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$(registry dir "$w")" "$@" ;;
   features)
     w=$(find_ws); exec python3 -I "$FLOWY_HOME/bin/flowy-resume.py" --workspace-dir "$(registry dir "$w")" --list-features ;;
-  tick) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-tick" "$@" ;;
+  tick) python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import flowy_engine; print("flowy: tick: " + flowy_engine.tick_refusal(None), file=sys.stderr)' "$FLOWY_HOME/bin"; exit 2 ;;
   coordinate) shift; exec python3 -I "$FLOWY_HOME/bin/flowy-coordinator" "$@" ;;
   runtime)
     want=${FLOWY_RUNTIME:-}

@@ -12,8 +12,10 @@ import types
 from unittest import mock
 
 from tests.test_flowy_state import MD, StateBase
+from tests.test_flowy_state_close import FAKE_GH
 from tests.state_helper import read_local, read_state, write_state
 
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
 
@@ -54,6 +56,45 @@ class StateTest(StateBase):
             r = self.st("task", n, "stage=merged")
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["stage"], initial)
+
+    def test_tick_task_requests_and_attempt_are_refused_and_close_still_works(self):
+        self.init(MD)
+        self.put_state(["blocked", "blocked"], "in-progress")
+        st = self.state()
+        st["engine"] = "tick"
+        st["github_repo"] = "o/r"
+        st["tasks"]["1"]["runner"] = "tick"
+        st["tasks"]["2"]["runner"] = "model"
+        write_state(self.dir, st)
+        fake = self.dir / "fake"
+        fake.mkdir()
+        gh = fake / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        (fake / "gh.json").write_text(json.dumps({}))
+        env = {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)}
+        before = self.raw_state()
+        for args in (("request", "retry", '{"task":1}'), ("request", "start-task", '{"task":1}'), ("attempt", "1")):
+            with self.subTest(args=args):
+                r = self.st_real(*args, env=env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                for needle in ("task 1", "engine coordinator", f"flowy {flowy_engine.LAST_TICK_RELEASE}"):
+                    self.assertIn(needle, r.stderr)
+                self.assertNotIn("flowy tick", r.stderr)
+                self.assertEqual(self.raw_state(), before)
+        with self.subTest("a model task of the same feature"):
+            r = self.st_real("request", "retry", '{"task":2}', env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["requests"][-1]["kind"], "retry")
+            self.assertEqual(self.state()["requests"][-1]["payload"]["task"], 2)
+            self.assertIn("seen", self.state()["requests"][-1]["payload"])
+        with self.subTest("close --task of the tick task"):
+            dry = self.st_real("close", "--task", "1", "--dry-run", env=env)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            expect = dry.stdout.splitlines()[-1].split()[-1]
+            r = self.st_real("close", "--task", "1", "--expect", expect, "--reason", "dropped", env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.state()["tasks"]["1"]["stage"], "closed")
 
     def test_release_moves_merged_to_released(self):
         self.init(MD)

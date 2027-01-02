@@ -23,6 +23,14 @@ def feature_engine(state) -> str:
     return value if value in ("coordinator", "tick") else "model"
 
 
+def tick_refusal(fdir, n=None) -> str:
+    """One line naming the `engine coordinator` command and the last release with the tick."""
+    who = f"task {n} runs" if n is not None else "this feature runs"
+    folder = fdir if fdir else "<F>"
+    return (f"{who} on the tick, which flowy {LAST_TICK_RELEASE} was the last to have: move the feature with "
+            f"`flowy-state {folder} engine coordinator` when it is idle, finish it with flowy {LAST_TICK_RELEASE}, or close it")
+
+
 def runner_of(state) -> str:
     """The `runner` argument of flowy_schedule: `tick` for a stored-tick feature, else `model`."""
     return "tick" if feature_engine(state) == "tick" else "model"

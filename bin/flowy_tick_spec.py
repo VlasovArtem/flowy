@@ -16,6 +16,7 @@ from flowy_config import feature_workspace
 import flowy_design
 import flowy_events
 import flowy_evidence
+import flowy_schedule_inputs
 import flowy_scope
 import flowy_tick_report
 import flowy_wscmds
@@ -118,6 +119,50 @@ def reviewers(level):
         if level == "heavy":
             names.append("security")
     return names
+
+
+FLOW_TIMEOUT, MAX_ACTIONS = 3600, 40
+
+
+def flow_config(fdir, plan):
+    """The config of a new flow (D4 of the feature plan)."""
+    level = flowy_tick_report.frontmatter(plan).get("review") or "standard"
+    if level not in ("fast", "standard", "heavy"):
+        raise ValueError(f"unknown review level {level} in the task plan")
+    try:
+        commands = flowy_evidence.load_commands(fdir.parent.parent / "flowy.yaml")
+    except flowy_evidence.EvidenceError as exc:
+        raise ValueError(str(exc)) from None
+    checks = [name for name in flowy_evidence.CHECKS if flowy_evidence.entry(commands, name)]
+    if not checks:
+        raise ValueError(f"no check command configured ({', '.join(flowy_evidence.CHECKS)})")
+    try:
+        names = reviewers(level)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from None
+    try:
+        max_fixes = flowy_schedule_inputs.max_fixes(fdir)
+        ci = flowy_schedule_inputs.ci_enabled(fdir)
+    except flowy_schedule_inputs.InputError as exc:
+        raise ValueError(str(exc)) from None
+    # a fix costs 5 actions plus its rechecks; each check beyond the first adds one run per round (fixes + 1 rounds)
+    max_actions = MAX_ACTIONS + 6 * max(0, max_fixes - 3) + (len(checks) - 1) * (max_fixes + 1)
+    try:
+        design = flowy_design.load(fdir.parent.parent)
+    except Exception as exc:
+        raise ValueError(f"design: {exc}") from None
+    visual = flowy_design.enabled(design)
+    if visual:
+        # one visual run per commit: one more round of commits than fixes, plus the slack of the CI and final steps
+        max_actions += 2 * (max_fixes + 1) + 3
+    max_actions += 2 * (8 + len(checks))  # room for two conflict recoveries (ADR 0080)
+    config = {"timeout": FLOW_TIMEOUT, "max_actions": max_actions, "max_fixes": max_fixes, "level": level,
+              "checks": checks, "reviewers": names}
+    if visual:
+        config["visual"] = True
+    if not ci:
+        config["ci"] = False
+    return config
 
 
 HISTORY_ENTRIES, HISTORY_CHARS = 5, 2000

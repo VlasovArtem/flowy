@@ -12,6 +12,7 @@ from tests.fakes import feature_state
 from tests.state_helper import write_state
 
 if board is not None:
+    import flowy_engine
     from screens import task as task_screen
     from screens.start import CONTINUED, REFUSED, StartDialog, unmet
 
@@ -36,6 +37,9 @@ def request(task, status="open", worktree=None):
 
 def question(n, i=1, **extra):
     return {"id": f"q-{n}-{i}", "text": "which?", "kind": "question", "reply": "board", **extra}
+
+
+REAL_TICK_TASK = headless.tick_task if headless is not None else None
 
 
 @unittest.skipIf(board is None, "textual is not installed")
@@ -111,19 +115,40 @@ class StartBlockTest(StartUnitCase):
                 result, _ = self.block({2: task_state(2)}, requests=[req], rid="r2")
                 self.assertEqual(result, (text, "warning"))
 
+    def stored_tick(self, tasks):
+        """A state with `engine: tick` stored, on disk and in memory; the tick check is the real one."""
+        st = self.state(tasks)
+        st["engine"] = "tick"
+        write_state(self.dir, {k: v for k, v in st.items() if not k.startswith("_")})
+        self.tick_task.side_effect = REAL_TICK_TASK
+        return st
+
     def test_the_gate_decides_last_and_a_tick_task_skips_it(self):
         self.start_gate.return_value = "multiple dependencies not supported yet"
         self.assertEqual(self.block({2: task_state(2)})[0], ("multiple dependencies not supported yet", "warning"))
-        self.tick_task.return_value = True
         self.start_gate.reset_mock()
-        self.assertEqual(self.block({2: task_state(2)})[0], ("", "warning"))
-        self.start_gate.assert_not_called()
+        for name, tasks in (("a task with runner tick", {2: task_state(2, runner="tick")}),
+                            ("a new task of a stored-tick feature", {2: task_state(2)})):
+            with self.subTest(name):
+                st = self.stored_tick(tasks)
+                result = task_screen.start_block(st, "2", None, None)
+                self.assertEqual(result, (flowy_engine.tick_refusal(st["_dir"], 2), "warning"))
+                self.start_gate.assert_not_called()
+        with self.subTest("a model task of the stored-tick feature still goes through the gate"):
+            st = self.stored_tick({2: task_state(2, runner="model")})
+            self.assertEqual(task_screen.start_block(st, "2", None, None)[0], "multiple dependencies not supported yet")
 
     def test_a_crash_of_the_gate_or_the_tick_check_is_a_refusal(self):
         self.start_gate.side_effect = RuntimeError("boom")
         self.assertEqual(self.block({2: task_state(2)})[0], ("start gate failed: boom", "warning"))
-        self.tick_task.side_effect = ValueError("bad config")
-        self.assertEqual(self.block({2: task_state(2)})[0], ("task 2 not started: bad config", "error"))
+        with self.subTest("the tick check runs no process"):
+            self.start_gate.side_effect = None
+            self.start_gate.return_value = ""
+            st = self.state({2: task_state(2)})
+            self.tick_task.side_effect = REAL_TICK_TASK
+            with mock.patch.object(headless.subprocess, "run", side_effect=AssertionError("a process was run")) as run:
+                self.assertEqual(task_screen.start_block(st, "2", None, None), ("", "warning"))
+            run.assert_not_called()
 
     def test_stages_that_cannot_start_are_refused_by_name(self):
         self.assertEqual(set(REFUSED), {"pr-review", "testing", "release-ready", "merged", "released", "closed"})

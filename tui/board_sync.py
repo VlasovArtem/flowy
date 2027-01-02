@@ -19,7 +19,6 @@ sys.path.insert(0, str(agterm.ROOT / "bin"))
 
 import flowy_cleanup  # noqa: E402
 import flowy_config  # noqa: E402
-import flowy_schedule  # noqa: E402
 import flowy_step  # noqa: E402
 import flowy_store  # noqa: E402
 import flowy_wake  # noqa: E402
@@ -152,42 +151,19 @@ def _probe(group: list[dict], result: TickResult) -> None:
         _trigger_pass(st, result)
 
 
-def _has_tick_work(st: dict) -> bool:
-    """Whether a pass could have work: a tick task, or a new task that the workspace's runner may make one."""
-    return any(flowy_schedule.is_tick_task(t, "tick") for t in (st.get("tasks") or {}).values() if isinstance(t, dict))
-
-
 def _trigger_pass(st: dict, result: TickResult) -> None:
-    """After the sync: start a detached pass when the dry run of `claim-next` has work (picks, requests, needs).
+    """After the sync: wake the coordinator of a coordinator feature that has work. Other features get no pass.
 
-    Runs in the sync worker thread. The pass starts tasks, never the board."""
+    Runs in the sync worker thread."""
     if st.get("stage") in HIDDEN_STAGES or st.get("_foreign"):
         return
     name = st["_dir"].name
-    if agterm.coordinator_feature(st):  # no dry run, no tick: a stopped coordinator with work starts (ADR 0079)
+    if agterm.coordinator_feature(st):  # a stopped coordinator with work starts (ADR 0079)
         try:
             flowy_wake.wake(st["_dir"], state=_current(st), every=flowy_wake.EVERY, start=_starter(st))
         except Exception as e:
             result.failures.append(f"{name}: coordinator not started: {e}")
         return
-    if not _has_tick_work(st):
-        return
-    try:
-        done = agterm.run_flowy_state(st["_dir"], "claim-next", "--dry-run", timeout=20)
-        if done.returncode != 0:
-            result.failures.append(f"{name}: claim-next: {_reason(done)}")
-            return
-        work = json.loads(done.stdout)
-        if not any(work.get(key) for key in ("picks", "requests", "needs")):
-            return
-    except subprocess.TimeoutExpired:
-        result.failures.append(f"{name}: claim-next: timeout")
-        return
-    except (OSError, ValueError, AttributeError) as e:
-        result.failures.append(f"{name}: claim-next: {e}")
-        return
-    if error := agterm.trigger_tick(st):
-        result.failures.append(f"{name}: tick not started: {error}")
 
 
 def _current(st: dict):

@@ -37,7 +37,7 @@ class ScheduleTickTest(tick_case.TickCase):
         holder = self.start_tick()
         self.reached("unlock")  # its pass is over, the lock is still held
         self.add_task(2)
-        self.state("request", "start-task", json.dumps({"task": 2}))
+        self.request("start-task", {"task": 2})
         self.tick()  # the second pass: busy lock, exit 0
         self.assertTrue(self.again().exists())
         self.assertTrue(self.untouched(2), self.tstate(2))

@@ -29,6 +29,7 @@ from tests.state_helper import read_state, write_state
 sys.path.insert(0, str(ROOT / "tui"))
 import agterm  # noqa: E402
 import board_sync  # noqa: E402
+import flowy_engine  # noqa: E402
 import headless  # noqa: E402
 
 HOOK = BIN / "flowy-state-hook.py"
@@ -118,14 +119,48 @@ class EngineRoutingTest(Case):
         self.assertEqual(self.popens[0].kwargs["stdin"], subprocess.DEVNULL)
         self.assertTrue(self.popens[0].reaped.wait(5))  # a thread waits for it: no zombie in the board
 
-    def test_model_and_tick_features_start_the_tick_as_before(self):
-        for engine in (None, "model", "tick"):
+    def test_model_and_tick_features_start_no_tick(self):
+        def flowy_tick_argv():
+            return [w for w in self.argv_words() + [[pathlib.Path(a[0]).name, *a[1:]] for a in self.runs]
+                    if w[:2] == ["flowy", "tick"]]
+
+        def check(text):
+            for needle in ("engine coordinator", f"flowy {flowy_engine.LAST_TICK_RELEASE}"):
+                self.assertIn(needle, text)
+
+        patches = (mock.patch.object(agterm.subprocess, "Popen", side_effect=self.popen),
+                   mock.patch.object(agterm.subprocess, "run", side_effect=self.run_),
+                   mock.patch.object(headless.subprocess, "run", side_effect=self.run_))
+        for engine in (None, "model"):
             with self.subTest(engine=engine):
-                self.popens.clear()
+                self.popens.clear(), self.runs.clear()
                 st = self.feature(engine)
-                with mock.patch.object(agterm.subprocess, "Popen", side_effect=self.popen):
+                with patches[0], patches[1], patches[2]:
                     self.assertEqual(agterm.trigger_tick(st), "")
-                self.assertEqual(self.argv_words(), [["flowy", "tick", FEATURE]])
+                self.assertEqual((self.popens, self.runs), ([], []))
+        with self.subTest(engine="tick, a tick task"):
+            self.popens.clear(), self.runs.clear()
+            st = self.feature("tick", tasks={"1": dict(TASK, runner="tick")})
+            with patches[0], patches[1], patches[2]:
+                check(agterm.trigger_tick(st))
+                severity, text = headless.start_tick(st, 1, "r1", {"task": 1})
+            self.assertEqual((self.popens, self.runs), ([], []))
+            self.assertEqual((severity, text), ("error", flowy_engine.tick_refusal(self.F, 1)))
+            check(text)
+        with self.subTest(engine="tick, no tick task"):
+            self.popens.clear(), self.runs.clear()
+            st = self.feature("tick", tasks={"1": dict(TASK, runner="model")})
+            with patches[0], patches[1], patches[2]:
+                self.assertEqual(agterm.trigger_tick(st), "")
+            self.assertEqual((self.popens, self.runs), ([], []))
+        with self.subTest(engine="coordinator"):
+            self.popens.clear(), self.runs.clear()
+            st = self.feature("coordinator")
+            with patches[0], patches[1], patches[2]:
+                self.assertEqual(agterm.trigger_tick(st), "")
+            self.assertEqual(self.argv_words(), [["flowy", "coordinate", str(self.F)]])
+            self.assertEqual(self.runs, [])
+        self.assertEqual(flowy_tick_argv(), [])
 
     def test_running_coordinator_is_not_started_again(self):
         st = self.feature()
