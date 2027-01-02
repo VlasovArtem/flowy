@@ -538,7 +538,7 @@ class RunProcessTest(Tmp):
         ws = fh / "workspaces" / "ws"
         ws.mkdir(parents=True)
         (ws / "flowy.yaml").write_text(f"version: 1\nname: ws\nrepo: {repo}\ngithub:\n  repo: o/r\ngit:\n  base: main\n")
-        plan = dict(mkplan(), workspace="ws")
+        plan = dict(mkplan(), workspace="ws", max_added_issues=3)
         rd = ws / "leader" / RUN
         rd.mkdir(parents=True)
         (rd / "plan.json").write_text(json.dumps(plan))

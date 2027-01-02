@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- `flowy lead run` runs a confirmed plan's issues one at a time in agterm (#873).
 - `flowy lead plan`, `confirm` and `status`: draft and confirm a milestone's away plan (#873).
 - Roles `leader` and `advisor` and settings `leader.required_checks` (a list) and `leader.keep_awake` for the coming `flowy lead` (#873).
 - Running coordinator tasks show elapsed time again: the coordinator records `run.started` on a task's first attempt (#1057).

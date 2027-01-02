@@ -19,10 +19,19 @@ Facts (task 4 builds exactly this; a session's words are never a fact, only thes
                           base_prs: [{pr, state, head, draft, ci, run, attempt, conflict, behind}]}}
               a missing issue has no feature yet.
 
-Commands: {id: "<type>-<issue>-<k>", type: ff|start|rerun|report, issue, ...}; each is appended to
-state["outbox"] and recorded as the issue's `intent` before `step` returns.
+  live_sessions {"<session id>": {name, status, window}} of the live agterm sessions; None = unknown
+  (per feature, too: session (the recorded orchestrator), sessions (recorded task sessions), coordinator_running)
+
+Commands: {id: "<type>-<issue>-<k>", type: ff|start|rerun|close-session|notify|report, issue, ...}; each is appended
+to state["outbox"]; ff, start and rerun are also recorded as the issue's `intent` before `step` returns.
+A start result is `{ok, session, name}`; a failed one is retried (`start_attempts`, `next_try`: 60 s, then 300 s).
 """
+FMT = "%Y-%m-%dT%H:%M:%SZ"
+START_DELAYS = (60, 300)
+PAUSE_AFTER = 600
+INTENT_TYPES = ("ff", "start", "rerun")
 import copy
+import datetime as dt
 
 FINISHED = ("done", "skipped")
 STARTED = ("starting", "planning", "running")
@@ -30,6 +39,14 @@ TASK_DONE = ("merged", "released", "closed")
 LATER_STAGES = ("release-ready", "released", "closed")
 REVIVABLE = ("checkout",)  # a waiting checkout ends when the developer fixes it; it does not stop the run
 REMAINING = ("todo", "starting", "planning", "running", "ready-for-merge")
+
+
+def _secs(iso):
+    return dt.datetime.strptime(iso, FMT).replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+def _plus(iso, seconds):
+    return (dt.datetime.strptime(iso, FMT) + dt.timedelta(seconds=seconds)).strftime(FMT)
 
 
 def new_state(plan, now):
@@ -102,7 +119,7 @@ class _Ctx:
         self.st["seq"][key] = k
         cmd = {"id": f"{key}-{k}", "type": type_, "issue": issue, **kw}
         self.st["outbox"].append(cmd)
-        if issue:
+        if issue and type_ in INTENT_TYPES:
             self.st["issues"][str(issue)]["intent"] = {"id": cmd["id"]}
         self.cmds.append(cmd)
         self.decide(issue, f"command {type_}", cmd["id"])
@@ -133,12 +150,32 @@ def _on_ff(ctx, cmd, ev):
 def _on_start(ctx, cmd, ev):
     n = cmd["issue"]
     iss = ctx.st["issues"][str(n)]
-    iss.pop("intent", None)
+    for key in ("intent", "start_result", "hold"):
+        iss.pop(key, None)
     if ev.get("ok"):
-        iss["session"] = ev.get("session")
+        iss["session"] = {"id": ev.get("session"), "name": ev.get("name"), "started_by": "lead"}
+        for key in ("start_attempts", "next_try"):
+            iss.pop(key, None)
         ctx.set(n, "planning")
-    else:
-        ctx.set(n, "waiting", f"start failed: {ev.get('reason', '')}", wait="start")
+        return
+    iss["start_attempts"] = k = iss.get("start_attempts", 0) + 1
+    reason = ev.get("reason", "")
+    if k < len(START_DELAYS) + 1:
+        iss["next_try"] = _plus(ctx.now, START_DELAYS[k - 1])
+        ctx.decide(n, f"start failed ({k})", reason)
+        return
+    iss.pop("next_try", None)
+    ctx.set(n, "waiting", f"session could not be started: {reason}", wait="start")
+    ctx.emit("notify", n, title=f"flowy lead: #{n} not started", body=f"session could not be started: {reason}")
+
+
+def _on_close(ctx, cmd, ev):
+    if not ev.get("ok"):
+        ctx.decide(cmd.get("issue"), "close-session failed", ev.get("reason", ""))
+
+
+def _on_notify(ctx, cmd, ev):
+    return None
 
 
 def _on_rerun(ctx, cmd, ev):
@@ -157,12 +194,19 @@ def _on_report(ctx, cmd, ev):
     return None
 
 
-RESULTS = {"ff": _on_ff, "start": _on_start, "rerun": _on_rerun, "report": _on_report}
+RESULTS = {"ff": _on_ff, "start": _on_start, "rerun": _on_rerun, "report": _on_report,
+           "close-session": _on_close, "notify": _on_notify}
 
 
 def _apply_result(ctx, ev):
     cmd = _pop_outbox(ctx, ev.get("id"))
     if cmd is None:
+        return
+    if cmd.get("cancelled"):  # the run stopped while it was out: its answer means nothing
+        if cmd.get("issue") is not None:
+            ctx.st["issues"][str(cmd["issue"])].pop("intent", None)
+            if ctx.st["issues"][str(cmd["issue"])]["status"] == "starting":
+                ctx.set(cmd["issue"], "todo")
         return
     RESULTS[cmd["type"]](ctx, cmd, ev)
 
@@ -334,19 +378,177 @@ def _maybe_start(ctx, facts, active):
         return ctx.emit("ff", n, base=base)
 
 
+def _sess(iss):
+    s = iss.get("session")
+    return {"id": s} if isinstance(s, str) else s if isinstance(s, dict) else None
+
+
+def _find_session(state, facts, n):
+    """The session of issue n found by facts: the feature's recorded one, the stored id, then the start name."""
+    iss = state["issues"][str(n)]
+    feat = (facts.get("features") or {}).get(str(n))
+    live = facts.get("live_sessions")
+    if feat and feat.get("session"):
+        return {"id": feat["session"], "name": (live or {}).get(feat["session"], {}).get("name"),
+                "started_by": "feature"}
+    stored = (iss.get("start_result") or {}).get("id")
+    if stored and live and stored in live:
+        return {"id": stored, "name": live[stored].get("name"), "started_by": "lead"}
+    for sid, info in (live or {}).items():
+        if info.get("name") == f"lead-{state.get('run')}-{n}":
+            return {"id": sid, "name": info.get("name"), "started_by": "lead"}
+    return None
+
+
+def _drop(ctx, n, types):
+    ctx.st["outbox"] = [c for c in ctx.st["outbox"] if not (str(c.get("issue")) == str(n) and c["type"] in types)]
+    ctx.st["issues"][str(n)].pop("intent", None)
+
+
+def _adopt(ctx, n, facts):
+    """An issue with a start out (or held): adopt the session that exists, hold while liveness is unknown, else start."""
+    iss = ctx.st["issues"][str(n)]
+    found = _find_session(ctx.st, facts, n)
+    _drop(ctx, n, ("start",))
+    if found:
+        iss.pop("hold", None)
+        iss.pop("start_result", None)
+        iss["session"] = found
+        ctx.set(n, "planning")
+    elif facts.get("live_sessions") is None:
+        iss["hold"] = True
+        ctx.set(n, "starting", "session liveness unknown")
+    else:
+        iss.pop("hold", None)
+        iss.pop("reason", None)
+        ctx.emit("start", int(n))
+
+
 def recover(state, facts, now):
-    """(state, commands, decisions) after a restart: adopt or keep a started session, never start a second one."""
-    return copy.deepcopy(state), [], []
+    """(state, commands, decisions) after a restart: adopt or keep a started session, never start a second one.
+
+    Every persisted start is dropped from the outbox; only when nothing is found and liveness is known, one new
+    start is made. A persisted ff or rerun is dropped too (ff is retried by the start rule, a rerun is recorded)."""
+    ctx = _Ctx(copy.deepcopy(state), None, now)
+    for n, iss in list(ctx.st["issues"].items()):
+        mine = [c for c in ctx.st["outbox"] if str(c.get("issue")) == n]
+        if iss.get("session") is None and (iss.get("hold") or any(c["type"] == "start" for c in mine)):
+            _adopt(ctx, n, facts)
+        elif any(c["type"] == "ff" for c in mine):
+            _drop(ctx, n, ("ff",))
+            if iss["status"] == "starting":
+                ctx.set(n, "todo")
+        if any(c["type"] == "rerun" for c in mine):
+            _drop(ctx, n, ("rerun",))
+    return ctx.st, ctx.cmds, ctx.decs
+
+
+def _planning_rules(ctx, facts):
+    features = facts.get("features") or {}
+    live = facts.get("live_sessions")
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        iss = ctx.st["issues"][str(n)]
+        sess = _sess(iss)
+        feat = features.get(str(n))
+        if sess is None or iss["status"] not in ("planning", "running"):
+            continue
+        if iss["status"] == "planning" and feat is None and live is not None and sess["id"] not in live:
+            ctx.set(n, "waiting", "feature session ended before the feature folder existed", wait="session")
+            ctx.emit("notify", n, title=f"flowy lead: #{n} stopped",
+                     body="feature session ended before the feature folder existed")
+            continue
+        if (feat and feat.get("stage") == "in-progress" and feat.get("coordinator_running")
+                and sess.get("started_by") == "lead" and live and sess["id"] in live
+                and isinstance(iss.get("session"), dict) and not sess.get("closing")):
+            iss["session"]["closing"] = True
+            ctx.emit("close-session", n, session=sess["id"], window=live[sess["id"]].get("window"))
+            if iss["status"] == "planning":
+                ctx.set(n, "running")
+
+
+def _retry_starts(ctx, facts):
+    """An issue that waits for its next try starts again when the time has come."""
+    for entry in ctx.plan["issues"]:
+        n = entry["number"]
+        iss = ctx.st["issues"][str(n)]
+        if iss["status"] != "starting" or iss.get("intent") or iss.get("hold") or not iss.get("next_try"):
+            continue
+        if facts.get("cost", 0) >= ctx.plan["budget_usd"]:
+            for key in ("start_attempts", "next_try"):
+                iss.pop(key, None)
+            ctx.set(n, "todo")
+        elif iss["next_try"] <= ctx.now:
+            ctx.emit("start", n)
+
+
+def _resolve_holds(ctx, facts):
+    if facts.get("live_sessions") is None:
+        return
+    for n, iss in list(ctx.st["issues"].items()):
+        if iss.get("hold") and iss.get("session") is None:
+            _adopt(ctx, n, facts)
+
+
+def _blocked_name(facts, iss, feat):
+    live = facts.get("live_sessions") or {}
+    sess = _sess(iss)
+    ids = [sess["id"]] if sess else []
+    if feat:
+        ids += [feat.get("session")] + list(feat.get("sessions") or [])
+    for sid in ids:
+        if sid and (live.get(sid) or {}).get("status") == "blocked":
+            return live[sid].get("name") or sid
+    return None
+
+
+def _pause_rule(ctx, facts):
+    """A permission block of 10 minutes pauses the run; it goes on when nothing is blocked (AC-10)."""
+    if facts.get("live_sessions") is None:
+        return
+    features = facts.get("features") or {}
+    worst = None
+    for n, iss in ctx.st["issues"].items():
+        name = None if iss["status"] in FINISHED else _blocked_name(facts, iss, features.get(n))
+        if name is None:
+            iss.pop("blocked_since", None)
+            iss.pop("blocked_name", None)
+            continue
+        since = iss.setdefault("blocked_since", ctx.now)
+        iss["blocked_name"] = name
+        if worst is None and _secs(ctx.now) - _secs(since) >= PAUSE_AFTER:
+            worst = name
+    status = ctx.st["status"]
+    if worst and status == "running":
+        ctx.st["status"] = f"paused: permission block {worst}"
+        ctx.decide(None, f"run {ctx.st['status']}", "a session waits for a permission for 10 minutes")
+        ctx.emit("notify", None, title="flowy lead: run paused", body=f"permission block in session {worst}")
+    elif not worst and status.startswith("paused: permission block"):
+        ctx.st["status"] = "running"
+        ctx.decide(None, "run running", "no session is blocked")
+
+
+def halt(state, status, now, plan):
+    """(state, commands, decisions) that stop a run that is not finished yet (the plan changed, ...)."""
+    ctx = _Ctx(copy.deepcopy(state), plan, now)
+    if ctx.st["status"] != "done" and not str(ctx.st["status"]).startswith("stopped"):
+        _stop(ctx, status)
+    return ctx.st, ctx.cmds, ctx.decs
 
 
 def step(state, event, now, plan):
     ctx = _Ctx(copy.deepcopy(state), plan, now)
     if event.get("type") == "result":
         _apply_result(ctx, event)
-    elif event.get("type") == "facts" and ctx.st["status"] == "running":
+    elif event.get("type") == "facts" and (ctx.st["status"] == "running" or ctx.st["status"].startswith("paused")):
         facts = event.get("facts") or {}
         features = facts.get("features") or {}
+        _resolve_holds(ctx, facts)
         _update_issues(ctx, features)
+        _planning_rules(ctx, facts)
+        _pause_rule(ctx, facts)
+        if ctx.st["status"] == "running":
+            _retry_starts(ctx, facts)
         _skip_dependents(ctx)
         active = _any_active(ctx, features)
         _check_stop(ctx, facts, active)
