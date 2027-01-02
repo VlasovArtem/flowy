@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 
 STAGES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
@@ -377,7 +378,7 @@ def _model_task(view):
     """True for a task the page does not control: it is run from the board (the model engine)."""
     task = view.task
     engine, runner = view.state.get("engine"), task.get("runner")
-    if engine == "coordinator" or runner == "tick":
+    if flowy_engine.task_engine(view.state, view.n) in ("coordinator", "tick"):
         return False
     if runner is None and engine != "model" and not task.get("attempt"):
         return False  # not started: the status rules apply
@@ -948,32 +949,9 @@ def _sections(text):
     return head, parts
 
 
-def _finished_page(view, fdir, n, lines, raw, snap):
-    """A finished task over its stored page: the stored journal, the current header and the finished facts."""
-    live = once_text(fdir, n, lines, raw, stored=False)
-    head, _ = _sections(live)
-    _, old = _sections(snap)
-    _, now = _sections(live)
-    merged = [p for p in now if p[0] in ("== merged ==", "== released ==")]
-    out = list(head)
-    for title, body in [p for p in old if p[0] not in ("== merged ==", "== released ==")] + merged:
-        out.append(title)
-        out.extend(body)
-    return "\n".join(out) + "\n"
-
-
 def once_text(fdir, n, lines=20, raw=True, stored=True):
-    """The `--once` text. `stored`: with no live stage log, the page the tick pass stored at PR review (AC-39)."""
+    """The `--once` text, built from the state and the logs. `stored` is ignored: no page is stored any more (`flowy-task-view --snapshot` still passes it)."""
     view = load(fdir, n)
-    if stored:
-        page = view.fdir / "tasks" / str(n) / ".run" / "page.txt"
-        if page.is_file() and not any(a.log.is_file() for a in actions(view)):
-            try:
-                snap = page.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                snap = None
-            if snap is not None:
-                return _finished_page(view, fdir, n, lines, raw, snap) if finished(view) else snap
     h = header(view)
     shown = dict(h)
     if h["attempt"] != PLACEHOLDER:

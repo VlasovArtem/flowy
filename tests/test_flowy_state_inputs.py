@@ -6,6 +6,7 @@ untouched. The coordinator is played by a fake that answers on each sleep of the
 Two cases start the real scripts (flowy-state and flowy-coordinator) once each."""
 import contextlib
 import fcntl
+import importlib
 import importlib.machinery
 import importlib.util
 import io
@@ -29,6 +30,8 @@ from tests.state_helper import read_state, write_state
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
 import flowy_cleanup  # noqa: E402
+import flowy_config  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_statefile  # noqa: E402
@@ -72,8 +75,8 @@ TABLE = [
     (["task", "1", "stage=pr-review", "pr=721"], change({"op": "task", "task": "1", "set": {"stage": "pr-review", "pr": 721}})),
     (["task", "1", "pr=https://github.com/o/r/pull/9", "issue=4", "title=New title"],
      change({"op": "task", "task": "1", "set": {"pr": 9, "issue": 4, "title": "New title"}})),
-    (["task", "2", "depends=1", "run_in=worktree", "runner=tick", "plan_hash=abc"],
-     change({"op": "task", "task": "2", "set": {"depends": [1], "run_in": "worktree", "runner": "tick",
+    (["task", "2", "depends=1", "run_in=worktree", "runner=model", "plan_hash=abc"],
+     change({"op": "task", "task": "2", "set": {"depends": [1], "run_in": "worktree", "runner": "model",
                                                   "plan_hash": "abc"}})),
     (["task", "2", "depends="], change({"op": "task", "task": "2", "set": {"depends": []}})),
     (["stage", "decomposition"], change({"op": "stage", "stage": "decomposition"})),
@@ -308,9 +311,10 @@ class CoordinatorFeatureTest(Rig):
             self.seen.clear()
             self.save(self.round_state("tick"))
             code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir))
-            self.assertEqual(code, 2)
-            self.assertIn("flowy tick", err)
-            self.assertIn("--pr-round", err)
+            self.assertEqual(code, 1)
+            for needle in ("task 1", "engine coordinator", f"flowy {flowy_engine.LAST_TICK_RELEASE}"):
+                self.assertIn(needle, err)
+            self.assertNotIn("flowy tick", err)
             self.assertEqual((self.seen, self.inbox()), ([], []))
 
     def test_the_output_and_exit_code_equal_those_of_a_model_feature(self):
@@ -509,7 +513,7 @@ class CoordinatorFeatureTest(Rig):
 
     def test_read_only_forms_of_tick_commands_run_as_usual(self):
         module = script()
-        for cmd, args in (("needs-plan", []), ("claim-next", ["--dry-run"]), ("cleanup", ["--dry-run"]),
+        for cmd, args in (("cleanup", ["--dry-run"]),
                           ("close", ["--dry-run"])):
             with self.subTest(cmd=cmd):
                 self.assertFalse(module.run_as_input(self.fdir, cmd, args))
@@ -619,15 +623,19 @@ class CoordinatorFeatureTest(Rig):
 
     def test_the_other_writers_are_refused_and_write_nothing(self):
         before = self.bytes()
-        for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
-                     ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x"),
-                     ("attempt", "1"), ("event", "--done", "n1", "{}"),
+        for args in (("attempt", "1"),
                      ("request", "add-task", "{}", "--planner", "s1")):
             with self.subTest(args=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
                 self.assertNotEqual(code, 0)
                 self.assertIn("coordinator", err)
                 self.assertEqual((self.inbox(), self.started, self.bytes()), ([], [], before))
+        for args in (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
+                     ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-refuse", "1", "x")):
+            with self.subTest(removed=args):
+                code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
+                self.assertEqual(code, 2, err)
+                self.assertEqual((self.inbox(), self.bytes()), ([], before))
         for args in (("close",), ("cleanup", "--status"), ("cleanup", "--expect", "x"), ("event-done", "x")):
             with self.subTest(runs=args):
                 code, out, err, _ = self.call(self.fdir, *args, write_state=forbidden)
@@ -783,8 +791,8 @@ class ModelAndTickFeatureTest(Rig):
         self.assertEqual((code, out, self.inbox(), self.started), (0, "ok\n", [], []))
 
 
-class InitEngineTest(Rig):
-    """`init` stores the engine of the workspace when the feature starts, and nothing changes it later (AC-6)."""
+class EngineRig(Rig):
+    """A registered workspace `w` with a feature folder `f1`; `init` (or another command) runs in this process."""
     ci = "true"
 
     def setUp(self):
@@ -802,7 +810,10 @@ class InitEngineTest(Rig):
     def yaml(self, text, commands="commands:\n  unit: make unit\n  lint: make lint\n"):
         (self.root / "w" / "flowy.yaml").write_text("repo: /x\n" + text + commands)
 
-    def init(self, *args, play=None):
+    def init(self, *args, play=None, cmd="init", code=0):
+        wsroot = flowy_config.WSROOT
+        importlib.reload(flowy_config)  # the tick warning is once per process: each call starts as a new process
+        flowy_config.WSROOT = wsroot
         module = script()
         module.start_coordinator = lambda d: self.started.append(pathlib.Path(d))
         clock = FakeClock()
@@ -825,25 +836,53 @@ class InitEngineTest(Rig):
             if list(argv[1:3]) == ["ws", "tick.ci"]:
                 return subprocess.CompletedProcess(argv, 0, self.ci + "\n", "")
             return subprocess.CompletedProcess(argv, 128, "", "not a repository")
-        out, err, code = io.StringIO(), io.StringIO(), 0
+        out, err, got = io.StringIO(), io.StringIO(), 0
         with mock.patch.object(module.subprocess, "run", fake), mock.patch.object(module.flowy_schedule_inputs, "IN_PROCESS", False), \
                 mock.patch.dict(os.environ, {"FLOWY_STATE_WAIT": "30", "FLOWY_NOTIFY": "off", "HOME": str(self.tmp / "home")}), \
-                mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "init", *args]), \
+                mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), cmd, *args]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 module.main()
             except SystemExit as e:
-                code = e.code if isinstance(e.code, int) else 0
-        self.assertEqual(code, 0, err.getvalue())
+                got = e.code if isinstance(e.code, int) else 0
         self.err, self.out = err.getvalue(), out.getvalue()
+        self.assertEqual(got, code, self.err)
+        if code != 0:
+            return None
         return json.loads(self.bytes())
 
+
+class InitEngineTest(EngineRig):
+    """`init` stores the engine of the workspace when the feature starts, and nothing changes it later (AC-6)."""
+
     def test_each_engine_is_stored_when_the_feature_starts(self):
-        for engine in ("coordinator", "tick", "model"):
-            with self.subTest(engine=engine):
-                self.yaml(f"engine: {engine}\n")
+        warning = flowy_config.TICK_WARNING
+        xdg = self.tmp / "xdg" / "flowy"
+        xdg.mkdir(parents=True, exist_ok=True)
+        cases = (("coordinator", "engine: coordinator\n", None, "coordinator", 0),
+                 ("tick", "engine: tick\n", None, "coordinator", 1),
+                 ("legacy tick", "planning:\n  runner: tick\n", None, "coordinator", 1),
+                 ("global tick", "", "engine: tick\n", "coordinator", 1),
+                 ("model", "engine: model\n", None, "model", 0),
+                 ("unset", "", None, "coordinator", 0))
+        for name, text, global_text, want, warnings in cases:
+            with self.subTest(name):
+                self.yaml(text)
+                (xdg / "config.yaml").unlink(missing_ok=True)
+                if global_text:
+                    (xdg / "config.yaml").write_text(global_text)
                 (self.fdir / "state.json").unlink(missing_ok=True)
-                self.assertEqual(self.init("--title", "T")["engine"], engine)
+                self.assertEqual(self.init("--title", "T")["engine"], want)
+                self.assertEqual(self.err.count(warning), warnings, self.err)
+                if warnings:
+                    self.assertNotIn("planning.runner is deprecated", self.err)
+        with self.subTest("an unknown value fails init"):
+            self.yaml("engine: fast\n")
+            (xdg / "config.yaml").unlink(missing_ok=True)
+            (self.fdir / "state.json").unlink(missing_ok=True)
+            self.assertIsNone(self.init("--title", "T", code=2))
+            self.assertIn("invalid engine 'fast'", self.err)
+            self.assertFalse((self.fdir / "state.json").exists())
 
     def test_a_coordinator_feature_gets_the_flow_config_of_the_tick_and_the_cap_of_the_workspace(self):
         state = self.init("--title", "T")
@@ -851,7 +890,7 @@ class InitEngineTest(Rig):
         self.assertEqual(block["config"], {"timeout": 3600, "max_actions": 64, "max_fixes": 3, "level": "standard",
                                            "checks": ["lint", "unit"], "reviewers": ["reviewer"]})
         self.assertEqual({k: block[k] for k in ("seen", "outbox", "timers", "seq")}, {"seen": [], "outbox": [], "timers": [], "seq": 0})
-        self.assertNotIn("cap", block)  # the workspace sets none: the default of the step stays
+        self.assertEqual(block.get("cap"), 2)  # the workspace sets none: 2, in agterm and headless alike
         self.assertEqual(self.err, "")
         (self.fdir / "state.json").unlink()
         self.ci = "false"
@@ -860,8 +899,14 @@ class InitEngineTest(Rig):
         self.assertEqual({k: v for k, v in config.items() if k != "ci"}, block["config"])
         self.ci = "true"
         (self.fdir / "state.json").unlink()
-        self.yaml("engine: coordinator\nplanning:\n  max_parallel_tasks: 3\n")
-        self.assertEqual(self.init("--title", "T")["coordinator"]["cap"], 3)
+        for runtime in ("harness", "agterm"):
+            with self.subTest(runtime=runtime), mock.patch.dict(os.environ, {"FLOWY_RUNTIME": runtime}):
+                (self.fdir / "state.json").unlink(missing_ok=True)
+                self.yaml("engine: coordinator\n")
+                self.assertEqual(self.init("--title", "T")["coordinator"].get("cap"), 2)
+                (self.fdir / "state.json").unlink()
+                self.yaml("engine: coordinator\nplanning:\n  max_parallel_tasks: 3\n")
+                self.assertEqual(self.init("--title", "T")["coordinator"].get("cap"), 3)
 
     def test_init_rebuilds_the_coordinator_config_while_no_task_has_a_flow(self):
         import flowy_step
@@ -951,22 +996,17 @@ class InitEngineTest(Rig):
         started, _ = flowy_step.step(approved, start, TS)
         self.assertEqual(started["tasks"]["1"]["stage"], "implementation")
 
-    def test_a_workspace_that_cannot_give_a_config_warns_once_and_init_still_works(self):
-        self.yaml("engine: coordinator\n", commands="")
-        state = self.init("--title", "T")
-        self.assertEqual((state["engine"], "config" in state["coordinator"]), ("coordinator", False))
-        self.assertEqual(len(self.err.strip().splitlines()), 1)
-        self.assertIn("coordinator.config not stored", self.err)
+    def test_a_coordinator_feature_whose_flow_config_cannot_be_built_fails_init(self):
+        self.yaml("engine: coordinator\n", commands="")  # no check command configured
+        self.assertIsNone(self.init("--title", "T", code=1))
+        self.assertIn("flowy-state: init: coordinator flow config: ", self.err)
+        self.assertFalse((self.fdir / "state.json").exists())
+        self.assertEqual(self.inbox(), [])
+        self.assertEqual(self.started, [])
 
-    def test_a_model_or_tick_feature_gets_no_coordinator_block(self):
-        for engine in ("model", "tick"):
-            self.yaml(f"engine: {engine}\n")
-            (self.fdir / "state.json").unlink(missing_ok=True)
-            self.assertNotIn("coordinator", self.init("--title", "T"))
-
-    def test_the_default_engine_is_stored_as_model(self):
-        self.yaml("")
-        self.assertEqual(self.init("--title", "T")["engine"], "model")
+    def test_a_model_feature_gets_no_coordinator_block(self):
+        self.yaml("engine: model\n")
+        self.assertNotIn("coordinator", self.init("--title", "T"))
 
     def test_a_later_change_of_the_setting_does_not_move_a_started_feature(self):
         self.assertEqual(self.init("--title", "T")["engine"], "coordinator")
@@ -980,36 +1020,87 @@ class InitEngineTest(Rig):
         self.assertNotIn("engine", self.init("--title", "T"))
 
 
+class EngineMoveTest(EngineRig):
+    """`flowy-state <F> engine coordinator` moves an idle feature that is not a coordinator feature (AC-7)."""
+
+    PLAN = ("# Plan\n\n## Tasks\n\n| # | Title | Depends | Base | Review | Branch |\n|---|---|---|---|---|---|\n"
+            "| 1 | one | - | | | |\n| 2 | two | 1 | | | |\n| 3 | three | - | | | |\n| 4 | four | 2 | | | |\n\n## Notes\n")
+
+    def setUp(self):
+        super().setUp()
+        self.yaml("engine: model\n")
+        (self.fdir / "1_plan.md").write_text(self.PLAN)
+
+    def stored(self, tasks, engine="tick"):
+        state = make_state(engine=engine, feature="f1", tasks=tasks)
+        state.pop("coordinator")
+        self.save(state)
+        return json.loads(self.bytes())
+
+    def test_engine_moves_an_idle_feature_and_fills_missing_depends(self):
+        before = self.stored({"1": {"stage": "merged", "attempt": 1, "runner": "tick"},
+                              "2": {"stage": "todo"},
+                              "3": {"stage": "closed"},
+                              "4": {"stage": "todo", "depends": [1]}})
+        self.init("coordinator", cmd="engine")
+        self.assertEqual(self.out.strip(), "ok")
+        after = json.loads(self.bytes())
+        block = after.pop("coordinator")
+        after.pop("updated", None)  # write_state stamps it
+        before.pop("updated", None)
+        self.assertEqual(block, {"seen": [], "outbox": [], "timers": [], "seq": 0, "cap": 2,
+                                 "config": {"timeout": 3600, "max_actions": 64, "max_fixes": 3, "level": "standard",
+                                            "checks": ["lint", "unit"], "reviewers": ["reviewer"]}})
+        expected = json.loads(json.dumps(before))
+        expected["engine"] = "coordinator"
+        expected["tasks"]["2"]["depends"] = [1]
+        self.assertEqual(after, expected)  # task 4 keeps [1]; 1 and 3 have no dependency to store
+        self.assertEqual(self.inbox(), [])
+        with self.subTest("a second run changes nothing"):
+            kept = self.bytes()
+            self.init("coordinator", cmd="engine")
+            self.assertEqual(self.out.strip(), "ok")
+            self.assertEqual(self.bytes(), kept)
+
+    def test_engine_refuses_a_busy_feature_naming_the_first_other_task(self):
+        claim = {"stage": "todo", "run": {"attempt": 1}}
+        flow = {"stage": "todo", "flow": {"attempt": 0, "step": "check", "open": []}}
+        cases = (("a task in a stage", {"1": {"stage": "merged"}, "2": {"stage": "implementation", "attempt": 1}},
+                  "2", "implementation", None),
+                 ("an open claim", {"1": claim, "2": {"stage": "todo"}}, "1", "claimed", None),
+                 ("an open flow", {"1": flow, "2": {"stage": "todo"}}, "1", "flow check", None),
+                 ("a live action", {"1": {"stage": "merged", "attempt": 1}, "2": {"stage": "todo"}}, "1",
+                  "action running", "a1"),
+                 ("the first of two busy tasks", {"1": {"stage": "todo"}, "2": {"stage": "blocked", "attempt": 1},
+                                                  "3": {"stage": "implementation", "attempt": 1}}, "2", "blocked", None))
+        for name, tasks, n, reason, alive in cases:
+            with self.subTest(name):
+                self.stored(tasks)
+                kept = self.bytes()
+                with mock.patch.object(flowy_actions, "alive", return_value=alive):
+                    self.assertIsNone(self.init("coordinator", cmd="engine", code=1))
+                self.assertIn(f"task {n}", self.err)
+                self.assertIn(reason, self.err)
+                self.assertIn(f"flowy {flowy_engine.LAST_TICK_RELEASE}", self.err)
+                self.assertIn("close", self.err)
+                self.assertEqual(self.bytes(), kept)
+                self.assertEqual(self.inbox(), [])
+        self.stored({"1": {"stage": "todo"}})
+        kept = self.bytes()
+        for argv in (("engine", "tick"), ("engine", "model"), ("engine",)):
+            with self.subTest(argv=argv):
+                self.assertIsNone(self.init(*argv[1:], cmd="engine", code=2))
+                self.assertEqual(self.bytes(), kept)
+        with self.subTest("the flow config cannot be built"):
+            self.yaml("engine: model\n", commands="")
+            self.assertIsNone(self.init("coordinator", cmd="engine", code=1))
+            self.assertIn("coordinator flow config", self.err)
+            self.assertEqual(self.bytes(), kept)
+            self.assertEqual(self.inbox(), [])
+
+
 class EngineRefusalTest(Rig):
-    """`flowy tick` refuses a coordinator feature, `flowy coordinate` refuses any other."""
-
-    def tick(self, *args):
-        loader = importlib.machinery.SourceFileLoader("flowy_tick_engine_test", str(BIN / "flowy-tick"))
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(module)
-        features = self.fdir.parent
-
-        def fake(argv, *a, **kw):
-            if list(argv[1:]) == ["ws", "features"]:
-                return subprocess.CompletedProcess(argv, 0, str(features) + "\n", "")
-            raise AssertionError(f"unexpected subprocess call: {argv}")
-        err = io.StringIO()
-        with mock.patch.object(module.subprocess, "run", fake), contextlib.redirect_stderr(err), \
-                mock.patch.dict(os.environ, {}):
-            code = module.main([FEATURE, *args])
-        return code, err.getvalue()
-
-    def test_tick_refuses_a_coordinator_feature_in_every_mode(self):
-        self.save()
-        before = self.bytes()
-        for args in ((), ("--task", "1"), ("--wait",), ("--wait", "1"), ("--pr-round", "1", "--escalate"), ("--run", "1", "a")):
-            with self.subTest(args=args):
-                code, err = self.tick(*args)
-                self.assertEqual(code, 1)
-                self.assertIn("coordinator", err)
-                self.assertIn("flowy coordinate", err)
-                self.assertEqual(self.bytes(), before)
-                self.assertFalse((self.fdir / ".run").exists())
+    """`flowy coordinate` refuses any other engine."""
 
     def coordinate(self, engine):
         self.save(make_state(engine))
@@ -1046,8 +1137,6 @@ class ClaimNextApprovalTest(Rig):
         module = script()
         out, err, code = io.StringIO(), io.StringIO(), 0
         with mock.patch.object(sys, "argv", ["flowy-state", str(self.fdir), "claim-next"]), \
-                mock.patch.object(module.flowy_schedule_inputs, "runner", return_value="tick"), \
-                mock.patch.object(module.flowy_schedule_inputs, "cap", return_value=2), \
                 mock.patch.dict(os.environ, {"FLOWY_NOTIFY": "off", "PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}, clear=True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -1057,38 +1146,15 @@ class ClaimNextApprovalTest(Rig):
         return code, out.getvalue(), err.getvalue()
 
     def test_claim_refused_without_approval(self):
-        state = make_state(engine=None, approval_required=True, needs=[], requests=[],
+        state = make_state(engine="tick", approval_required=True, needs=[], requests=[],
                            tasks={"1": {"stage": "todo", "title": "one"}})
         state.pop("coordinator")
         self.save(state)
         before = self.bytes()
         code, out, err = self.claim()
-        self.assertEqual(code, 1, err)
-        self.assertIn("approval", err)
+        self.assertEqual(code, 2, err)
         self.assertEqual(out.strip(), "")
         self.assertEqual(self.bytes(), before)
-        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
-        self.save(state)
-        code, out, err = self.claim()
-        self.assertEqual(code, 0, err)
-        self.assertEqual([p["task"] for p in json.loads(out)], [1])
-
-    def test_open_review_continues_started_tasks_only(self):
-        retry = {"id": "r1", "kind": "retry", "payload": {"task": 1, "attempt": 1, "stopped": True}, "status": "open"}
-        state = make_state(engine=None, approval_required=True, requests=[retry],
-                           needs=[{"id": "approve-plan", "text": "approve", "since": TS}],
-                           tasks={"1": {"stage": "blocked", "attempt": 1, "runner": "tick", "title": "one",
-                                        "flow": {"feature": FEATURE, "task": "1", "attempt": 1, "step": "failed",
-                                                 "open": [], "count": 1, "config": CONFIG}},
-                                  "2": {"stage": "todo", "title": "two"}})
-        state.pop("coordinator")
-        state["plan_approval"] = {"need": "approve-plan", "answer": "reviewed r.json", "ts": TS}
-        state["away_review"] = {"open": True, "rounds": [{"n": 1, "status": "open"}]}
-        self.save(state)
-        code, out, err = self.claim()
-        self.assertEqual(code, 0, err)
-        self.assertEqual([(p["task"], p["mode"]) for p in json.loads(out)], [(1, "continue")])
-        self.assertEqual(json.loads(self.bytes())["tasks"]["2"]["stage"], "todo")
 
 
 class RealScriptsTest(Rig):

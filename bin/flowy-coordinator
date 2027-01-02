@@ -35,8 +35,6 @@ coordinator exits; whoever writes the answer into inbox/ (`flowy-state`, task 9)
 only."""
 import fcntl
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import os
 import pathlib
@@ -55,6 +53,7 @@ import flowy_away  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_scope  # noqa: E402
 import flowy_tick_report  # noqa: E402
+import flowy_tick_spec  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
@@ -90,26 +89,16 @@ def probe(folder):
 SCOPE_WHY = "approved scope answer"
 
 
-_TICK = None
-
-
 def flow_config(fdir, plan):
-    """The flow config of a task plan, built by `flow_config` of bin/flowy-tick (task 7 of #771 moves it to
-    `flowy_tick_spec`). Any failure is a ValueError."""
-    global _TICK
+    """The flow config of a task plan, built by `flowy_tick_spec.flow_config`. Any failure is a ValueError."""
     try:
-        if _TICK is None:
-            loader = importlib.machinery.SourceFileLoader("flowy_tick_config", str(BIN / "flowy-tick"))
-            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-            loader.exec_module(module)
-            _TICK = module
-        return _TICK.flow_config(fdir, plan)
+        return flowy_tick_spec.flow_config(fdir, plan)
     except Exception as exc:
         raise ValueError(str(exc)) from exc
 
 
 def dev_note(text):
-    """The start request's text as a fenced data block that the text cannot close, or "" (as bin/flowy-tick)."""
+    """The start request's text as a fenced data block that the text cannot close, or ""."""
     if not text:
         return ""
     fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))
@@ -617,10 +606,10 @@ def find_feature(name):
 def stored_engine(fdir):
     """The engine stored in state.json when it is text, else None (an unreadable state is the loop's to report)."""
     try:
-        engine = (flowy_store.load(fdir) or {}).get("engine")
+        st = flowy_store.load(fdir) or {}
+        return st["engine"] if isinstance(st.get("engine"), str) else None
     except (flowy_store.StoreError, AttributeError):
         return None
-    return engine if isinstance(engine, str) else None
 
 
 def main(argv):

@@ -1,7 +1,6 @@
 """bin/flowy-state, second half of StateTest (split from test_flowy_state to stay under the run-parallel budget)."""
 import datetime
 import fcntl
-import hashlib
 import json
 import os
 import pathlib
@@ -12,8 +11,10 @@ import types
 from unittest import mock
 
 from tests.test_flowy_state import MD, StateBase
+from tests.test_flowy_state_close import FAKE_GH
 from tests.state_helper import read_local, read_state, write_state
 
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
 
@@ -54,6 +55,45 @@ class StateTest(StateBase):
             r = self.st("task", n, "stage=merged")
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state()["stage"], initial)
+
+    def test_tick_task_requests_and_attempt_are_refused_and_close_still_works(self):
+        self.init(MD)
+        self.put_state(["blocked", "blocked"], "in-progress")
+        st = self.state()
+        st["engine"] = "tick"
+        st["github_repo"] = "o/r"
+        st["tasks"]["1"]["runner"] = "tick"
+        st["tasks"]["2"]["runner"] = "model"
+        write_state(self.dir, st)
+        fake = self.dir / "fake"
+        fake.mkdir()
+        gh = fake / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        (fake / "gh.json").write_text(json.dumps({}))
+        env = {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(fake)}
+        before = self.raw_state()
+        for args in (("request", "retry", '{"task":1}'), ("request", "start-task", '{"task":1}'), ("attempt", "1")):
+            with self.subTest(args=args):
+                r = self.st_real(*args, env=env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                for needle in ("task 1", "engine coordinator", f"flowy {flowy_engine.LAST_TICK_RELEASE}"):
+                    self.assertIn(needle, r.stderr)
+                self.assertNotIn("flowy tick", r.stderr)
+                self.assertEqual(self.raw_state(), before)
+        with self.subTest("a model task of the same feature"):
+            r = self.st_real("request", "retry", '{"task":2}', env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.state()["requests"][-1]["kind"], "retry")
+            self.assertEqual(self.state()["requests"][-1]["payload"]["task"], 2)
+            self.assertIn("seen", self.state()["requests"][-1]["payload"])
+        with self.subTest("close --task of the tick task"):
+            dry = self.st_real("close", "--task", "1", "--dry-run", env=env)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            expect = dry.stdout.splitlines()[-1].split()[-1]
+            r = self.st_real("close", "--task", "1", "--expect", expect, "--reason", "dropped", env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.state()["tasks"]["1"]["stage"], "closed")
 
     def test_release_moves_merged_to_released(self):
         self.init(MD)
@@ -172,31 +212,6 @@ class StateTest(StateBase):
                 "--option", "Request changes", "--option", "Accept as is")
         n = self.need("q3")
         self.assertEqual((n.get("kind"), n.get("options")), ("visual-ok", ["Approve", "Request changes", "Accept as is"]))
-
-    def test_visual_answer_event_needs_the_developers_stored_answer(self):
-        self.init()
-        self.reg(1)
-        st = self.state()
-        action = {"id": "s", "kind": "signoff", "status": "pending", "timeout": 9}
-        st["tasks"]["1"].update(attempt=1, flow={"feature": self.dir.name, "task": "1", "attempt": 1, "step": "waiting",
-                                                 "open": [], "count": 3, "continuation": action,
-                                                 "question": "visual-ok"})
-        st["needs"] = [{"id": "tq-1-1", "text": "sign off", "task": "1", "kind": "visual-ok", "since": "2026-01-01T00:00:00"},
-                       {"id": "tq-1-2", "text": "sign off", "task": "1", "kind": "visual-ok", "answer": "Approve",
-                        "since": "2026-01-01T00:00:00"}]
-        write_state(self.dir, st)
-        event = {"v": "1.1", "id": "t1-a1-" + hashlib.sha256(json.dumps(["1", 1, "s", "answered"]).encode()).hexdigest()[:16], "feature": self.dir.name,
-                 "task": "1", "attempt": 1, "type": "answered", "producer": {"role": "tick"},
-                 "ts": "2026-01-01T00:00:00", "action": "s", "data": {"answer": "Approve"}}
-        raw = json.dumps(event)
-        for label, args in (("no need", ("event", raw)), ("unanswered need", ("event", "--done", "tq-1-1", raw)),
-                            ("other text", ("event", "--done", "tq-1-2", json.dumps({**event, "data": {"answer": "Accept as is"}})))):
-            with self.subTest(label):
-                r = self.st(*args)
-                self.assertEqual(r.returncode, 1, r.stdout)
-                self.assertFalse((self.dir / "events.jsonl").exists() and "answered" in (self.dir / "events.jsonl").read_text())
-        r = self.st("event", "--done", "tq-1-2", raw)
-        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_need_plain_unchanged(self):
         self.init()
@@ -541,6 +556,24 @@ class StateTest(StateBase):
         (fdir / "state.json").write_text(json.dumps(raw, indent=1) + "\n")  # raw-state-ok
         return fdir
 
+    def test_removed_tick_commands_are_refused(self):
+        self.init()
+        self.reg(1, 2)
+        self.approve()
+        before = self.raw(self.dir)
+        removed = (("flow-start", "1", "--config", "{}"), ("decide", "1"), ("flow-continue", "1"),
+                   ("flow-pr-round", "1", "--round", "1"), ("claim-next",), ("claim-next", "--dry-run"),
+                   ("claim-refuse", "1", "x"), ("needs-plan",), ("event", "--done", "n1", "{}"),
+                   ("task", "1", "runner=tick"))
+        for args in removed:
+            with self.subTest(args=args):
+                r = self.st(*args)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(self.raw(self.dir), before)
+        for args in (("events",), ("attempt", "1")):
+            with self.subTest(kept=args):
+                self.assertNotEqual(self.st(*args).returncode, 2, args)
+
     def test_foreign_refuses_requests_and_flow_starts(self):
         self.init()
         self.reg(1, 2)
@@ -550,7 +583,6 @@ class StateTest(StateBase):
         before = self.raw(self.dir)
         refused = (("request", "start-task", '{"task":1}'), ("request", "retry", '{"task":2}'),
                    ("request", "add-task", '{"title":"t","what":"w","depends_on":[1]}'),
-                   ("flow-start", "1", "--config", "{}"), ("flow-continue", "1"), ("flow-pr-round", "1", "--round", "1"),
                    ("orchestrator", "S1", "P1"), ("task", "1", "session=T1"), ("task", "1", "worktree=/w/1"))
         for args in refused:
             with self.subTest(args=args):
@@ -558,9 +590,9 @@ class StateTest(StateBase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(line, r.stderr)
                 self.assertEqual(self.raw(self.dir), before)
-        r = self.st("claim-next")
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "[]"), r.stderr)
-        self.assertEqual(self.raw(self.dir), before)
+        for args in (("flow-start", "1", "--config", "{}"), ("claim-next",)):
+            with self.subTest(removed=args):
+                self.assertEqual(self.st(*args).returncode, 2)
         self.assertEqual(self.st("show").returncode, 0)
         self.assertTrue(flowy_statefile.is_foreign(self.dir))
         with self.subTest("coordinator feature"):
@@ -680,9 +712,6 @@ class StateTest(StateBase):
             st = read_state(fdir)
             self.assertEqual([n["id"] for n in st["needs"]], ["approve-plan"])
             self.assertTrue(st["approval_required"])
-            r = self.st("flow-start", "3", "--config", "{}", fdir=fdir)
-            self.assertEqual(r.returncode, 1, r.stdout)
-            self.assertIn("plan approval not recorded", r.stderr)
             self.assertIn("plan approval not recorded", flowy_step._approval_refusal(st) or "")
         with self.subTest("automation with no approval at all"):
             fdir = self.adopt_world("auto-none", origin="automation")

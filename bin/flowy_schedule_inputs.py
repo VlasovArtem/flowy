@@ -1,9 +1,7 @@
 """Inputs of the scheduling rules (ADR 0040): the workspace config (runs `flowy`) and the task graph (files only).
 
-`flowy-state claim-next` reads the config before it takes the state lock and the graph under it, from the state it
-plans on. Callers: `flowy-state claim-next` and `claim-refuse`, `flowy tick --task` (the runner, the cap and
-`live_models`, the live model coordinators that count against the cap), and `tui/headless.py` (the board's `queued`
-and `waits` texts).
+Callers: `flowy-state` (`wait --any`, the runner and `live_models`, the live model coordinators that count against the
+cap) and `tui/headless.py` (the board's `queued` and `waits` texts).
 """
 import json
 import os
@@ -159,7 +157,8 @@ def _setting(fdir, key):
 
 
 def runner(fdir):
-    """engine of the feature's workspace (`model` when not set)."""
+    """engine setting of the feature's workspace (`model` when not set): the engine of a new feature only; an existing
+    feature's engine comes from flowy_engine."""
     return _setting(fdir, "engine") or "model"
 
 
@@ -205,25 +204,26 @@ def companion_layout(fdir):
 
 
 def cap(fdir):
-    """The effective cap: 1 unless the runtime is agterm (any error of `flowy runtime` is `harness`), else
-    planning.max_parallel_tasks. An invalid value raises ValueError; a `flowy ws` that fails raises InputError."""
-    kind = runtime(fdir)
+    """The cap: planning.max_parallel_tasks, 2 when not set. An invalid value raises ValueError; a `flowy ws` that
+    fails raises InputError."""
     value = _setting(fdir, flowy_schedule.CAP_KEY)
     if value is not None and re.fullmatch(r"-?\d+", value):
         value = int(value)
-    return flowy_schedule.parse_cap(value, kind)
+    return flowy_schedule.cap_value(value)
 
 
-def graph(fdir, state):
+def graph(fdir, state, plan=None):
     """(order, deps): the task numbers in plan order (the Tasks table first, then the rest) and {n: [n]}.
 
-    Dependencies are those of the board: `depends` of the task in state, else 1_plan.md."""
+    Dependencies are those of the board: `depends` of the task in state, else 1_plan.md (`plan`: its text, read by the
+    caller; else it is read here and an unreadable file counts as empty)."""
     sys.path.append(str(BIN.parent / "tui"))
     import board_model
-    try:
-        plan = (pathlib.Path(fdir) / "1_plan.md").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        plan = ""
+    if plan is None:
+        try:
+            plan = (pathlib.Path(fdir) / "1_plan.md").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            plan = ""
     tasks = state.get("tasks") or {}
     keys = [k for k in board_model.plan_tasks(plan) if k in tasks]
     keys += [k for k in sorted(tasks, key=board_model.task_order) if k not in keys]

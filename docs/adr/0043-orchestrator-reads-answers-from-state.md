@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-12-22
 Feature: event-driven-coordinator-5
-Amends: 0017 (delivery by message, for a feature whose open tasks are all tick tasks; the fallback after a timeout at the orchestrator, for all features), 0038 (polled answers, from the tick to the orchestrator) | Supersedes: - | Superseded by: -
+Amends: 0017 (delivery by message, for a feature whose open tasks are all tick tasks; the fallback after a timeout at the orchestrator, for all features), 0038 (polled answers, from the tick to the orchestrator) | Supersedes: - | Superseded by: 0082
 
 ## Context
 - ADR 0038 delivers answers to the tick by state. The orchestrator still gets its own answers and the `ADD-TASK` and `REVISE-PLAN` requests as `flowy-msg` messages.

@@ -23,7 +23,7 @@ import unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tests import test_flowy_flow_state as flow_state
+from tests import flow_seed
 from tests.helpers import BIN, ROOT, write, write_exec
 from tests.test_flowy_events import BRANCH, REPO_NAME, EventCase
 from tests.state_helper import read_state, write_state
@@ -39,7 +39,7 @@ CAP = json.loads((ROOT / "tests" / "fixtures" / "claude-tools.json").read_text()
 LEAN_FLAGS = ("--strict-mcp-config", "--mcp-config", "--disable-slash-commands", "--tools")
 # Helpers borrowed from FlowStateTest. A namespace, not the TestCase class: a module-level TestCase
 # alias is discovered a second time under this module, duplicating its tests.
-STATE = types.SimpleNamespace(**{name: getattr(flow_state.FlowStateTest, name) for name in (
+STATE = types.SimpleNamespace(**{name: getattr(flow_seed, name) for name in (
     "task", "flow", "open_actions", "action", "start", "make", "decide", "step", "to_checks", "to_gate",
     "to_reviews", "logged", "decisions", "action_events", "in_process")})
 WAIT = 20
@@ -159,19 +159,19 @@ def load_action():
 
 
 class ActionTest(EventCase):
-    task = flow_state.FlowStateTest.task
-    flow = flow_state.FlowStateTest.flow
-    open_actions = flow_state.FlowStateTest.open_actions
-    action = flow_state.FlowStateTest.action
-    start = flow_state.FlowStateTest.start
-    make = flow_state.FlowStateTest.make
-    decide = flow_state.FlowStateTest.decide
-    step = flow_state.FlowStateTest.step
-    to_checks = flow_state.FlowStateTest.to_checks
-    to_gate = flow_state.FlowStateTest.to_gate
-    to_reviews = flow_state.FlowStateTest.to_reviews
-    logged = flow_state.FlowStateTest.logged
-    action_events = flow_state.FlowStateTest.action_events
+    task = flow_seed.task
+    flow = flow_seed.flow
+    open_actions = flow_seed.open_actions
+    action = flow_seed.action
+    start = flow_seed.start
+    make = flow_seed.make
+    decide = flow_seed.decide
+    step = flow_seed.step
+    to_checks = flow_seed.to_checks
+    to_gate = flow_seed.to_gate
+    to_reviews = flow_seed.to_reviews
+    logged = flow_seed.logged
+    action_events = flow_seed.action_events
 
     def setUp(self):
         super().setUp()

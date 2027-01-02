@@ -174,4 +174,60 @@ Cost and times: `not measured` (not collected for this run).
 
 `fix`
 
-The rule: `go` when all four exercises ran and passed and no other step needed a manual coordinator restart or a hand repair of state; merge conflicts and defects of a task's own code or plan do not count; anything else is `fix`. All four exercises ran, but `kill -9` did not pass: the task blocked afterwards, from a later, malformed decider result (#1023) and not from the kill, and needed `request retry`. Tasks 6-8 are not registered; #771 stays open.
+The rule: `go` when all four exercises ran and passed and no other step needed a manual coordinator restart or a hand repair of state; merge conflicts and defects of a task's own code or plan do not count; anything else is `fix`. All four exercises ran, but `kill -9` did not pass: the task blocked afterwards, from a later, malformed decider result (#1023) and not from the kill, and needed `request retry`. Tasks 6-8 are not registered; #771 stays open. The rerun after #1020-#1024 were fixed is in the section `## #771 rerun (task 9 on the coordinator)`.
+
+## #771 rerun (task 9 on the coordinator)
+
+### What ran
+
+| Item | Value |
+|---|---|
+| Feature | `771_coordinator-default`, engine `coordinator` |
+| Date | 2027-01-01 to 2027-01-02 (kill -9 at 23:30:24) |
+| Tasks | task 9 (issue #976, PR #1037, merged into the epic about 00:06); task 10 (this record, issue #1040) |
+| Epic PR | #1038, body `Part of #771` |
+| Coordinator commit | `~/git/flowy` at 689d3f7 (#1020-#1024 on `main`), epic recreated from it |
+
+Cost and times: `not measured` (not collected for this run).
+
+### Exercises
+
+| Exercise | Ran | Result | Evidence |
+|---|---|---|---|
+| `kill -9` | ran | passed | killed pid 99086 at 23:30:24 while task 9 ran (step tests); pid 3535 started 23:30:33 by wake, no manual restart; the action finished and the task went on; no stop, no block |
+| `wait --any` | ran | passed | `stop-9-a1` (killed `ci` watcher script) and `stop-9-a5` (killed pr-fix agent) delivered by `wait --any`, notification sent; `request retry` continued the task each time |
+| `PR fix round` | ran | passed | PR #1037: inline comment, `flowy-pr-comments`, `request start-task` with `pr_round` (round 1) fixed it, pushed, done; rounds 2 and 3 ran only to get an agent to kill |
+| `cleanup` | ran | passed | worktree, local and remote branch of task 9 removed by the automatic pass (gone at 00:11:18, cleanup status `done`); manual `cleanup --expect` not exercised (refused in an agent session by design) |
+
+### Manual steps
+
+| # | When | What | Why |
+|---|---|---|---|
+| 1 | task 9 | `request retry` after `stop-9-a1` and after `stop-9-a5` | part of the wait --any exercise |
+| 2 | task 9 | `flowy-pr-comments` before the round request | the round needs a complete `pr/comments.json` |
+| 3 | task 9 | marked PR #1037 ready, added the approval line to the PR body, resolved two review threads, squash-merged it | orchestrator merge; not a coordinator restart or state repair |
+| 4 | task 10 | created sub-issue #1040 with `gh` and ran `flowy-state task 10 issue=1040` | `flowy-issues create` failed re-attaching #1006 (#1039); documented way, state was not damaged |
+
+No manual coordinator restart and no hand repair of state.
+
+### Failed or blocked tasks
+
+| Task | Stop | Cause |
+|---|---|---|
+| 9 | `stop-9-a1` "retry limit" | the `ci` watcher killed twice on purpose (exercise) |
+| 9 | `stop-9-a5` "retry limit" | the pr-fix agent killed twice on purpose (exercise) |
+
+A planning defect in task 9 was found by plan review before the run and corrected before registration.
+
+### Open gaps
+
+| Gap | Issue |
+|---|---|
+| `flowy-issues create` fails on already attached sub-issues | #1039 |
+| Rename of `flowy_tick_spec` and the `tick.*` keys (D6) | #1025 |
+
+### Verdict
+
+`go`
+
+The rule: `go` when all four exercises ran and passed and no other step needed a manual coordinator restart or a hand repair of state; merge conflicts and defects of a task's own code or plan do not count; anything else is `fix`. All four exercises ran and passed, and no step needed a manual coordinator restart or a hand repair of state.

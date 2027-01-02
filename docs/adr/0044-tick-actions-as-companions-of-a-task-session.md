@@ -1,9 +1,9 @@
 # 0044. Run a tick task's action sessions as companions of one task session
 
-Status: Accepted
+Status: Superseded
 Date: 2026-12-23
 Feature: tick-task-companions
-Supersedes: - | Amends: 0038 (point 1: where the action session is placed; point 3: one more session to close) | Superseded by: -
+Supersedes: - | Amends: 0038 (point 1: where the action session is placed; point 3: one more session to close) | Superseded by: 0082
 
 ## Context
 - ADR 0038 point 1: each action of a tick task runs in its own top-level agterm session `<feature>#<n>.<attempt> <kind>` (bin/flowy_actions.py:301-313 `session_new`, bin/flowy-action:243-270 `start_session`). Pilot 2 of a one-task feature left 27 top-level sessions (docs/runtime.md:152).

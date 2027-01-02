@@ -102,7 +102,7 @@ class FeaturePrFixture:
         ws = home / "workspaces" / "ws"
         self.fdir = ws / "features" / "f"
         self.fdir.mkdir(parents=True)
-        (ws / "flowy.yaml").write_text(f"repo: {self.repo}\ngithub:\n  repo: o/r\ngit:\n  base: main\n")
+        (ws / "flowy.yaml").write_text(f"repo: {self.repo}\nengine: model\ngithub:\n  repo: o/r\ngit:\n  base: main\n")
 
     # helpers
     def git(self, cwd, *args):
@@ -287,7 +287,7 @@ class FeaturePrTest(FeaturePrFixture, unittest.TestCase):
 
     def test_unset_git_base_reported(self):
         self.push_branch()
-        (self.fdir.parent.parent / "flowy.yaml").write_text(f"repo: {self.repo}\ngithub:\n  repo: o/r\n")
+        (self.fdir.parent.parent / "flowy.yaml").write_text(f"repo: {self.repo}\nengine: model\ngithub:\n  repo: o/r\n")
         self.write_state()
         r = self.run_pr()
         self.assert_failed(r)

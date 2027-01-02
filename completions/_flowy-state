@@ -74,11 +74,9 @@ _flowy_state_commands() {
     'done:mark feature done'
     'wait:wait for the answer of a need, or --any for answers and requests'
     'init:initialize feature state'
+    'engine:move an idle feature to the coordinator engine'
     'orchestrator:set or clear orchestrator metadata'
     'stall-branch:record or clear a stalled branch'
-    'claim-next:pick the tick tasks to start'
-    'claim-refuse:refuse the open claim of a task'
-    'flow-pr-round:start a PR round of a finished flow'
     'adopt:take over a feature committed on another device'
     'answer:record the answer to a need'
     'request:record a request for the orchestrator'
@@ -98,7 +96,7 @@ _flowy_state_commands() {
 
 _flowy_state_is_command() {
   case $1 in
-    sync|show|stage|phase|task|link|need|done|init|orchestrator|stall-branch|claim-next|claim-refuse|flow-pr-round|adopt|answer|request|request-done|pause|feature|attempt|events|event-done|release|close|cleanup|check-msg) return 0 ;;
+    sync|show|stage|phase|task|link|need|done|init|engine|orchestrator|stall-branch|adopt|answer|request|request-done|pause|feature|attempt|events|event-done|release|close|cleanup|check-msg) return 0 ;;
     *) return 1 ;;
   esac
 }

@@ -1014,18 +1014,18 @@ class FlowTest(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 resume(current, earlier, 3, "ev", cfg)
 
-    # flowy-guard: forbid=flowy_flow in=bin/*,adapters/*,tui/*,skills/* except=bin/flowy_flow.py,bin/flowy_events.py,bin/flowy_step.py,bin/flowy-state,bin/flowy-action,bin/flowy_actions.py,bin/flowy-exec,bin/flowy-coordinator,bin/flowy_commands.py,bin/flowy-tick,bin/flowy_tick_spec.py,bin/flowy_tick_report.py,bin/flowy-tick-step
-    # flowy-guard: forbid=flowy-action in=bin/*,adapters/*,tui/*,skills/* except=bin/flowy-action,bin/flowy_actions.py,bin/flowy-exec,bin/flowy-coordinator,bin/flowy_commands.py,bin/flowy-tick,bin/flowy_tick_spec.py,bin/flowy_tick_report.py,bin/flowy-tick-step
-    # flowy-guard: forbid=flowy_actions in=bin/*,adapters/*,tui/*,skills/* except=bin/flowy-action,bin/flowy_actions.py,bin/flowy-exec,bin/flowy-coordinator,bin/flowy_commands.py,bin/flowy-tick,bin/flowy_tick_spec.py,bin/flowy_tick_report.py,bin/flowy-tick-step,bin/flowy-state,bin/flowy_pr_round.py,tui/headless.py,bin/flowy-task-view
+    # flowy-guard: forbid=flowy_flow in=bin/*,adapters/*,tui/*,skills/* except=bin/flowy_flow.py,bin/flowy_events.py,bin/flowy_step.py,bin/flowy-state,bin/flowy-action,bin/flowy_actions.py,bin/flowy-exec,bin/flowy-coordinator,bin/flowy_commands.py,bin/flowy_tick_spec.py,bin/flowy_tick_report.py,bin/flowy-tick-step
+    # flowy-guard: forbid=flowy-action in=bin/*,adapters/*,tui/*,skills/* except=bin/flowy-action,bin/flowy_actions.py,bin/flowy-exec,bin/flowy-coordinator,bin/flowy_commands.py,bin/flowy_tick_spec.py,bin/flowy_tick_report.py,bin/flowy-tick-step
+    # flowy-guard: forbid=flowy_actions in=bin/*,adapters/*,tui/*,skills/* except=bin/flowy-action,bin/flowy_actions.py,bin/flowy-exec,bin/flowy-coordinator,bin/flowy_commands.py,bin/flowy_tick_spec.py,bin/flowy_tick_report.py,bin/flowy-tick-step,bin/flowy-state,bin/flowy_pr_round.py,tui/headless.py,bin/flowy-task-view,bin/flowy_engine.py
     def test_not_wired(self):
         launcher = {ROOT / "bin" / name for name in ("flowy-action", "flowy_actions.py", "flowy-exec", "flowy-coordinator",
                                                        "flowy_commands.py")}
-        tick = {ROOT / "bin" / name for name in ("flowy-tick", "flowy_tick_spec.py", "flowy_tick_report.py",
-                                                 "flowy-tick-step")}
+        tick = {ROOT / "bin" / name for name in ("flowy_tick_spec.py", "flowy_tick_report.py", "flowy-tick-step")}
+        self.assertFalse((ROOT / "bin" / "flowy-tick").exists())
         allowed = {ROOT / "bin" / name for name in ("flowy_flow.py", "flowy_events.py", "flowy_step.py", "flowy-state")} | launcher
         # they ask flowy_actions what is still alive: state before a new flow, the board before a tick start
         askers = {ROOT / "bin" / "flowy-state", ROOT / "bin" / "flowy_pr_round.py", ROOT / "tui" / "headless.py",
-                  ROOT / "bin" / "flowy-task-view"}
+                  ROOT / "bin" / "flowy-task-view", ROOT / "bin" / "flowy_engine.py"}
         callers = [ROOT / "bin" / name for name in
                    ("flowy-task-step", "flowy-spawn", "flowy-automation", "flowy-state-hook.py")]
         for path in [*callers, *launcher]:

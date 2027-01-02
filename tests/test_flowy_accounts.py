@@ -277,7 +277,7 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn("# keep this too", updated)
                 self.assertIn("effort: high", updated)
                 self.assertIn("agent_accounts:", updated)
-                self.assertRegex(updated, r"(?m)^engine: tick$")
+                self.assertRegex(updated, r"(?m)^engine: coordinator$")
                 self.assertNotIn("runner: tick", updated)
                 self.assertNotIn("planning:", updated)
                 request = types.SimpleNamespace(path=str(config))
@@ -319,7 +319,7 @@ class FlowyAccountsTest(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(setup.cmd_workspace_update(args()), 0)
                     migrated = config.read_text()
-                    self.assertRegex(migrated, r"(?m)^engine: tick$")
+                    self.assertRegex(migrated, r"(?m)^engine: coordinator$")
                     self.assertNotIn("runner:", migrated)
                     self.assertIn("# keep", migrated)
                     self.assertIn("max_parallel_tasks: 3", migrated)
@@ -329,6 +329,21 @@ class FlowyAccountsTest(unittest.TestCase):
                         self.assertEqual(setup.cmd_workspace_update(args()), 0)
                     self.assertIn("Nothing to update.", out.getvalue())
                     self.assertEqual(config.read_text(), migrated)
+                with self.subTest("engine: tick is rewritten as coordinator"):
+                    tick = "# keep\nrepo: ~/service\nengine: tick\nplanning:\n  max_parallel_tasks: 3\n"
+                    config.write_text(tick)
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(setup.cmd_workspace_update(args(print_only=True)), 0)
+                    self.assertIn("engine tick as coordinator", out.getvalue())
+                    self.assertEqual(config.read_text(), tick)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(setup.cmd_workspace_update(args()), 0)
+                    want = tick.replace("engine: tick", "engine: coordinator")
+                    self.assertEqual(config.read_text(), want)
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(setup.cmd_workspace_update(args()), 0)
+                    self.assertIn("Nothing to update.", out.getvalue())
+                    self.assertEqual(config.read_text(), want)
                 with self.subTest("a legacy invalid value exits non-zero and changes nothing"):
                     bad = "repo: ~/service\nplanning:\n  runner: bogus\n"
                     config.write_text(bad)

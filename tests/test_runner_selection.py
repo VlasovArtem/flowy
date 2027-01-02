@@ -14,7 +14,7 @@ loader.exec_module(runner)
 
 class SelectionTest(unittest.TestCase):
     def setUp(self):
-        self.files = [Path("test_flowy_schedule.py"), Path("test_flowy_tick_schedule.py"), Path("test_demo.py")]
+        self.files = [Path("test_flowy_schedule.py"), Path("test_flowy_pr_round.py"), Path("test_demo.py")]
 
     def test_unit_and_integration_cases_are_disjoint_and_cover_discovery(self):
         modules = {p.stem for p in RUNNER.parent.glob("test*.py")}
@@ -39,13 +39,13 @@ class SelectionTest(unittest.TestCase):
     def test_selects_each_suite_from_the_available_files(self):
         self.assertEqual([p.stem for p in runner.select_files(self.files, "unit")], ["test_flowy_schedule"])
         self.assertEqual([p.stem for p in runner.select_files(self.files, "integration")],
-                         ["test_flowy_tick_schedule"])
+                         ["test_flowy_pr_round"])
 
     def test_mixed_suite_shards_never_outnumber_selected_cases(self):
         unit = tuple("SendIfLiveTest.test_%d" % i for i in range(5))
         self.assertEqual(runner.suite_shard_count("test_board_actions", "unit", unit), 5)
         self.assertEqual(runner.suite_shard_count("test_board_actions", "integration", unit), 5)
-        self.assertEqual(runner.suite_shard_count("test_flowy_tick", "unit", unit), 4)
+        self.assertEqual(runner.suite_shard_count("test_flowy_cleanup", "unit", unit), 4)
 
     def test_named_target_accepts_module_package_and_path_forms(self):
         for name in ("test_flowy_schedule", "tests.test_flowy_schedule", "tests/test_flowy_schedule.py"):
@@ -57,13 +57,13 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no such test file"):
             runner.select_files(self.files, names=["test_missing"])
         with self.assertRaisesRegex(ValueError, "outside unit suite"):
-            runner.select_files(self.files, "unit", ["test_flowy_tick_schedule"])
+            runner.select_files(self.files, "unit", ["test_flowy_pr_round"])
 
     def test_integration_suite_leaves_all_only_files_to_all(self):
         name = sorted(runner.ALL_ONLY)[0]
-        files = [Path(name + ".py"), Path("test_flowy_tick_schedule.py")]
-        self.assertEqual([p.stem for p in runner.select_files(files, "integration")], ["test_flowy_tick_schedule"])
-        self.assertEqual([p.stem for p in runner.select_files(files)], [name, "test_flowy_tick_schedule"])
+        files = [Path(name + ".py"), Path("test_flowy_pr_round.py")]
+        self.assertEqual([p.stem for p in runner.select_files(files, "integration")], ["test_flowy_pr_round"])
+        self.assertEqual([p.stem for p in runner.select_files(files)], [name, "test_flowy_pr_round"])
         self.assertEqual([p.stem for p in runner.select_files(files, "integration", [name])], [name])
 
     def test_all_only_files_are_board_integration_files(self):

@@ -13,6 +13,7 @@ import sys
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
 import flowy_config  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_statefile  # noqa: E402
 import flowy_step  # noqa: E402
@@ -142,7 +143,7 @@ def wake(fdir, state=None, every=None, start=None, now=None):
             state = flowy_store.load(fdir)
         except flowy_store.StoreError:
             return False
-    if not isinstance(state, dict) or state.get("engine") != "coordinator":
+    if not isinstance(state, dict) or flowy_engine.feature_engine(state) != "coordinator":
         return False
     if every:
         marker = fdir / MARKER

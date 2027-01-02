@@ -35,10 +35,12 @@ WSROOT = FLOWY_HOME / "workspaces"
 
 LEGACY_ENGINE = "planning.runner"
 LEGACY_WARNING = "planning.runner is deprecated, use engine"
+TICK_WARNING = "engine tick is removed and read as coordinator; flowy workspace update <name> rewrites it"
 APPROVAL_NOTICE = ("global cleanup.auto: true approves automatic cleanup for every workspace "
                    "that does not set cleanup.auto: false")
 _MISSING = object()
 _warned = False
+_warned_tick = False
 
 
 class ConfigError(Exception):
@@ -62,7 +64,7 @@ KEYS: dict[str, Key] = {
     "cleanup.delete_remote_branch": Key("bool", (True, False), False),
     "cleanup.auto": Key("bool", (True, False), False),
     "cleanup.interval_minutes": Key("int", ">= 1", 10),
-    "engine": Key("enum", ("model", "tick", "coordinator"), "model"),
+    "engine": Key("enum", ("model", "tick", "coordinator"), "coordinator"),
     "planning.max_parallel_tasks": Key("int", ">= 1", 2),
     "planning.approval_rounds": Key("int", ">= 1", 2),
     "limits.new_tests_per_task": Key("int", ">= 1", 12),
@@ -710,6 +712,21 @@ def _warn_legacy() -> None:
         print(LEGACY_WARNING, file=sys.stderr)
 
 
+def _warn_tick() -> None:
+    global _warned_tick
+    if not _warned_tick:
+        _warned_tick = True
+        print(TICK_WARNING, file=sys.stderr)
+
+
+def _engine_value(value):
+    """The stored engine as read: `tick` is read as `coordinator` (with one warning)."""
+    if value == "tick":
+        _warn_tick()
+        return "coordinator"
+    return value
+
+
 _REVIEWER_BUDGET_FALLBACK = (BUDGET_PREFIX + "code_reviewer", BUDGET_PREFIX + "verifier")
 
 
@@ -748,20 +765,32 @@ def effective(ws_dir: Path | None, *, keys=None, ws_config: dict | None = None,
     for key in keys:
         v = _stored_or_reviewer(key, wdata, wname)
         if v is not _MISSING:
-            out[key] = (v, "workspace")
+            out[key] = (_engine_value(v) if key == "engine" else v, "workspace")
             continue
         if key == "engine":
             legacy = _dig(wdata, LEGACY_ENGINE)
             if legacy is not _MISSING and legacy is not None:
-                _warn_legacy()
                 if not (isinstance(legacy, str) and legacy in KEYS["engine"].allowed):
+                    _warn_legacy()
                     raise _invalid("engine", legacy, f"{wname} (planning.runner)")
-                out[key] = (legacy, "workspace (planning.runner)")
+                if legacy != "tick":
+                    _warn_legacy()
+                out[key] = (_engine_value(legacy), "workspace (planning.runner)")
                 continue
         v = _stored_or_reviewer(key, gdata, str(gpath))
         if v is not _MISSING:
-            out[key] = (v, "global")
+            out[key] = (_engine_value(v) if key == "engine" else v, "global")
             continue
+        if key == "engine":
+            legacy = _dig(gdata, LEGACY_ENGINE)
+            if legacy is not _MISSING and legacy is not None:
+                if not (isinstance(legacy, str) and legacy in KEYS["engine"].allowed):
+                    _warn_legacy()
+                    raise _invalid("engine", legacy, f"{gpath} (planning.runner)")
+                if legacy != "tick":
+                    _warn_legacy()
+                out[key] = (_engine_value(legacy), "global (planning.runner)")
+                continue
         out[key] = (spec_for(key).default, "default")
     return out
 
@@ -924,18 +953,28 @@ def unset_value(path, key, *, expect_hash=None, lock_timeout=5.0) -> str:
 
 def _migration(data: dict, path):
     legacy = _dig(data, LEGACY_ENGINE)
-    if legacy is _MISSING or legacy is None:
-        return None, "", None
-    if not (isinstance(legacy, str) and legacy in KEYS["engine"].allowed):
+    has_legacy = legacy is not _MISSING and legacy is not None
+    if has_legacy and not (isinstance(legacy, str) and legacy in KEYS["engine"].allowed):
         raise _invalid("engine", legacy, f"{path} (planning.runner; left unchanged)")
+    current = _dig(data, "engine")
+    has_engine = current not in (_MISSING, None)
+    tick = current == "tick" if has_engine else (has_legacy and legacy == "tick")
+    if not has_legacy and not tick:
+        return None, "", None
     drop = "del(.planning.runner) | del(.planning | select(length == 0))"
-    has_engine = _dig(data, "engine") not in (_MISSING, None)
 
     def mutate(d):
-        if not has_engine:
+        if tick:
+            d["engine"] = "coordinator"
+        elif not has_engine:
             d["engine"] = legacy
-        _py_del(d, LEGACY_ENGINE)
+        if has_legacy:
+            _py_del(d, LEGACY_ENGINE)
 
+    if tick:
+        expr = '.engine = "coordinator"' + (f" | {drop}" if has_legacy else "")
+        note = "rewrote engine tick as coordinator" if has_engine else "migrated planning.runner to engine"
+        return expr, note, mutate
     if has_engine:
         return drop, "removed planning.runner (engine is set)", mutate
     return f".engine = .planning.runner | {drop}", "migrated planning.runner to engine", mutate

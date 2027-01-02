@@ -134,7 +134,7 @@ class StateBase(unittest.TestCase):
         features_dir = ws_root / "features"
         fdir = features_dir / feat
         fdir.mkdir(parents=True, exist_ok=True)
-        (ws_root / "flowy.yaml").write_text("name: " + ws + "\n")
+        (ws_root / "flowy.yaml").write_text("name: " + ws + "\nengine: model\n")
         call_log = self.dir / "flowy_calls.txt"
         body = (
             "#!/usr/bin/env python3\n"
@@ -1349,10 +1349,13 @@ class ApprovalGuardTest(StateBase):
         v1 = self.state()["plan_approval"]
         self.ok("need", "approve-plan", "approve the plan again", env=self.PLANNER)
         self.open_round()
-        for args in (("done", "approve-plan"), ("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):
+        for args in (("done", "approve-plan"), ("stage", "in-progress")):
             with self.subTest(args[0]):
                 r = self.refused(1, *args)
                 self.assertIn("review", r.stderr)
+        for args in (("flow-start", "1", "--config", "{}"), ("claim-next",)):
+            with self.subTest("removed", cmd=args[0]):
+                self.assertEqual(self.st(*args).returncode, 2)
         self.ok("reject", "--by", "opus", "--token", "t1", "--review", "reviews/plan-2.json", env=self.APPR)
         st = self.state()
         self.assertEqual((st["away_review"]["rounds"][0]["status"], st["away_review"]["rounds"][0]["review"]),
@@ -1459,24 +1462,17 @@ class ApprovalGuardTest(StateBase):
         self.ok("approval-round", "commit", "1", env=self.PLANNER)
         self.assertEqual(self.state()["plan_approval"]["review_sessions"], ["appr"])
         with mock.patch.object(flowy_approval, "round_cost_recorded", autospec=True, return_value=False):
-            for args in (("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):
+            for args in (("stage", "in-progress"),):
                 with self.subTest("uncosted", cmd=args[0]):
                     r = self.refused(1, *args)
                     self.assertIn("appr", r.stderr)
-            with self.subTest("claim-next"):
-                with mock.patch.object(flowy_schedule_inputs, "runner", return_value="tick"), \
-                        mock.patch.object(flowy_schedule_inputs, "cap", return_value=2), \
-                        mock.patch.object(flowy_schedule_inputs, "live_models", return_value=[]):
-                    r = self.st("claim-next", env={"FLOWY_NOTIFY": "off"})
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(json.loads(r.stdout), [])
-                st = self.state()
-                self.assertNotIn("run", st["tasks"]["1"])
-                self.assertNotIn("refused", json.dumps(st["tasks"]["1"]))
         with mock.patch.object(flowy_approval, "round_cost_recorded", autospec=True, return_value=True):
-            for args in (("stage", "in-progress"), ("flow-start", "1", "--config", self.CFG)):
+            for args in (("stage", "in-progress"),):
                 with self.subTest("costed", cmd=args[0]):
                     self.ok(*args)
+        with self.subTest("removed commands"):
+            for args in (("flow-start", "1", "--config", "{}"), ("claim-next",)):
+                self.assertEqual(self.st(*args).returncode, 2, args)
         with self.subTest("developer approval"):
             self.reset()
             self.init()
@@ -1931,7 +1927,7 @@ class WorkspaceRepoTest(StateBase):
         a, b = self.dir / "a", self.dir / "b"
         a.mkdir()
         b.mkdir()
-        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {a}\n")
+        (ws / "flowy.yaml").write_text(f"name: myws\nengine: model\nrepo: {a}\n")
         (ws / "flowy.local.yaml").write_text(f"repo: {b}\n")
         (fdir / "state.md").write_text(MD)
         r = self._run_raw("myws", "feat", "init", "--title", "Demo", env=env, cwd=str(self.dir))
@@ -1968,7 +1964,7 @@ class LocalFileTest(StateBase):
         git(repo, "commit", "-q", "--allow-empty", "-m", "x")
         wt = self.dir / "wt"
         git(repo, "worktree", "add", "-q", "-b", "side", str(wt))
-        (ws / "flowy.yaml").write_text(f"name: myws\nrepo: {repo}\n")
+        (ws / "flowy.yaml").write_text(f"name: myws\nengine: model\nrepo: {repo}\n")
         old = {"feature": "feat", "stage": "in-progress", "repo": str(wt),
                "orchestrator": {"session": "OS", "pane": "OP"}, "orchestrator_since": "2026-01-01T00:00:00",
                "tasks": {"1": {"stage": "todo", "session": "TS", "worktree": "/some/wt"}},

@@ -193,7 +193,7 @@ Task level:
 | `pr` | int | timeline (truthy means PR review was reached) |
 | `attempt` | int | no |
 | `flow` | the flow object of `flowy_flow.decide` (task, step, open, counters), as today | no |
-| `run` | `{attempt, started, request?}` claim of `claim-next`; the coordinator keeps it for readers and does not need it | no |
+| `run` | `{attempt, started, request?}` kept in old states, unused; the coordinator does not write it | no |
 
 The `flow` task fields that `decide` keeps are listed in `bin/flowy_flow.py` (`step`, `open`, `count`, `round`,
 `fixes`, `reviewed`, `retries`, `continuation`, `question`, `findings`, ...). `open` is a list of
@@ -290,7 +290,7 @@ A command never decides. If a command fails, the wrapper or the poller reports t
   `step` calls it for a `result` or `answer` input and adds scheduling (`flowy_schedule.plan`: the cap, dependencies
   that are `merged` or `released`, request order), recovery and timers around it.
 - Briefs, workflow steps, mechanical scripts and the review policy do not change.
-- The `model` and `tick` engines keep their own paths. A feature keeps the engine it started with.
+- There are two engines: `coordinator` (the default) and `model`, which keeps its own path. A feature keeps the engine it started with (`flowy-state <F> engine coordinator` moves an idle old one).
 - `events.jsonl` stays as the log of accepted 1.1 events; the coordinator appends to it after the save, skipping ids
   already there. It is a record, not the source of truth.
 
@@ -352,7 +352,7 @@ later starter; see `coordinator.log` in the feature folder. What the coordinator
 
 **Task plan.** The flow config of a task comes from its own `tasks/<n>/0_plan.md` (`review` level and its reviewers), not from the feature default, at start, retry and PR round.
 
-- `plan_hash` is stored on the task at start. A plan changed mid-run stops the final step, as on the tick.
+- `plan_hash` is stored on the task at start. A plan changed mid-run stops the final step.
 - An approved scope answer adds the `Files` row to `0_plan.md` and stores the new `plan_hash`.
 - The text of a `start-task` request is added to the plan as a developer note, so the implementer gets it.
 - `worktree: false` is refused: `a coordinator task always uses a worktree`.
@@ -367,4 +367,4 @@ later starter; see `coordinator.log` in the feature folder. What the coordinator
 
 **Close and cleanup.** `close`, `close --task <n>` and the `dep-<m>` answer `close task <m>` are run by the calling command, which does the outward actions and refusals of `flowy-state close` (a merged PR is refused, `--expect` is checked). The coordinator gets two inputs. The first (`close-hold`) stops the open actions and holds the scheduling of the closed tasks; no stage changes. The second (`close`) records `closed` after every `gh` call succeeded. A failed `gh` call sends `close-release`, which releases the hold. A rerun finishes a partial or interrupted close and leaves no hold behind.
 
-`cleanup` (also `cleanup --auto` and the board's pass) removes what it removes for a tick feature, with the same refusals ([ADR 0031](adr/0031-safe-and-automatic-feature-cleanup.md)). The agent-session refusal is checked by the calling command before anything is queued. The removal is done by the calling command; the `cleanup` input only records the result. Only the coordinator writes `state.json` ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md)); nobody edits it by hand.
+`cleanup` (also `cleanup --auto` and the board's pass) removes what it removes for a `model` feature, with the same refusals ([ADR 0031](adr/0031-safe-and-automatic-feature-cleanup.md)). The agent-session refusal is checked by the calling command before anything is queued. The removal is done by the calling command; the `cleanup` input only records the result. Only the coordinator writes `state.json` ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md)); nobody edits it by hand.

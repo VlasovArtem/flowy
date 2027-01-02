@@ -134,7 +134,7 @@ class ResumeBase(unittest.TestCase):
         self.feature = self.workspace / "features" / "APP-42_example"
         self.feature.mkdir(parents=True)
         self.config = self.workspace / "flowy.yaml"
-        self.config.write_text(json.dumps({"repo": str(self.repo)}))
+        self.config.write_text(json.dumps({"engine": "model", "repo": str(self.repo)}))
         (self.feature / "state.md").write_text("Phase: approved\n\n## Next\nrun task 1\n")
         write_state(self.feature, {
             "stage": "in-progress",
@@ -227,7 +227,7 @@ class FlowyResumeTest(ResumeBase):
         self.assertTrue((self.home / ".gemini/antigravity-cli/skills/flowy-resume/SKILL.md").is_file())
 
     def test_workspace_override_preview_and_active_features(self):
-        self.config.write_text(json.dumps({"repo": str(self.repo), "agent_accounts": {"claude": ["default"]}}))
+        self.config.write_text(json.dumps({"engine": "model", "repo": str(self.repo), "agent_accounts": {"claude": ["default"]}}))
         other = self.workspace / "features" / "APP-43_closed"
         other.mkdir()
         (other / "state.md").write_text("Phase: done\n")
@@ -301,7 +301,7 @@ class FlowyResumeTest(ResumeBase):
                 self.assertEqual(handoff["resuming_agent"]["alias"], alias)
 
     def test_draft_checkpoint_does_not_handoff_and_workspace_model_is_used(self):
-        self.config.write_text(json.dumps({"repo": str(self.repo), "agents": {
+        self.config.write_text(json.dumps({"engine": "model", "repo": str(self.repo), "agents": {
             "orchestrator": {"provider": "codex", "model": "configured-planner"},
         }}))
         (self.feature / "state.json").write_text('{"stage":"decomposition","tasks":{"1":{"stage":"todo"}}}')  # raw-state-ok
@@ -372,7 +372,7 @@ class ResumeAgentFlagsTest(ResumeBase):
         (self.planning / "state.md").write_text("Phase: plan\n\n## Next\nfinish the plan\n")
 
     def with_roles(self, roles=None):
-        self.config.write_text(json.dumps({"repo": str(self.repo), "agents": roles or ROLES}))
+        self.config.write_text(json.dumps({"engine": "model", "repo": str(self.repo), "agents": roles or ROLES}))
 
     def save_handoff(self, feature, **data):
         path = feature / ".run" / "resume-handoff.json"
@@ -485,7 +485,7 @@ class ResumeAgentFlagsTest(ResumeBase):
         self.assertIn("flowy resume: claude: usage limit or quota reached", result.stderr)
 
     def test_null_agents_config_and_child_env_clean(self):
-        self.config.write_text(json.dumps({"repo": str(self.repo), "agents": None}))
+        self.config.write_text(json.dumps({"engine": "model", "repo": str(self.repo), "agents": None}))
         self.env["FLOWY_AGENT"] = "stale"
         self.env["FLOWY_ORCHESTRATOR_AGENT"] = "stale"
         result = self.flowy("resume", self.feature.name)

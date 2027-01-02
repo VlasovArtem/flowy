@@ -24,6 +24,7 @@ try:
     from theme import BLUE, GREEN, RED, YELLOW
 except ImportError:
     TaskPage = None
+import flowy_engine  # noqa: E402
 import flowy_task_status  # noqa: E402
 import flowy_task_view as tv  # noqa: E402
 
@@ -1109,7 +1110,7 @@ class TaskPageTest(BoardCase):
         cases = (
             ("nothing chosen", ("yes", ""), "", False),
             ("refused", (None, "need tq-1-2 already answered"), "", True),
-            ("tick not started", ("yes — fine", ""), "no flowy", True),
+            ("coordinator not started", ("yes — fine", ""), "no flowy", True),
             ("record raises", OSError("disk gone"), "", True),
         )
         for name, record, tick_error, choose in cases:
@@ -1142,10 +1143,10 @@ class TaskPageTest(BoardCase):
                             await self.refresh(pilot)
                             self.assertTrue(app.query_one("#need-panel").display)
                             self.assertIn("tq-1-2", widget_text(app.query_one("#need-panel")))
-                        elif name == "tick not started":
+                        elif name == "coordinator not started":
                             rec.assert_called_once()
                             tick.assert_called_once()
-                            self.assertEqual(notes.count("tq-1-2 recorded, tick not started: no flowy"), 1, notes)
+                            self.assertEqual(notes.count("tq-1-2 recorded, coordinator not started: no flowy"), 1, notes)
                             self.assertEqual(self.notes(app, "error"), [])
                         else:
                             rec.assert_called_once()
@@ -1421,6 +1422,14 @@ class ControlCallsTest(unittest.TestCase):
                     mock.patch.object(task_page, "run_state", return_value=self.done(0, "r4\n")), \
                     mock.patch.object(task_page.headless, "start_tick", return_value=(severity, text)):
                 self.assertEqual(task_page.start_task(self.st, 1), (severity, text))
+        with self.subTest("a tick task is refused and nothing is written"):
+            write_state(self.fdir, {"feature": "feat", "engine": "tick", "needs": [], "requests": [],
+                                    "tasks": {"1": {"stage": "blocked", "attempt": 1, "runner": "tick"}}})
+            with mock.patch.object(task_page, "run_state", return_value=self.done(0, "r5\n")) as run, \
+                    mock.patch.object(task_page.headless, "start_tick", return_value=("information", "")) as tick:
+                self.assertEqual(task_page.start_task(self.st, 1), ("error", flowy_engine.tick_refusal(self.fdir, 1)))
+                run.assert_not_called()
+                tick.assert_not_called()
 
 
 if __name__ == "__main__":

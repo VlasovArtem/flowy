@@ -41,13 +41,13 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0035](0035-board-tests-wait-on-messages.md) | Board tests wait for pending messages instead of CPU idle | Accepted | quality |
 | [0036](0036-exclude-slowest-test-files.md) | Leave the slowest test files out of the default run | Superseded by 0052 | quality |
 | [0037](0037-feature-branch-threshold-and-early-feature-pr.md) | Make a feature branch only for three or more tasks, and open its PR at the first task merge | Accepted | structure |
-| [0038](0038-tick-actions-in-agterm-sessions-and-polled-answers.md) | Run tick actions in agterm sessions and deliver board answers by state | Accepted | structure |
+| [0038](0038-tick-actions-in-agterm-sessions-and-polled-answers.md) | Run tick actions in agterm sessions and deliver board answers by state | Superseded by 0082 | structure |
 | [0039](0039-stop-when-red-repeats-missing-tests.md) | Stop a tick flow when red repeats the same missing tests | Accepted | structure |
-| [0040](0040-schedule-tick-tasks-with-claims.md) | Schedule the tick tasks of a feature with claims in state.json | Accepted | structure |
+| [0040](0040-schedule-tick-tasks-with-claims.md) | Schedule the tick tasks of a feature with claims in state.json | Superseded by 0082 | structure |
 | [0041](0041-run-pr-fix-rounds-in-the-task-flow.md) | Run a PR fix round as a new attempt of the task's flow | Accepted | structure |
 | [0042](0042-hand-over-after-plan-approval.md) | Hand over to a fresh planning session after plan approval | Accepted | cost |
-| [0043](0043-orchestrator-reads-answers-from-state.md) | The orchestrator of a tick feature reads answers and requests from the state | Accepted | structure |
-| [0044](0044-tick-actions-as-companions-of-a-task-session.md) | Run a tick task's action sessions as companions of one task session | Accepted | structure |
+| [0043](0043-orchestrator-reads-answers-from-state.md) | The orchestrator of a tick feature reads answers and requests from the state | Superseded in part by 0082 | structure |
+| [0044](0044-tick-actions-as-companions-of-a-task-session.md) | Run a tick task's action sessions as companions of one task session | Superseded by 0082 | structure |
 | [0045](0045-stop-when-a-check-fails-the-same-after-a-fix.md) | Stop a fix loop when a check fails the same after a fix | Accepted | structure |
 | [0046](0046-task-companion-status-view.md) | Show a tick task's status in its companion from the task files | Accepted | structure |
 | [0047](0047-count-fixes-not-check-rounds.md) | Count fixes, not check rounds, in the tick flow limit | Accepted | structure |
@@ -85,6 +85,7 @@ New ones use the form in `skills/flowy-feature/forms/adr.md`.
 | [0079](0079-wake-the-coordinator-and-the-orchestrator.md) | Start a stopped coordinator from its producers and waiters, and report stopped tasks through wait --any | Accepted | structure |
 | [0080](0080-merge-the-base-into-a-conflicting-task-branch.md) | Merge the base into a task branch whose PR conflicts | Accepted | structure |
 | [0081](0081-partial-plans-keep-the-parent-open.md) | Partial plans keep the parent issue open | Accepted | structure |
+| [0082](0082-coordinator-is-the-default-engine.md) | Make the coordinator the default engine and remove the tick | Accepted | structure |
 
 ## Cost levers, by expected effect
 
