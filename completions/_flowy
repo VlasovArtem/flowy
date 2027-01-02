@@ -40,7 +40,7 @@ _flowy_main() {
     'features:list active features in this workspace'
     'coordinate:run the coordinator loop of a feature'
     'away:start, show or end the time-limited away grant'
-    'lead:run a milestone\'s issues one by one'
+    "lead:run a milestone's issues one by one"
     'config:list, get, set or unset global and workspace settings'
     'automation:poll, log or bug reports of automation mode'
     'gh:GitHub CLI under the workspace account'

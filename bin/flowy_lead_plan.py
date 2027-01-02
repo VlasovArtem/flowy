@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -9,6 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowy_agents  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_lead  # noqa: E402
 
 OUT_OF_BOUNDS = ["merge outside the merge grant", "plan approval outside plan_approver", "scope change",
@@ -32,6 +34,16 @@ def _one(text):
 
 # ---- scope ----------------------------------------------------------------------------------------
 
+def _titles(pages):
+    """Milestone titles of a paginated (slurped) answer: a list of pages, or one flat list."""
+    out = []
+    for item in pages if isinstance(pages, list) else []:
+        for m in item if isinstance(item, list) else [item]:
+            if isinstance(m, dict):
+                out.append(m.get("title"))
+    return out
+
+
 def _scope_issues(gh, scope, repo):
     """(scope dict, [issue dict]) of the open issues; PlanError writes nothing."""
     scope = [str(s) for s in scope]
@@ -41,15 +53,16 @@ def _scope_issues(gh, scope, repo):
     if len(scope) == 1 and not scope[0].isdigit():
         name = scope[0]
         try:
-            found = gh(["issue", "list", "--milestone", name, "--state", "all", "--limit", "500", "--json", fields])
+            found = gh(["issue", "list", "--milestone", name, "--state", "open", "--limit", "100000",
+                        "--json", fields])
         except flowy_lead.GhError as e:
             if "milestone" in str(e).lower():
                 raise PlanError(f"unknown milestone {name}")
             raise PlanError(f"cannot list the issues of milestone {name}: {_one(e)}")
         if not found:
             try:
-                titles = [m.get("title") for m in gh(["api", f"repos/{repo}/milestones?state=all"]) or []]
-            except (flowy_lead.GhError, AttributeError, TypeError):
+                titles = _titles(gh(["api", "--paginate", "--slurp", f"repos/{repo}/milestones?state=all&per_page=100"]))
+            except flowy_lead.GhError:
                 titles = [name]
             if name not in titles:
                 raise PlanError(f"unknown milestone {name}")
@@ -135,18 +148,31 @@ def _topo_ok(order, depends):
 
 
 def _acyclic(depends):
-    state = {}
+    """Kahn's algorithm: no recursion, so a long chain is fine."""
+    nodes = set(depends) | {d for ds in depends.values() for d in ds}
+    left = {n: set(depends.get(n, ())) for n in nodes}
+    ready = [n for n, ds in left.items() if not ds]
+    done = 0
+    while ready:
+        n = ready.pop()
+        done += 1
+        for m, ds in left.items():
+            if n in ds:
+                ds.discard(n)
+                if not ds:
+                    ready.append(m)
+    return done == len(nodes)
 
-    def visit(n):
-        if state.get(n) == 1:
-            return False
-        if state.get(n) == 2:
-            return True
-        state[n] = 1
-        ok = all(visit(d) for d in depends.get(n, ()))
-        state[n] = 2
-        return ok
-    return all(visit(n) for n in list(depends))
+
+def _topo(issues):
+    """The issues in their order, each after its dependencies (stable)."""
+    left, out, placed = list(issues), [], set()
+    while left:
+        pick = next((i for i in left if all(d in placed for d in i["depends"])), left[0])
+        left.remove(pick)
+        placed.add(pick["number"])
+        out.append(pick)
+    return out
 
 
 def _parse(plan, text):
@@ -183,7 +209,10 @@ def _parse(plan, text):
     if not _acyclic(depends):
         raise ValueError("depends has a cycle")
     questions = []
-    for q in data.get("questions") or []:
+    raw_q = data.get("questions") or []
+    if not isinstance(raw_q, list):
+        raise ValueError("questions must be a list")
+    for q in raw_q:
         if not isinstance(q, dict) or not isinstance(q.get("text"), str) or not isinstance(q.get("default"), str) \
                 or not q["text"].strip() or not q["default"].strip():
             raise ValueError("a question needs issue, text and default")
@@ -195,7 +224,7 @@ def apply_proposal(plan, text):
     """Take only order, depends and questions from the model's last FLOWY-LEAD-PLAN line; the warning lines."""
     try:
         order, depends, questions = _parse(plan, text)
-    except ValueError as e:
+    except (ValueError, TypeError, AttributeError, RecursionError) as e:
         return [f"proposal ignored: {_one(e)}"]
     warns = []
     by = {i["number"]: i for i in plan["issues"]}
@@ -207,6 +236,8 @@ def apply_proposal(plan, text):
             plan["issues"] = [by[n] for n in order]
         else:
             warns.append("proposed order puts an issue before its dependency: number order kept")
+    if order is None or not _topo_ok(order, full):
+        plan["issues"] = _topo(plan["issues"])
     plan["questions"] = [{"id": f"q{k}", **q} for k, q in enumerate(questions, 1)]
     return warns
 
@@ -288,29 +319,71 @@ def build(ws_dir, scope, opts, deps):
 # ---- confirm and verify ---------------------------------------------------------------------------
 
 def record_path(ws_name, run):
+    check_run(run)
     base = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config")
     return base / "flowy" / "leader" / f"{ws_name}-{run}.json"
 
 
 def _plan_bytes(ws_dir, run):
+    check_run(run)
     try:
         return (flowy_lead.run_dir(ws_dir, run) / "plan.json").read_bytes()
     except OSError:
         raise PlanError(f"run {run} has no plan")
 
 
+def _no_constant(name):
+    raise ValueError(name)
+
+
+def _check_shape(plan, run):
+    def bad(why):
+        raise PlanError(f"plan.json of run {run}: {why}")
+    b = plan.get("budget_usd")
+    if type(b) not in (int, float) or not math.isfinite(b) or b <= 0:
+        bad("budget_usd must be a finite number above 0")
+    m = plan.get("max_added_issues")
+    if type(m) is not int or m < 0:
+        bad("max_added_issues must be a whole number, 0 or more")
+    issues = plan.get("issues")
+    if not isinstance(issues, list) or not issues or not all(isinstance(i, dict) for i in issues):
+        bad("issues must be a list of issues")
+    nums = [i.get("number") for i in issues]
+    if not all(type(n) is int for n in nums) or len(set(nums)) != len(nums):
+        bad("issue numbers must be whole and unique")
+    for i in issues:
+        if i.get("approver") not in ("developer", "plan_approver"):
+            bad(f"#{i['number']} approver must be developer or plan_approver")
+        if i.get("merge") not in ("script", "developer"):
+            bad(f"#{i['number']} merge must be script or developer")
+        d = i.get("depends")
+        if not isinstance(d, list) or not all(type(x) is int and x in nums for x in d):
+            bad(f"#{i['number']} depends must list issues of the plan")
+
+
 def _load_plan(raw, run):
     try:
-        plan = json.loads(raw)
+        plan = json.loads(raw, parse_constant=_no_constant)
     except ValueError:
         raise PlanError(f"plan.json of run {run} is not JSON")
     if not isinstance(plan, dict):
         raise PlanError(f"plan.json of run {run} is not an object")
+    _check_shape(plan, run)
     return plan
 
 
 def ws_name(ws_dir):
-    return pathlib.Path(ws_dir).name  # workspace-name-ok: the directory is the registered workspace
+    """The registered name of the workspace (its folder name when unregistered), never a link target's name."""
+    try:
+        return flowy_config.name_or_folder(ws_dir)
+    except flowy_config.ConfigError as e:
+        raise PlanError(_one(e))
+
+
+def check_run(run):
+    """PlanError unless `run` is one safe path component."""
+    if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}", run):
+        raise PlanError(f"invalid run id {_one(run)!r}")
 
 
 def _refusal(env):
@@ -332,6 +405,9 @@ def confirm(ws_dir, run, out, ask, env=None, deps=None):
     raw = _plan_bytes(ws_dir, run)
     plan = _load_plan(raw, run)
     deps = deps or flowy_lead.real_deps(ws_dir)
+    now = getattr(deps, "base", None)
+    if now and now != plan.get("base"):
+        raise ConfirmError(f"git.base is {now} but the plan was drafted for {plan.get('base')}: draft the plan again")
     checks = deps.required_checks()
     print(json.dumps(plan, indent=2), file=out)
     print("required checks: " + (", ".join(checks) or "none"), file=out)

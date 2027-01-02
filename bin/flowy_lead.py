@@ -4,6 +4,7 @@ import argparse
 import glob
 import hashlib
 import json
+import math
 import os
 import pathlib
 import subprocess
@@ -58,9 +59,10 @@ def write_atomic(path, text):
 
 def ws_get(name, key):
     """`flowy ws <key>` of the flowy next to this file; "" when unset or unreadable."""
-    env = dict(os.environ, FLOWY_WS=name)
-    flowy = str(BIN / "flowy")
-    r = subprocess.run([flowy, "ws", key], capture_output=True, text=True, env=env, timeout=60)
+    try:
+        r = flowy_github.run_flowy_ws(name, key, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -101,7 +103,7 @@ def record_cost(run_dir_, session_id, spawn, cwd, step):
         return f"cost record failed: {type(exc).__name__}: {flowy_events.one_line(exc)}"
 
 
-def headless(run_dir_, kind, model, brief_text, timeout, run=None):
+def headless(run_dir_, kind, model, brief_text, timeout, run=None, notes=None):
     """One read-only claude session: (exit code or None, output, why it failed or "", session id)."""
     if run is None:
         import flowy_commands
@@ -149,7 +151,9 @@ def headless(run_dir_, kind, model, brief_text, timeout, run=None):
             pass
         if code != 0:
             why = f"the session exited {code}"
-    record_cost(run_dir_, session, spawn, run_dir_, step)
+    lost = record_cost(run_dir_, session, spawn, run_dir_, step)
+    if lost and notes is not None:
+        notes.append(f"the cost of the {kind} session is not in the run costs: {lost}")
     return code, out or "", why, session
 
 
@@ -169,7 +173,7 @@ def real_deps(ws, draft=True):
     d.required_checks = lambda: lp.required_checks(gh, repo, base, d.configured_checks)
     if draft and os.environ.get("FLOWY_LEAD_DRAFT") != "off":
         def drafter(rdir, model, brief):
-            code, out, why, _ = headless(rdir, "plan", model, brief, 600)
+            code, out, why, _ = headless(rdir, "plan", model, brief, 600, notes=d.notes)
             return out, why
         d.draft = drafter
     return d
@@ -206,6 +210,7 @@ def cmd_confirm(a):
 def cmd_status(a):
     import flowy_lead_plan as lp
     ws = ws_dir()
+    lp.check_run(a.run)
     try:
         plan, rec = lp.verify(ws, a.run)
         state = f"confirmed {rec.get('confirmed')}"
@@ -219,8 +224,8 @@ def cmd_status(a):
     print(f"run {plan.get('run')}: {state}")
     print(f"base {plan.get('base')}, budget {plan.get('budget_usd')} USD, leader model {plan.get('leader_model')}")
     for i in plan.get("issues", []):
-        dep = f" after {', '.join('#%s' % d for d in i['depends'])}" if i.get("depends") else ""
-        print(f"#{i['number']} {i['title']}{dep} (approver {i['approver']}, merge {i['merge']})")
+        dep = f" after {', '.join('#%s' % d for d in i['depends'])}" if isinstance(i.get("depends"), list) and i["depends"] else ""
+        print(f"#{i.get('number')} {i.get('title')}{dep} (approver {i.get('approver')}, merge {i.get('merge')})")
     for q in plan.get("questions", []):
         print(f"{q['id']} #{q['issue']}: {q['text']} (default: {q['default']})")
     sf = run_dir(ws, a.run) / "state.json"
@@ -260,8 +265,8 @@ def main(argv=None):
         r.add_argument("args", nargs="*")
         r.set_defaults(fn=_not_yet)
     a = ap.parse_args(argv)
-    if a.cmd == "plan" and a.budget <= 0:
-        return _err("flowy lead plan: --budget must be above 0")
+    if a.cmd == "plan" and not (math.isfinite(a.budget) and a.budget > 0):
+        return _err("flowy lead plan: --budget must be a finite number above 0")
     try:
         return a.fn(a)
     except (ValueError, lp.PlanError, lp.ConfirmError, OSError) as e:
@@ -269,4 +274,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    # flowy_lead_plan imports flowy_lead: run that one module, so GhError is one class
+    import flowy_lead as _lead
+    sys.exit(_lead.main(sys.argv[1:]))
