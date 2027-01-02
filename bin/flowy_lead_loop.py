@@ -25,6 +25,7 @@ import flowy_commands  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
+import flowy_lead_after  # noqa: E402
 import flowy_launch  # noqa: E402
 import flowy_lead  # noqa: E402
 import flowy_lead_merge  # noqa: E402
@@ -222,7 +223,7 @@ def _failed_run(rollup):
 
 def pr_facts(gh, repo, pr):
     """Facts of one PR: state, head, CI (with the Actions run and its attempt), conflict and behind."""
-    fields = f"{flowy_commands.VIEW_FIELDS},mergeable,mergeStateStatus"
+    fields = f"{flowy_commands.VIEW_FIELDS},mergeable,mergeStateStatus,mergeCommit"
     out = {"pr": pr, "state": "unknown", "head": None, "draft": False, "ci": None, "run": None, "attempt": None,
            "conflict": False, "behind": False}
     try:
@@ -242,6 +243,8 @@ def pr_facts(gh, repo, pr):
     out.update(state="merged" if merged else str(view.get("state") or "unknown").lower(),
                head=view.get("headRefOid"), draft=bool(view.get("isDraft")), ci=ci, run=run_id,
                conflict=view.get("mergeable") == "CONFLICTING", behind=view.get("mergeStateStatus") == "BEHIND")
+    commit = view.get("mergeCommit")
+    out["merged_sha"] = commit.get("oid") if merged and isinstance(commit, dict) else None
     if ci == "failed" and run_id is not None:
         try:
             code, text, _ = gh(["run", "view", str(run_id), "--json", "attempt"], repo, 60)
@@ -436,7 +439,55 @@ def _merge(cmd, ctx):
     return flowy_lead_merge.merge(ctx, cmd["issue"], cmd["pr"], cmd.get("head"))
 
 
-EXEC = {"ff": _ff, "start": _start, "close-session": _close, "rerun": _rerun, "notify": _notify,
+SLUG = "{owner}/{repo}"  # gh fills it from the checkout given as cwd
+
+
+def _gh(ctx):
+    return getattr(ctx, "gh", None) or make_gh(ctx.ws_name)
+
+
+def _base_ci(cmd, ctx):
+    status, detail = flowy_lead_after.base_ci(_gh(ctx), SLUG, cmd["sha"], cwd=ctx.repo)
+    return {"ok": True, "ci": status, "detail": detail}
+
+
+def _close_issues(cmd, ctx):
+    name, state = find_folder(ctx.ws_dir, cmd["issue"])
+    if name is None:
+        return {"ok": False, "reason": "no feature folder"}
+    state = dict(state, pr=cmd.get("pr"), issue=flowy_lead.ticket_number(state) or state.get("issue"))
+    return flowy_lead_after.close_issues(_gh(ctx), SLUG, state, cwd=ctx.repo)
+
+
+def _close_sessions(cmd, ctx):
+    name, _ = find_folder(ctx.ws_dir, cmd["issue"])
+    if name is None:
+        return {"ok": False, "reason": "no feature folder: its sessions are not known"}
+    fdir = pathlib.Path(ctx.ws_dir) / "features" / name
+    extra = []
+    for task in sorted((fdir / "tasks").glob("*")) if (fdir / "tasks").is_dir() else []:
+        extra += _recorded_sessions(task)
+    try:
+        ids = flowy_lead_after.recorded_sessions(fdir, ctx.state["issues"].get(str(cmd["issue"])) or {}, extra)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "reason": _one(f"the feature state was not read: {exc}")}
+    if not ids:
+        return {"ok": True, "closed": []}
+    found = tree() or {}
+    flowy_actions.TREES.clear()
+    return flowy_lead_after.close_sessions(ids, flowy_actions.close_one,
+                                           {i: s.get("window") for i, s in found.items()})
+
+
+def _cleanup(cmd, ctx):
+    name, _ = find_folder(ctx.ws_dir, cmd["issue"])
+    if name is None:
+        return {"ok": True, "skipped": "no feature folder"}
+    return flowy_lead_after.cleanup(pathlib.Path(ctx.ws_dir) / "features" / name)
+
+
+EXEC = {"base-ci": _base_ci, "close-issues": _close_issues, "close-sessions": _close_sessions,
+        "cleanup": _cleanup, "ff": _ff, "start": _start, "close-session": _close, "rerun": _rerun, "notify": _notify,
         "report": _report, "baseline": _baseline, "merge": _merge}
 
 
@@ -520,7 +571,7 @@ class Loop:
         return self.finished()
 
     def drain(self):
-        tried = set()
+        tried, merged_now = set(), False
         while True:
             cmd = next((c for c in self.state["outbox"] if c["id"] not in tried), None)
             if cmd is None:
@@ -530,12 +581,15 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": "the run stopped"}
             elif cmd["type"] not in EXEC:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
-            elif cmd["type"] == "merge" and self.state.get("status") != "running":
-                # a paused or stopped run writes nothing remote: the intent is released, not executed
-                res = {"id": cmd["id"], "ok": False, "refused": "the run is not running", "released": True,
-                       "reason": "the run is not running"}
+            elif cmd["type"] == "merge" and (self.state.get("status") != "running" or merged_now):
+                # a paused or stopped run writes nothing remote, and after a merge the next waits for its base CI:
+                # the intent is released, not executed
+                why = "the run is not running" if self.state.get("status") != "running" else \
+                    "an earlier merge of this pass must pass its base CI first"
+                res = {"id": cmd["id"], "ok": False, "refused": why, "released": True, "reason": why}
             else:
                 res = execute(cmd, self.ctx)
+            merged_now = merged_now or (cmd["type"] == "merge" and bool(res.get("ok")))
             if cmd["type"] == "report" and not res.get("ok"):
                 self.report_error = res.get("reason") or "report.md not written"
             if cmd["type"] == "start" and res.get("ok") and cmd.get("issue") is not None:
@@ -559,7 +613,7 @@ class Loop:
                 continue
             self.folders[str(n)] = f["folder"]
             folders.append(f["folder"])
-            if iss["status"] in ls.FINISHED:
+            if iss["status"] in ls.FINISHED and not ls.after_open(iss):
                 continue
             numbers = f.pop("pr_numbers")
             prs = [pr_facts(self.gh, self.repo, p) for p in numbers]
@@ -570,7 +624,7 @@ class Loop:
             f["planner_live"] = None if live is None else any(i in live for i in ids)
             features[str(n)] = f
         granted, why = flowy_away.check("merge", self.ws_dir)
-        return {"checkout": checkout(self.repo, self.plan["base"]), "base_ci": "none",
+        return {"checkout": checkout(self.repo, self.plan["base"]), "base_ci": "failed" if ls.ci_failed(self.state) else "none",
                 "grant": {"ok": bool(granted), "reason": why},
                 "cost": run_cost(self.ws_dir, self.rd, folders), "features": features, "live_sessions": live}
 
@@ -593,6 +647,7 @@ def _open_state(rd, plan, flag, now):
                 state["issues"][n] = {k: v for k, v in iss.items() if k in ("session",)} | {"status": "todo"}
                 decs.append({"ts": now, "issue": int(n), "what": "status todo", "reason": f"reopened: {reason}",
                              "by": "script"})
+    ls.recheck_failed_ci(state)  # an explicit resume looks at a red base commit again
     state["leader_model"] = flowy_lead_plan.leader_model(plan, state.get("leader_model"), flag)
     return state, decs
 
