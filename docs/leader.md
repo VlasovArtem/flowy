@@ -39,3 +39,21 @@ and confirms it; only a confirmed, unchanged plan can be run. This first version
 - `<workspace>/leader/<run>/plan.json`: the plan, written only by `flowy lead plan`.
 - `~/.config/flowy/leader/<workspace>-<run>.json`: the confirmation (hash, required checks, base, leader model),
   outside the workspace.
+
+## Run state
+
+Only the run process writes `<run>/state.json` and `<run>/decisions.jsonl` (under `RunLock`, a non-blocking flock on
+`<run>/run.lock`; the holder is in `run.lock.json`). `load_state` is read-only. `flowy_lead_step.step(state, event,
+now, plan)` is pure: it decides from facts only and never writes the plan.
+
+Issue statuses: `todo`, `starting` (ff or start in flight), `planning`, `running`, `ready-for-merge`, `done`,
+`waiting` (with `reason`, until the fact changes), `skipped` (with `reason`).
+
+Facts: `checkout {on_base, clean}`, `base_ci` (`passed|failed|pending|none`), `cost`, and per issue a feature
+`{folder, stage, planner_live, branch, all_tasks_merged, partial_plan, tasks, base_prs}`. A session's words are never
+a fact.
+
+Commands (intent saved in `state.json` before they run): `ff`, `start`, `rerun` (one per PR head), `report`.
+
+Stop conditions, in order, once each: scope done (`done`), `stopped: red base CI`, `stopped: run budget spent`
+(no active work), `stopped: every remaining issue waiting or skipped`. A stop emits one `report`.

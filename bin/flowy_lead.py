@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """flowy lead: draft, confirm and show the away plan of a milestone run (docs/leader.md, #873)."""
 import argparse
+import fcntl
 import glob
 import hashlib
 import json
 import math
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import time
@@ -19,6 +21,7 @@ import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_github  # noqa: E402
 import flowy_need  # noqa: E402
+import flowy_store  # noqa: E402
 
 BIN = pathlib.Path(__file__).resolve().parent
 NOT_YET = "flowy lead: not available yet"
@@ -55,6 +58,132 @@ def write_atomic(path, text):
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
+
+
+class LockHeld(Exception):
+    pass
+
+
+class RunLock:
+    """The run lock: a non-blocking flock on <run>/run.lock; the holder is in <run>/run.lock.json.
+
+    A short blocking flock on <run>/run.lock.meta covers acquisition, publication of the holder and release, so a
+    contender never reads the holder of an earlier run or a half-published one."""
+
+    def __init__(self, run_dir):
+        self.run_dir = pathlib.Path(run_dir)
+        self.fd = None
+
+    def _meta(self):
+        fd = os.open(self.run_dir / "run.lock.meta", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def __enter__(self):
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        meta = self._meta()
+        fd = None
+        try:
+            fd = os.open(self.run_dir / "run.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                try:
+                    info = json.loads((self.run_dir / "run.lock.json").read_text())
+                except (OSError, ValueError):
+                    info = {}
+                raise LockHeld(f"run {self.run_dir.name} is held by pid {info.get('pid', '?')} on "
+                               f"{info.get('host', '?')} since {info.get('started', '?')}")
+            write_atomic(self.run_dir / "run.lock.json", json.dumps(
+                {"pid": os.getpid(), "host": socket.gethostname(),
+                 "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+            self.fd = fd
+            return self
+        except BaseException:
+            if fd is not None:
+                os.close(fd)  # also releases the flock
+            raise
+        finally:
+            os.close(meta)
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            meta = self._meta()
+            try:
+                try:
+                    (self.run_dir / "run.lock.json").unlink()
+                except OSError:
+                    pass
+                os.close(self.fd)
+            finally:
+                self.fd = None
+                os.close(meta)
+        return False
+
+
+def load_state(run_dir):
+    """The run's state.json, or None; read-only."""
+    try:
+        return json.loads((pathlib.Path(run_dir) / "state.json").read_text())  # statefile-ok: the run's own state
+    except FileNotFoundError:
+        return None
+
+
+def _log_lines(path):
+    """The number of complete lines of the decision log; a torn last line (a death mid-append) is cut off."""
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return 0
+    with os.fdopen(fd, "r+b") as f:
+        data = f.read()
+        cut = data.rfind(b"\n") + 1
+        if cut != len(data):
+            f.truncate(cut)
+            f.flush()
+            os.fsync(f.fileno())
+        return data.count(b"\n", 0, cut)
+
+
+def _append_decisions(path, base, items):
+    """Append the items of a pending batch the log does not hold yet (it holds `done` lines past `base`)."""
+    done = _log_lines(path) - base
+    todo = items[max(done, 0):]
+    if not todo:
+        return
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "a") as f:
+        for d in todo:
+            f.write(json.dumps(d, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def save_state(run_dir, state, decisions):
+    """Write state.json durably, then append the decisions; only under RunLock.
+
+    The decisions ride in the saved state as `pending_decisions` ({base: log lines before, items}) until the log holds
+    them, so a death between the two writes loses none: the next save appends what the log lacks first."""
+    run_dir = pathlib.Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log = run_dir / "decisions.jsonl"
+    old = load_state(run_dir)
+    pending = old.get("pending_decisions") if isinstance(old, dict) else None
+    if pending:
+        _append_decisions(log, pending["base"], pending["items"])
+    clean = {k: v for k, v in state.items() if k != "pending_decisions"}
+    if not decisions:
+        flowy_store.write_durable(run_dir / "state.json", json.dumps(clean, indent=2, sort_keys=True).encode())  # statefile-ok: the run's own state
+        return
+    batch = {"base": _log_lines(log), "items": list(decisions)}
+    flowy_store.write_durable(run_dir / "state.json", json.dumps(  # statefile-ok: the run's own state
+        dict(clean, pending_decisions=batch), indent=2, sort_keys=True).encode())
+    _append_decisions(log, batch["base"], batch["items"])
+    flowy_store.write_durable(run_dir / "state.json", json.dumps(clean, indent=2, sort_keys=True).encode())  # statefile-ok: the run's own state
 
 
 def ws_get(name, key):
