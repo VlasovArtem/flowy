@@ -17,6 +17,7 @@ from tests.state_helper import read_shared, write_state
 sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_inbox  # noqa: E402
+import flowy_lead  # noqa: E402
 import flowy_need  # noqa: E402
 
 SINCE = "2027-01-02T10:00:00"
@@ -89,6 +90,19 @@ class NeedBriefTest(NeedCase):
         self.assertIn("the task stopped", short)
         self.assertIn("lint failed", short)
         self.assertNotIn(SENTINEL, short)
+
+    def test_the_brief_names_the_run_rules(self):
+        need = self.state["needs"][0]
+        path = self.root / "leader" / "r1" / "rules.md"
+        with mock.patch.object(flowy_lead, "rules_for_feature", autospec=True, return_value=path):
+            text = flowy_need.brief(self.fdir, self.state, "1", need)
+        self.assertIn(f"rules: {path}", text.splitlines())
+        self.assertLess(text.index("DATA"), text.index(f"rules: {path}"))
+        for effect in ({"return_value": None}, {"side_effect": OSError("gone")}):
+            with mock.patch.object(flowy_lead, "rules_for_feature", autospec=True, **effect):
+                text = flowy_need.brief(self.fdir, self.state, "1", need)
+            self.assertNotIn("rules:", text)
+            self.assertIn("FLOWY-NEED-DECISION", text)
 
 
 class NeedDecisionTest(unittest.TestCase):
