@@ -113,6 +113,7 @@ def append_note(plan, block):
     return plan.rstrip(b"\n") + f"\n\n{block}\n".encode()
 
 
+MAX_PR_POLL = 86400  # a day: larger values would overflow the timer time
 _CONFIG = object()  # `pr_poll` default: read coordinator.pr_poll_seconds from the settings
 
 
@@ -137,7 +138,10 @@ class Loop:
         if ws is not None and not (ws / "flowy.yaml").is_file():
             ws = None
         try:
-            return flowy_config.get(key, ws)
+            value = flowy_config.get(key, ws)
+            if value > MAX_PR_POLL:
+                raise ConfigError(f"{value} is above {MAX_PR_POLL}")
+            return value
         except ConfigError as exc:
             self.ctx.log(f"{key}: {exc}; using {flowy_step.DEFAULT_PR_POLL}")
             return flowy_step.DEFAULT_PR_POLL

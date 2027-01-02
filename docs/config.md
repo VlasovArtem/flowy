@@ -208,7 +208,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `tick.companion_layout` | enum | standard, tui | standard |
 | `tick.ci` | bool | true, false | true |
 
-`coordinator.pr_poll_seconds`: while a task PR is open, the coordinator polls the open task PRs at this interval (at least 30 s, one `gh` call per PR) and starts the dependent task when one is merged.
+`coordinator.pr_poll_seconds`: while a task PR is open, the coordinator polls the open task PRs at this interval (at least 30 s and at most 86400 s; at least two `gh` calls per open PR: `gh pr view` and one `gh api graphql` per page of review threads) and starts the dependent task when one is merged.
 
 `engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `coordinator`) with a deprecation warning on stderr.
 

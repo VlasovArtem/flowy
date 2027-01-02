@@ -683,11 +683,16 @@ def _pollable(task):
     return bool(task.get("pr")) and task.get("stage") not in TERMINAL
 
 
-def _poll_open(run):
-    """One `poll-pr` per task whose pull request is still open."""
+def _timer_pollable(task):
+    """A task the timer polls: `_pollable`, and not known to be closed (an explicit sync still detects a reopen)."""
+    return _pollable(task) and (task.get("pr_state") or {}).get("state") != "closed"
+
+
+def _poll_open(run, timer=False):
+    """One `poll-pr` per task whose pull request is still open (`timer`: leave out the known closed ones)."""
     for n in _numbers(run.state.get("tasks") or {}):
         task = run.task(n)
-        if _pollable(task):
+        if (_timer_pollable if timer else _pollable)(task):
             run.command("poll-pr", n, pr=task["pr"])
 
 
@@ -707,7 +712,7 @@ def _sync_pr_poll(state, now):
     timers = [t for t in coord.get("timers") or [] if t.get("kind") != "pr-poll"]
     stored = [t for t in coord.get("timers") or [] if t.get("kind") == "pr-poll"]
     tasks = state.get("tasks") or {}
-    if seconds is not None and any(isinstance(t, dict) and _pollable(t) for t in tasks.values()):
+    if seconds is not None and any(isinstance(t, dict) and _timer_pollable(t) for t in tasks.values()):
         timers += stored or [{"id": PR_POLL_ID, "kind": "pr-poll", "due": _stamp(_parse(now) + timedelta(seconds=seconds))}]
     if timers or "timers" in coord:
         coord["timers"] = timers
@@ -1082,7 +1087,7 @@ def _on_timer(run):
         if timer.get("due") != data["due"]:
             return  # a replay of an earlier firing
         coord["timers"] = [t for t in coord["timers"] if t is not timer]
-        _poll_open(run)
+        _poll_open(run, timer=True)
         return
     coord["timers"] = [t for t in coord["timers"] if t is not timer]
     task = (run.state.get("tasks") or {}).get(str(timer.get("task")))
@@ -1507,6 +1512,14 @@ def _close_sessions(old, run):
                                  "what": "session"})
 
 
+def _stale_attempt(state, inp):
+    """A `pr-state` of an earlier attempt is ignored and its id is not kept: the same observation may be true later."""
+    if inp["type"] != "pr-state" or "attempt" not in inp:
+        return False
+    task = (state.get("tasks") or {}).get(str(inp.get("task")))
+    return isinstance(task, dict) and inp["attempt"] != task.get("attempt", 0)
+
+
 def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordinator.md)
     """Handle one input. Returns (new state, new commands); neither argument is changed.
 
@@ -1520,6 +1533,12 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
     seen = (state.get("coordinator") or {}).get("seen") or []
     if input["id"] in seen:
         return deepcopy(state), []  # a replay changes nothing (AC-2)
+    if input["type"] == "timer" and (input["data"] or {}).get("kind") == "pr-poll" and _text(input["data"].get("timer")) \
+            and _text(input["data"].get("due")):
+        stored = [t for t in (state.get("coordinator") or {}).get("timers") or []
+                  if t.get("id") == input["data"]["timer"] and t.get("kind") == "pr-poll"]
+        if not any(t.get("due") == input["data"]["due"] for t in stored):
+            return deepcopy(state), []  # a replay of an earlier firing, or the timer is gone: nothing changes
     handler = HANDLERS[input["type"]]
     run = _Run(deepcopy(state), deepcopy(input), now)
     try:
@@ -1530,7 +1549,7 @@ def step(state, input, now, events=None):  # noqa: A002 (the name of docs/coordi
     _after(run)
     _close_sessions(state, run)
     coord = run.state.setdefault("coordinator", {})
-    if not (input["type"] == "timer" and input["data"].get("kind") == "pr-poll"):
+    if not (input["type"] == "timer" and input["data"].get("kind") == "pr-poll") and not _stale_attempt(state, input):
         coord["seen"] = ((coord.get("seen") or []) + [input["id"]])[-SEEN_MAX:]
     coord["seq"] = coord.get("seq", 0) + 1
     run.state["updated"] = now

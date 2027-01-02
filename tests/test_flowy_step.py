@@ -1161,7 +1161,7 @@ class PrStateTest(unittest.TestCase):
                 new, commands = step(done_state(), event, NOW)
                 self.assertEqual((commands, new["tasks"]["1"]["attempt"], new["tasks"]["1"].get("pr_state")),
                                  ([], 1, None))
-                self.assertEqual(new["coordinator"]["seen"], [event["id"]])
+                self.assertEqual(new["coordinator"]["seen"], [] if name == "old attempt" else [event["id"]])
 
     def test_malformed_observations_are_rejected(self):
         for name, event in (("state", pr_state("p", "weird")), ("ci", pr_state("p", ci="red")),
