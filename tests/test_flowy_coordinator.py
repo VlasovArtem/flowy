@@ -878,6 +878,46 @@ class LoopNeedTest(LoopCase):
         self.assertNotIn("need_session", state["coordinator"])
         self.assertEqual(len(rig.world.helper_starts), 1)
 
+    def test_a_helper_result_is_timed_by_its_file_so_a_late_one_escalates_after_a_restart(self):
+        for age, late in ((0, True), (60, False)):  # seconds between the helper's write and the restarted loop
+            with self.subTest(late=late):
+                rig = self.rig()
+                rig.world = NeedWorld(rig.fdir)
+                plan = write_plan(rig, 1)
+                values = {"sessions.need": "on", "sessions.need_timeout_seconds": 120}
+                with mock.patch.object(flowy_config, "get", autospec=True, side_effect=lambda key, ws=None: values[key]), \
+                        mock.patch.object(flowy_need, "role_settings", return_value=("claude", "model", "high")):
+                    loop = rig.loop(need=C._CONFIG)
+                    kick(rig.fdir)
+                    loop.start()
+                    self.assertTrue(loop.turn())
+                    action = rig.world.runs[0]
+                    flowy_inbox.write(rig.fdir / "inbox", envelope("result", "blk-1", "1", 1, action=action,
+                                                                   type="blocked", data={"cause": "conflict",
+                                                                                         "text": "merge conflict"}))
+                    self.assertTrue(loop.turn())
+                    need = next(n for n in rig.state()["needs"] if n["id"] == "stop-1-a1")
+                    since = need["since"]
+                    rig.clock.t += 130  # the loop was down past the 120 s deadline
+                    # the helper stamps its start time as ts, as flowy_need.run does
+                    event = flowy_need.result_input("f", "1", 1, "stop-1-a1", since,
+                                                    {"decision": "retry", "note": "rerun lint"}, None, None,
+                                                    need["owner"]["started"])
+                    flowy_inbox.write(rig.fdir / "inbox", event, ts_ns=time.time_ns() - age * 1_000_000_000)
+                    second = rig.loop(need=C._CONFIG)
+                    self.assertTrue(second.turn())
+                state = rig.state()
+                retries = [r for r in state.get("requests") or [] if r["kind"] == "retry"]
+                if late:
+                    need = next(n for n in state["needs"] if n["id"] == "stop-1-a1")
+                    self.assertEqual(retries, [])
+                    self.assertEqual(need["reply"], "board")
+                    self.assertIn("finished after its time limit of 120 s", need["owner"]["ended"])
+                    self.assertNotIn("rerun lint", plan.read_text())
+                else:
+                    self.assertEqual(len(retries), 1)
+                    self.assertIn("rerun lint", plan.read_text())
+
 
 class LoopExitTest(LoopCase):
     def test_it_exits_at_once_when_nothing_is_open_no_timer_is_set_and_the_inbox_is_empty(self):

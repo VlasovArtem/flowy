@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
@@ -355,7 +356,7 @@ class Loop:
             owner = (need or {}).get("owner")
             if not (data.get("decision") == "retry" and isinstance(data.get("note"), str) and isinstance(owner, dict)
                     and need.get("since") == data.get("since") and not ({"ended", "decision"} & set(owner))
-                    and "reply" not in need
+                    and "reply" not in need and not flowy_step._finished_late(owner, event.get("ts"))
                     and flowy_schedule.budget_stop(flowy_step._budget(state), flowy_step._cost(state)) is None):
                 return None
             text, label = data["note"], "Need session note"
@@ -548,6 +549,7 @@ class Loop:
         if got is None:
             return False
         path, event = got
+        event = self.written_at(path, event)
         state = self.load()
         events = []
         writes = []
@@ -576,6 +578,21 @@ class Loop:
         self.point("deleted")
         self.run_outbox(new)
         return True
+
+    def written_at(self, path, event):
+        """A `need-result` gets the time its file was written as `ts`: the helper stamps its start time, and the step
+        compares the finish time with the owner's deadline (a result written late, even while the loop was down,
+        escalates). The file name holds the producer's time_ns; the age of the file is taken from this process's
+        clock so that a test clock stays consistent."""
+        m = flowy_inbox.NAME_RE.fullmatch(pathlib.Path(path).name)
+        if event.get("type") != "need-result" or not m:
+            return event
+        try:
+            age = max(0, time.time_ns() - int(m.group(1))) // 1_000_000_000
+            moment = (datetime.fromisoformat(self.clock()) - timedelta(seconds=age)).isoformat(timespec="seconds")
+        except (TypeError, ValueError, OverflowError):
+            return event
+        return dict(event, ts=moment)
 
     def log_approval(self, old, new):
         """After the save: one decision line for a developer plan approval this step newly recorded; a failure only warns."""

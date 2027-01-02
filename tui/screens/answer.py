@@ -144,11 +144,20 @@ class AnswerForm(Widget):
             return ""
         text = self.options[index] if index < len(self.options) else self.query_one("#other", Input).value.strip()
         note = self.query_one("#note", Input).value.strip()
-        if text == "leave it" or re.fullmatch(r"close task [0-9]+", text):
+        if self.note_ignored(text):
             return text  # an action the coordinator matches exactly: a note would turn it into a free-text retry
         return f"{text} — {note}" if text and note else text
 
+    def note_ignored(self, text: str) -> bool:
+        """`leave it` and `close task <n>` of a stop or dependency need of task n are matched exactly."""
+        m = re.fullmatch(r"(?:dep-|stop-)([0-9]+)(?:-a[0-9]+)?", str(self.need.get("id", "")))
+        return bool(m) and text in ("leave it", f"close task {m.group(1)}")
+
     def update_preview(self) -> None:
+        index = self.query_one(RadioSet).pressed_index if self.query(RadioSet) else -1
+        chosen = (self.options[index] if 0 <= index < len(self.options) else "")
+        for note in self.query("#note"):
+            note.disabled = self.note_ignored(chosen)
         for preview in self.query("#preview"):
             text = self.answer() or "…"
             if self.need.get("poll") or not self.need.get("to"):
