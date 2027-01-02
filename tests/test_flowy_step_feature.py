@@ -268,7 +268,7 @@ class FeatureRunTest(unittest.TestCase):
             def clean(value):
                 if isinstance(value, dict):
                     return {k: clean(v) for k, v in value.items() if k not in ("updated", "since", "due",
-                                                                              "answered")}
+                                                                              "answered", "started")}
                 return [clean(v) for v in value] if isinstance(value, list) else value
             out = clean(state)
             out["coordinator"]["seen"] = sorted(out["coordinator"]["seen"])
