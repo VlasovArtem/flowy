@@ -1289,6 +1289,34 @@ class MergeRuleTest(unittest.TestCase):
         new, _ = step(done_state(), merge_input("pr-1-44-aa", base=..., draft=..., review=...), NOW)
         self.assertEqual(new["tasks"]["1"]["pr_state"], {"head": "h1", "state": "open", "ci": "passed", "unresolved": 0})
 
+    def test_a_task_held_by_a_close_is_not_merged(self):
+        state = merge_state()
+        state["coordinator"]["closing"] = {"1": {"since": NOW, "stopped": False}}
+        new, commands = step(state, merge_input("pr-1-44-aa"), NOW)
+        self.assertEqual(merges(commands), [])
+        self.assertNotIn("merge", new["tasks"]["1"])
+
+    def test_a_flow_or_record_without_strict_values_is_not_merged(self):
+        def edit(fn):
+            state = merge_state()
+            fn(state["tasks"]["1"])
+            return state
+        cases = {"open missing": lambda t: t["flow"].pop("open"),
+                 "flow attempt bool": lambda t: t["flow"].update(attempt=True) or t.update(attempt=1),
+                 "finished attempt bool": lambda t: t.update(finished={"attempt": True, "open": []}),
+                 "finished open false": lambda t: t.update(finished={"attempt": 1, "open": False})}
+        for name, fn in cases.items():
+            with self.subTest(name):
+                _, commands = step(edit(fn), merge_input("pr-1-44-aa"), NOW)
+                self.assertEqual(merges(commands), [])
+
+    def test_a_head_tried_once_is_not_tried_again_after_another_head(self):
+        state, commands = step(merge_state(), merge_input("pr-1-44-aa"), NOW)
+        state, _ = step(state, merge_input("pr-1-44-bb", head="h2"), NOW)
+        state, commands = step(state, merge_input("pr-1-44-cc", head="h1"), NOW)  # back to h1, another updatedAt
+        self.assertEqual([c for c in merges(commands) if c["head"] == "h1"], [])
+        self.assertEqual(state["tasks"]["1"]["merge_tried"], ["h1", "h2"])
+
     def test_the_flow_end_records_open_findings_and_the_review_limit(self):
         major = {"id": "M1", "severity": "major", "status": "accepted"}
         minor = {"id": "m1", "severity": "minor", "status": "accepted"}

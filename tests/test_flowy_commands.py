@@ -481,6 +481,14 @@ class BackgroundCommandTest(CommandsCase):
             self.assertEqual(flowy_commands.main(["merge-pr"]), 2)
             self.assertEqual(flowy_commands.main(["merge-pr", str(self.fdir), "1", "7"]), 2)
 
+    def test_a_replayed_merge_pr_starts_no_second_helper_for_the_same_head(self):
+        cmd = {"id": "i.c3", "type": "merge-pr", "task": "1", "pr": 7, "head": "abc1234", "base": "epic/x"}
+        flowy_commands.run(cmd, self.ctx, state())
+        flowy_commands.run(dict(cmd, id="i.c4"), self.ctx, state())
+        self.assertEqual(len(self.runner.started), 1)
+        flowy_commands.run(dict(cmd, id="i.c5", head="abc1235"), self.ctx, state())
+        self.assertEqual(len(self.runner.started), 2)
+
     def test_feature_pr_starts_the_detached_helper(self):
         flowy_commands.run({"id": "i.c1", "type": "feature-pr", "task": "1"}, self.ctx, state())
         self.assertEqual([s["argv"] for s in self.runner.started], [HELPER + ["feature-pr", str(self.fdir)]])

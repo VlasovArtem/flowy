@@ -806,7 +806,14 @@ def merge_pr(cmd, ctx, state):
         ctx.log(f"merge-pr {cmd.get('id')}: needs a valid task, pr number, head and base, skipped")
         return
     try:
-        start_helper(ctx, run_dir(ctx, n) / "merge.log", "merge-pr", str(ctx.fdir), n, str(pr), head, base)
+        rdir = run_dir(ctx, n)
+        rdir.mkdir(parents=True, exist_ok=True)
+        try:  # one helper per task PR and head: a replayed outbox or a restart meets the marker (ADR 0084)
+            os.close(os.open(rdir / f"merge-{pr}-{head}.launch", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        except FileExistsError:
+            ctx.log(f"merge-pr {cmd.get('id')}: already started for PR {pr} at {head}, skipped")
+            return
+        start_helper(ctx, rdir / "merge.log", "merge-pr", str(ctx.fdir), n, str(pr), head, base)
     except OSError as exc:
         ctx.log(f"merge-pr {cmd.get('id')}: cannot start the helper: {exc}")
 

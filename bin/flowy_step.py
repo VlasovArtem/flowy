@@ -26,8 +26,10 @@ Merge of task PRs (ADR 0084). With the fact `coordinator.merge_task_prs` (true; 
 every input ends by emitting one `merge-pr` command per task that qualifies: the stored PR observation is open, its
 base is the feature `branch`, it is not `changes requested`, CI passed, no unresolved thread; the flow is `done`
 at stage `pr-review` with no open finding recorded at its end (`task.finished`, of this attempt) and no review
-limit stop (`task.review_limit`); no request or need of the task is open. A missing or mistyped fact means no merge.
-`task.merge.head` keeps the head already tried: one attempt per head commit.
+limit stop (`task.review_limit`); no request or need of the task is open, and the task is not held by a close
+(`coordinator.closing`). A missing or mistyped fact means no merge. `task.merge.head` is the last head tried and
+`task.merge_tried` every head tried: one attempt per head commit. The rule runs in `_after` before `_schedule` (the
+plan said after): an open request the scheduler would close must still refuse the merge of this input.
 
 Errors. A rejected input raises ValueError (the loop moves it to inbox/rejected/): garbage, an unknown task, a
 request that is malformed or does not apply. A *task level* fault does not raise, it blocks that one task (AC-4):
@@ -1274,9 +1276,12 @@ def _merge_refusal(state, n):
             and isinstance(obs.get("review"), str) and obs["review"] != "CHANGES_REQUESTED"
             and obs.get("ci") == "passed" and obs.get("unresolved") == 0 and _text(obs.get("head"))):
         return "the PR is not ready to merge"
+    if str(n) in _closing(state):
+        return "the task is being closed"
     flow = _active(task)
-    if not (flow is not None and flow.get("step") == "done" and not flow.get("open") and task.get("stage") == "pr-review"
-            and type(task.get("pr")) is int):
+    attempt = task.get("attempt")
+    if not (flow is not None and flow.get("step") == "done" and flow.get("open") == [] and task.get("stage") == "pr-review"
+            and type(task.get("pr")) is int and type(attempt) is int and type(flow.get("attempt")) is int):
         return "the flow is not done"
     if any(r.get("status") == "open" and isinstance(r.get("payload"), dict) and str(r["payload"].get("task")) == str(n)
            for r in state.get("requests") or [] if isinstance(r, dict)):
@@ -1284,12 +1289,14 @@ def _merge_refusal(state, n):
     if any(isinstance(x, dict) and str(x.get("task")) == str(n) for x in state.get("needs") or []):
         return "a need of the task is open"
     fin = task.get("finished")
-    if not (isinstance(fin, dict) and fin.get("attempt") == task.get("attempt", 0) and fin.get("open") == []):
+    if not (isinstance(fin, dict) and type(fin.get("attempt")) is int and fin["attempt"] == attempt
+            and fin.get("open") == []):
         return "the review left open findings or is not recorded"
     if task.get("review_limit"):
         return "the review stopped at its round limit"
-    tried = task.get("merge")
-    if isinstance(tried, dict) and tried.get("head") == obs["head"]:
+    tried, heads = task.get("merge"), task.get("merge_tried")
+    if (isinstance(tried, dict) and tried.get("head") == obs["head"]) or (
+            isinstance(heads, list) and obs["head"] in heads):
         return "a merge of this head was tried"
     return None
 
@@ -1301,6 +1308,8 @@ def _merge_ready_tasks(run):
             head = task["pr_state"]["head"]
             run.command("merge-pr", n, pr=task["pr"], head=head, base=run.state["branch"])
             task["merge"] = {"head": head, "ts": run.now}
+            tried = task.get("merge_tried")  # every head ever tried: a return to an older head is not tried again
+            task["merge_tried"] = (tried if isinstance(tried, list) else []) + [head]
 
 
 def _on_timer(run):

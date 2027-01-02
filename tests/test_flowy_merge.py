@@ -81,7 +81,13 @@ class MergeCase(unittest.TestCase):
 
     def set_up_feature(self, branch="epic/x", head=HEAD, level="heavy"):
         write_state(self.fdir, {"feature": "f", "repo": str(self.repo), "branch": branch,
-                                "tasks": {"1": {"attempt": 1, "pr": 7, "stage": "pr-review"}}})
+                                "tasks": {"1": {
+                                    "attempt": 1, "pr": 7, "stage": "pr-review", "finished": {"attempt": 1, "open": []},
+                                    "flow": {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [],
+                                             "count": 9, "pr": 7},
+                                    "pr_state": {"head": head or HEAD, "state": "open", "ci": "passed", "unresolved": 0,
+                                                 "base": branch, "draft": True, "review": ""},
+                                    "merge": {"head": head or HEAD, "ts": "2026-12-27T10:00:00"}}}})
         (self.fdir / "tasks" / "1" / "0_plan.md").write_text(f"---\ntask: 1\nreview: {level}\n---\n\n# Task 1\n")
         if head is None:
             (self.rdir / "final-a1.head").unlink(missing_ok=True)
@@ -91,6 +97,8 @@ class MergeCase(unittest.TestCase):
     def notify(self, fdir, items):
         self.notes.append((str(fdir), list(items)))
 
+    setting = True
+
     def run_helper(self, gh, git_base="main", head=HEAD, base="epic/x"):
         def read_base(*args, **kwargs):
             if isinstance(git_base, BaseException):
@@ -98,7 +106,8 @@ class MergeCase(unittest.TestCase):
             return git_base
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = flowy_merge.run(self.fdir, "1", 7, head, base, gh, git_base=read_base, notify=self.notify)
+            code = flowy_merge.run(self.fdir, "1", 7, head, base, gh, git_base=read_base, notify=self.notify,
+                                 setting=lambda fdir: self.setting)
         return code, out.getvalue()
 
     def degraded_round(self):
@@ -112,7 +121,7 @@ class MergeTest(MergeCase):
         gh = FakeGh()
         code, _ = self.run_helper(gh)
         self.assertEqual(code, 0)
-        self.assertEqual(gh.names(), ["pr view 7", "graphql", "pr ready 7",
+        self.assertEqual(gh.names(), ["pr view 7", "graphql", "pr ready 7", "pr view 7", "graphql",
                                       f"pr merge 7 --squash --match-head-commit {HEAD}", "pr view 7"])
         self.assertEqual(self.notes, [])
         self.assertEqual(len(os.listdir(self.fdir / "inbox")), 1)  # the fresh merged pr-state
@@ -198,3 +207,67 @@ class MergeTest(MergeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnreadableEvidenceTest(MergeCase):
+    def assert_not_merged(self, gh):
+        code, out = self.run_helper(gh)
+        self.assertEqual(code, 0)
+        self.assertNotIn("pr ready 7", gh.names())
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")], out)
+
+    def test_a_truncated_review_summary_is_no_permission_to_merge(self):
+        (self.rdir / "revmux-r1.json").write_text('{"outcome": "paus')
+        self.assert_not_merged(FakeGh())
+        (self.rdir / "revmux-r1.json").write_text("[]")
+        self.assert_not_merged(FakeGh())
+
+    def test_a_missing_plan_or_review_level_is_no_permission_to_merge(self):
+        (self.fdir / "tasks" / "1" / "0_plan.md").write_text("---\ntask: 1\n---\n")
+        self.assert_not_merged(FakeGh())
+        (self.fdir / "tasks" / "1" / "0_plan.md").unlink()
+        self.assert_not_merged(FakeGh())
+
+
+class RevalidationTest(MergeCase):
+    def edit_state(self, fn):
+        import flowy_statefile
+        state = flowy_statefile.load(self.fdir)
+        fn(state)
+        write_state(self.fdir, state)
+
+    def assert_no_write(self, gh):
+        self.assertEqual(self.run_helper(gh)[0], 0)
+        self.assertFalse([c for c in gh.calls if c[:2] in (["pr", "ready"], ["pr", "merge"])], gh.calls)
+
+    def test_a_replayed_command_after_the_setting_went_off_merges_nothing(self):
+        self.setting = False
+        self.assert_no_write(FakeGh())
+
+    def test_the_saved_state_can_veto_the_write(self):
+        cases = {"another pr": lambda s: s["tasks"]["1"].update(pr=8),
+                 "no merge record": lambda s: s["tasks"]["1"].pop("merge"),
+                 "merge of another head": lambda s: s["tasks"]["1"].update(merge={"head": "abc0000", "ts": "t"}),
+                 "open request": lambda s: s.update(requests=[{"id": "r1", "status": "open", "kind": "retry",
+                                                               "payload": {"task": "1"}}]),
+                 "open need": lambda s: s.update(needs=[{"id": "n1", "task": "1"}]),
+                 "close hold": lambda s: s.setdefault("coordinator", {}).update(closing={"1": {"since": "t"}}),
+                 "open finding": lambda s: s["tasks"]["1"].update(finished={"attempt": 1, "open": ["F1"]})}
+        for name, fn in cases.items():
+            with self.subTest(name):
+                self.set_up_feature()
+                self.edit_state(fn)
+                self.assert_no_write(FakeGh())
+
+    def test_a_base_changed_while_ready_runs_is_not_merged(self):
+        class Retarget(FakeGh):
+            def __call__(self, args, cwd, timeout):
+                result = super().__call__(args, cwd, timeout)
+                if list(args[:2]) == ["pr", "ready"]:
+                    self.view = dict(self.view, baseRefName="main")
+                return result
+
+        gh = Retarget()
+        self.assertEqual(self.run_helper(gh)[0], 0)
+        self.assertIn("pr ready 7", gh.names())
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")], gh.names())

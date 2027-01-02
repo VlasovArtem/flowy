@@ -23,6 +23,7 @@ import flowy_commands  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_review_ship  # noqa: E402
 import flowy_statefile  # noqa: E402
+import flowy_step  # noqa: E402
 
 PollError = flowy_commands.PollError
 
@@ -45,24 +46,66 @@ def default_git_base(fdir):
     return value
 
 
+def default_setting(fdir):
+    """`coordinator.merge_task_prs` of the feature's workspace, read now; anything but a true bool raises."""
+    import flowy_config
+    fdir = pathlib.Path(fdir)
+    ws = fdir.parent.parent if fdir.parent.name == "features" and (fdir.parent.parent / "flowy.yaml").is_file() else None
+    value = flowy_config.get("coordinator.merge_task_prs", ws)
+    if type(value) is not bool:
+        raise ValueError("coordinator.merge_task_prs is not a bool")
+    return value
+
+
 def plan_level(fdir, n):
-    """`review:` of the plan's front matter ("" when there is none)."""
+    """`review:` of the plan's front matter; an unreadable plan or a missing level raises Refused."""
     try:
         text = (pathlib.Path(fdir) / "tasks" / str(n) / "0_plan.md").read_text(encoding="utf-8")
     except OSError:
-        return ""
-    if not text.startswith("---"):
-        return ""
-    block = text.split("---", 2)
+        raise Refused("the plan is not readable, so the review level is unknown") from None
+    block = text.split("---", 2) if text.startswith("---") else []
     found = re.search(r"^review:\s*(\S+)\s*$", block[1] if len(block) > 2 else "", re.M)
-    return found.group(1) if found else ""
+    if not found:
+        raise Refused("the plan names no review level")
+    return found.group(1)
 
 
-def read_facts(fdir, n):
-    """(task, repo, feature branch, finished head) from `state.json` and the head file; any problem raises Refused."""
+def review_attempts(run_dir):
+    """The newest attempts of the review rounds; a round whose summaries are all unreadable raises Refused."""
+    try:
+        names = os.listdir(run_dir)
+    except OSError:
+        raise Refused("the review evidence is not readable") from None
+    attempts = flowy_review_ship.newest_attempts(run_dir)
+    rounds = {m.group(1) for m in map(flowy_review_ship.ROUND.match, names) if m}
+    if rounds - set(attempts):
+        raise Refused("a review summary is unreadable or malformed")
+    return attempts
+
+
+def read_facts(fdir, n, pr, head, setting):
+    """(task, repo, feature branch, finished head) from `state.json` and the head file; any problem raises Refused.
+    The step rule is applied again to the saved state with the setting read now (the command may be a replay of an
+    older one): opt-in, task PR, flow, stage, requests, needs, close hold, findings and the head `step` emitted
+    the command for (`task.merge.head`) must all still hold."""
     try:
         state = flowy_statefile.load(fdir)
         task = state["tasks"][str(n)]
+        if task.get("pr") != int(pr) or not isinstance(task.get("merge"), dict) or task["merge"].get("head") != head \
+                or not isinstance(task.get("pr_state"), dict) or task["pr_state"].get("head") != head:
+            raise Refused("the command is not the one the coordinator emitted for this PR and head")
+        try:
+            on = setting(fdir)
+        except Exception as exc:  # noqa: BLE001  (an unreadable setting is no permission)
+            raise Refused(f"coordinator.merge_task_prs is not readable: {flowy_events.one_line(exc)}") from None
+        fresh = dict(task)
+        fresh.pop("merge", None)
+        fresh.pop("merge_tried", None)
+        check_state = dict(state, tasks=dict(state["tasks"], **{str(n): fresh}),
+                           coordinator=dict(state.get("coordinator") or {}, merge_task_prs=on))
+        why = flowy_step._merge_refusal(check_state, str(n))
+        if why:
+            raise Refused(why)
         attempt = task.get("attempt", 0)
         head = (pathlib.Path(fdir) / "tasks" / str(n) / ".run" / f"final-a{attempt}.head").read_text(
             encoding="utf-8").strip()
@@ -82,9 +125,9 @@ def accepted_digest(run_dir):
     return value if isinstance(value, str) and value else None
 
 
-def check(fdir, n, pr, head, base, gh, git_base):
+def check(fdir, n, pr, head, base, gh, git_base, setting):
     """The live observation when every condition holds; raises Refused (or returns None for a merged PR)."""
-    task, repo, branch, finished = read_facts(fdir, n)
+    task, repo, branch, finished = read_facts(fdir, n, pr, head, setting)
     if not (head == finished and base == branch):
         raise Refused("the command no longer matches the finished head or the feature branch")
     timeout = flowy_commands.gh_timeout()
@@ -116,7 +159,7 @@ def check(fdir, n, pr, head, base, gh, git_base):
     if "draft" not in obs:
         raise Refused("the draft flag is missing")
     run_dir = pathlib.Path(fdir) / "tasks" / str(n) / ".run"
-    decision, message = flowy_review_ship.gate(plan_level(fdir, n), flowy_review_ship.newest_attempts(run_dir),
+    decision, message = flowy_review_ship.gate(plan_level(fdir, n), review_attempts(run_dir),
                                                accepted_digest(run_dir), False)
     if decision != "ship":
         raise Refused(f"the ship gate says {decision}" + (f": {message}" if message else ""))
@@ -136,22 +179,31 @@ def fail_reason(gh, args, repo, timeout):
     return flowy_events.one_line((err or "").strip().splitlines()[:1]) or f"exit {code}"
 
 
-def run(fdir, n, pr, head, base, gh, git_base=None, notify=None):
-    """Re-check the PR live, mark it ready and squash-merge it. Returns the exit code (0 done or refused, 1 failed)."""
+def run(fdir, n, pr, head, base, gh, git_base=None, notify=None, setting=None):
+    """Re-check the PR live, mark it ready and squash-merge it. Returns the exit code (0 done or refused, 1 failed).
+    Everything is checked again (state, setting and the live PR) before each remote write, so the merge is
+    checked right after a `gh pr ready` that took time; `--match-head-commit` guards the head, and a base changed in
+    that last moment is the one race `gh` cannot close."""
     fdir, n = pathlib.Path(fdir), str(n)
-    try:
-        obs = check(fdir, n, pr, head, base, gh, git_base or default_git_base)
-    except Refused as exc:
-        print(f"merge-pr: task {n}: not merged: {flowy_events.one_line(exc)}")
-        return 0
-    if obs is None:
-        print(f"merge-pr: task {n}: already merged")
-        return 0
-    repo, timeout = flowy_statefile.load(fdir)["repo"], flowy_commands.gh_timeout()
-    steps = ([("ready", ["pr", "ready", str(pr)])] if obs["draft"] else []) + [
-        ("merge", ["pr", "merge", str(pr), "--squash", "--match-head-commit", head])]
-    for what, args in steps:
-        why = fail_reason(gh, args, repo, timeout)
+    args = (fdir, n, pr, head, base, gh, git_base or default_git_base, setting or default_setting)
+    merge = ["pr", "merge", str(pr), "--squash", "--match-head-commit", head]
+    first = True
+    while True:
+        try:
+            obs = check(*args)
+        except Refused as exc:
+            print(f"merge-pr: task {n}: not merged: {flowy_events.one_line(exc)}")
+            return 0
+        if obs is None:
+            print(f"merge-pr: task {n}: already merged")
+            return 0
+        if first and obs["draft"]:
+            first = False
+            what, cmd = "ready", ["pr", "ready", str(pr)]
+        else:
+            what, cmd = "merge", merge
+        repo, timeout = flowy_statefile.load(fdir)["repo"], flowy_commands.gh_timeout()
+        why = fail_reason(gh, cmd, repo, timeout)
         if why is not None:
             send = notify
             if send is None:
@@ -160,6 +212,8 @@ def run(fdir, n, pr, head, base, gh, git_base=None, notify=None):
             send(fdir, [(f"task {n}: merge of PR #{pr} failed", f"gh pr {what}: {why}")])
             print(f"merge-pr: task {n}: gh pr {what} failed: {why}", file=sys.stderr)
             return 1
+        if what == "merge":
+            break
     print(f"merge-pr: task {n}: PR #{pr} merged")
     try:
         flowy_commands.poll(fdir, n, pr, gh)
