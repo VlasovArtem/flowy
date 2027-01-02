@@ -1015,6 +1015,7 @@ def _wrapup_timer(run, timer):
 def _wrapup_start(run, sig, attempt):
     t = _feature_pr_task(run.state)
     run.state.setdefault("coordinator", {})["wrapup"] = {"signature": sig, "attempts": attempt, "status": "running"}
+    _wrapup_save(run)
     run.command("wrapup", t, signature=sig, attempt=attempt)
     _wrapup_timer(run, {"id": f"wrapup-{sig}-{attempt}", "kind": "wrapup", "task": t,
                         "due": _stamp(_parse(run.now) + timedelta(seconds=WRAPUP_TIMEOUT))})
@@ -1029,14 +1030,29 @@ def _wrapup_failed(run, reason):
         record["status"] = "waiting"
         _wrapup_timer(run, {"id": f"wrapup-{sig}-{attempt}-retry", "kind": "wrapup", "task": t,
                             "due": _stamp(_parse(run.now) + timedelta(seconds=WRAPUP_RETRY))})
+        _wrapup_save(run)
         return
     record["status"] = "failed"
     _wrapup_timer(run, None)
+    _wrapup_save(run)
     run.command("notify", t, title=f"{run.state.get('feature')}: wrap-up failed",
                 need={"id": f"wrapup-{sig}", "text": f"wrap-up failed after {WRAPUP_MAX} attempts: {record['reason']}"[:MAX_TEXT]})
 
 
-WRAPUP_TRIES_KEPT = 20  # signatures whose last attempt number is remembered (`coordinator.wrapup_tries`)
+def _wrapup_save(run):
+    """Copy the stored record's outcome into `coordinator.wrapup_history` (signature -> attempts, status, reason).
+    It keeps every signature (no eviction): a set that comes back goes on with its attempt numbers and retry
+    budget, and a `done` or `failed` set is never launched again."""
+    coord = run.state.setdefault("coordinator", {})
+    record = coord.get("wrapup")
+    if not (isinstance(record, dict) and _text(record.get("signature")) and type(record.get("attempts")) is int):
+        return
+    history = coord.get("wrapup_history") if isinstance(coord.get("wrapup_history"), dict) else {}
+    entry = {"attempts": record["attempts"], "status": record.get("status")}
+    if record.get("reason"):
+        entry["reason"] = record["reason"]
+    history[record["signature"]] = entry
+    coord["wrapup_history"] = history
 
 
 def _wrapup_drop(run):
@@ -1046,22 +1062,32 @@ def _wrapup_drop(run):
     if isinstance(record, dict):
         record["status"] = "dropped"
     _wrapup_timer(run, None)
+    _wrapup_save(run)
 
 
-def _wrapup_next_attempt(run, sig):
-    """The next attempt number of `sig`: attempts of a signature are never numbered twice, so the result id
-    `wrapup-<sig>-<attempt>` of each launch is new and a dropped set that comes back keeps its retry count."""
+def _wrapup_resume(run, sig):
+    """Start or resume the wrap-up of `sig`. A signature that ended (`done`, `failed`) gets its record back and
+    nothing runs; one that used its `WRAPUP_MAX` attempts fails (one notification); else the next attempt number
+    starts, so the result id `wrapup-<sig>-<attempt>` of each launch is new."""
     coord = run.state.setdefault("coordinator", {})
-    tries = coord.get("wrapup_tries") if isinstance(coord.get("wrapup_tries"), dict) else {}
+    history = coord.get("wrapup_history") if isinstance(coord.get("wrapup_history"), dict) else {}
     record = coord.get("wrapup") if isinstance(coord.get("wrapup"), dict) else {}
-    last = tries.get(sig, 0) if type(tries.get(sig, 0)) is int else 0
+    past = history.get(sig) if isinstance(history.get(sig), dict) else {}
+    last = past.get("attempts") if type(past.get("attempts")) is int else 0
     if record.get("signature") == sig and type(record.get("attempts")) is int:
         last = max(last, record["attempts"])
-    if record.get("signature") and record.get("signature") != sig and type(record.get("attempts")) is int:
-        tries = {k: v for k, v in tries.items() if k != record["signature"]}
-        tries[record["signature"]] = record["attempts"]  # the replaced record's count, for when its set comes back
-        coord["wrapup_tries"] = dict(list(tries.items())[-WRAPUP_TRIES_KEPT:])
-    return last + 1
+    if past.get("status") in ("done", "failed"):
+        coord["wrapup"] = {"signature": sig, "attempts": last, "status": past["status"]}
+        if past.get("reason"):
+            coord["wrapup"]["reason"] = past["reason"]
+        _wrapup_timer(run, None)
+        return
+    if last >= WRAPUP_MAX:
+        reason = past.get("reason") or record.get("reason") or "the last attempt was interrupted"
+        coord["wrapup"] = {"signature": sig, "attempts": last, "status": "running", "reason": reason}
+        _wrapup_failed(run, reason)
+        return
+    _wrapup_start(run, sig, last + 1)
 
 
 def _wrapup(run):
@@ -1077,7 +1103,7 @@ def _wrapup(run):
             _wrapup_drop(run)  # the plan approval is missing again: it starts anew after the approval
         return
     if sig is not None and (sig != (record or {}).get("signature") or record.get("status") == "dropped"):
-        _wrapup_start(run, sig, _wrapup_next_attempt(run, sig))
+        _wrapup_resume(run, sig)
 
 
 def _cleanup_owed(state):
@@ -1110,6 +1136,7 @@ def _op_wrapup(run, data):
     record["status"] = "done"
     record.pop("reason", None)
     _wrapup_timer(run, None)
+    _wrapup_save(run)
     run.command("notify", _feature_pr_task(run.state), title=f"{run.state.get('feature')}: wrap-up done",
                 need={"id": f"wrapup-{sig}",
                       "text": f"{run.state.get('feature')}: all tasks merged, wrap-up done ({data.get('report', '')})"})

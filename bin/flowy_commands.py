@@ -353,19 +353,33 @@ def delivery_key(cmd):
 
 def send_once(fdir, title, body, key):
     """The notify helper with a delivery key: send unless `.run/notified-<key>` says it was sent, and write that
-    marker only after the send succeeded (a failed or interrupted send is sent again by a replay)."""
+    marker only after the notifier confirmed the send (a failed or interrupted send is sent again by a replay).
+    The check, the send and the marker are done under an flock on `.run/notified-<key>.lock`, so two helpers of
+    one key (a replayed outbox while the first still runs) never both send."""
+    import fcntl
     import flowy_notify
     fdir = pathlib.Path(fdir)
-    marker = fdir / ".run" / f"notified-{key}"
-    if marker.exists():
-        return "already sent"
-    flowy_notify.send(fdir, [(title, body)])
+    run_dir = fdir / ".run"
+    marker = run_dir / f"notified-{key}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(run_dir / f"notified-{key}.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-    except OSError as exc:
-        return f"sent (marker not written: {flowy_events.one_line(exc)})"
-    return "sent"
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if marker.exists():
+            return "already sent"
+        if os.environ.get("FLOWY_NOTIFY") == "off":
+            return "not sent: FLOWY_NOTIFY is off"
+        deliver = flowy_notify._agterm if flowy_notify.runtime(fdir) == "agterm" else flowy_notify._desktop
+        why = deliver(title, body)
+        if why:
+            return f"not sent: {flowy_events.one_line(why)}"
+        try:
+            marker.touch()
+        except OSError as exc:
+            return f"sent (marker not written: {flowy_events.one_line(exc)})"
+        return "sent"
+    finally:
+        os.close(fd)  # releases the lock
 
 
 class PollError(Exception):

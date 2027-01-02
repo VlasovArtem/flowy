@@ -768,16 +768,45 @@ class BackgroundCommandTest(CommandsCase):
         self.assertEqual([s["argv"][4:] for s in self.runner.started],
                          [[str(self.fdir), "f: wrap-up done", "done", key]] * 2)
         argv = ["notify", str(self.fdir), "f: wrap-up done", "done", key]
-        with mock.patch.object(flowy_notify, "send", autospec=True, side_effect=RuntimeError("down")) as send, \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(flowy_commands.main(argv), 0)  # a failed send leaves no marker
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(flowy_notify, "runtime", autospec=True, return_value="harness"), \
+                mock.patch.object(flowy_notify, "_desktop", autospec=True, return_value="osascript exit 1") as send, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(flowy_commands.main(argv), 0)  # the notifier reports a failure: no marker
+        self.assertIn("not sent: osascript exit 1", out.getvalue())
         self.assertFalse((self.fdir / ".run" / f"notified-{key}").exists())
-        with mock.patch.object(flowy_notify, "send", autospec=True) as send, contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(flowy_notify, "runtime", autospec=True, return_value="harness"), \
+                mock.patch.object(flowy_notify, "_desktop", autospec=True, return_value=None) as send, \
+                contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(flowy_commands.main(argv), 0)
             self.assertEqual(flowy_commands.main(argv), 0)
-        send.assert_called_once_with(pathlib.Path(self.fdir), [("f: wrap-up done", "done")])
+        send.assert_called_once_with("f: wrap-up done", "done")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(flowy_commands.main(argv[:4] + ["../x"]), 2)
+
+    def test_two_senders_of_one_key_send_once(self):
+        import threading
+        key = "0123456789abcdef"
+        calls = []
+
+        def slow(title, body):
+            calls.append(title)
+            threading.Event().wait(0.2)  # the second sender starts while the first still sends
+            return None
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_NOTIFY"}
+        results = []
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(flowy_notify, "runtime", autospec=True, return_value="harness"), \
+                mock.patch.object(flowy_notify, "_desktop", side_effect=slow):
+            threads = [threading.Thread(target=lambda: results.append(
+                flowy_commands.send_once(str(self.fdir), "t", "b", key))) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual((len(calls), sorted(results)), (1, ["already sent", "sent"]))
 
 
 def view(**over):

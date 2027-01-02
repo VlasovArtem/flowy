@@ -2532,7 +2532,7 @@ class WrapupGuardTest(unittest.TestCase):
         added["tasks"]["3"].update(wrap_task(n="3", pr=45))
         other, out = step(added, pr_state("pr-3-45-aa", "merged", "passed", pr=45, task="3"), at(20))
         [cmd] = wrapups(out)
-        self.assertEqual((cmd["attempt"], other["coordinator"]["wrapup_tries"]), (1, {sig: 1}))
+        self.assertEqual((cmd["attempt"], other["coordinator"]["wrapup_history"][sig]["attempts"]), (1, 1))
         other["tasks"]["3"]["stage"] = "closed"  # closed unmerged: the first set is back
         back, out = poke(other, "sc-poke-b")
         [cmd] = wrapups(out)
@@ -2540,6 +2540,46 @@ class WrapupGuardTest(unittest.TestCase):
         done, out = step(back, wrap_result(f"wrapup-{sig}-2", sig, 2, True, report="report.md"), at(30))
         self.assertEqual(done["coordinator"]["wrapup"]["status"], "done")
         self.assertEqual(len(kinds(out, "notify")), 1)
+
+    def test_a_set_whose_attempts_are_used_up_fails_when_it_comes_back(self):
+        state, sig = self.started()
+        for attempt in range(1, flowy_step.WRAPUP_MAX):
+            state, _ = step(state, wrap_result(f"wrapup-{sig}-{attempt}", sig, attempt, False, reason="x"), at(attempt))
+            [event] = wrap_due(state, at(attempt + flowy_step.WRAPUP_RETRY))
+            state, out = step(state, event, at(attempt + flowy_step.WRAPUP_RETRY))
+            [cmd] = wrapups(out)
+        self.assertEqual(cmd["attempt"], flowy_step.WRAPUP_MAX)
+        added, _ = step(state, change("sc-t3", op="task", task="3", set={"title": "later"}), at(1000))
+        self.assertEqual(added["coordinator"]["wrapup"]["status"], "dropped")
+        added["tasks"]["3"]["stage"] = "closed"  # closed unmerged while the fifth attempt ran: the set is back
+        back, out = poke(added, "sc-poke-c", at(1010))
+        self.assertEqual((wrapups(out), wrap_timers(back)), ([], []))
+        self.assertEqual(back["coordinator"]["wrapup"]["status"], "failed")
+        [note] = kinds(out, "notify")
+        self.assertIn(f"after {flowy_step.WRAPUP_MAX} attempts", note["need"]["text"])
+        again, out = poke(back, "sc-poke-d", at(1020))
+        self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+
+    def test_a_done_set_that_comes_back_is_not_run_again(self):
+        started_, sig = self.started()
+        done, _ = step(started_, wrap_result(f"wrapup-{sig}-1", sig, 1, True, report="report.md"), at(5))
+        moved, out = step(done, change("sc-pr45", op="task", task="2", set={"pr": 45}), at(10))
+        self.assertEqual(len(wrapups(out)), 1)  # another set: its own wrap-up
+        back, out = step(moved, change("sc-pr44", op="task", task="2", set={"pr": 44}), at(20))
+        self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+        self.assertEqual((back["coordinator"]["wrapup"]["signature"], back["coordinator"]["wrapup"]["status"]),
+                         (sig, "done"))
+
+    def test_attempt_numbers_never_repeat_after_many_other_sets(self):
+        started_, sig = self.started()
+        state = started_
+        for k in range(25):
+            state, _ = step(state, change(f"sc-pr{k}", op="task", task="2", set={"pr": 100 + k}), at(10 + k))
+        back, out = step(state, change("sc-pr44", op="task", task="2", set={"pr": 44}), at(50))
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+        done, out = step(back, wrap_result(f"wrapup-{sig}-2", sig, 2, True, report="report.md"), at(60))
+        self.assertEqual((done["coordinator"]["wrapup"]["status"], len(kinds(out, "notify"))), ("done", 1))
 
 
 if __name__ == "__main__":
