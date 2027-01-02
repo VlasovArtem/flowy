@@ -18,4 +18,5 @@ We will let the coordinator mark ready and squash-merge a task PR only when `coo
 ## Consequences
 - Good: a feature can reach a ready feature PR without hands.
 - Bad / cost: with the opt-in, task PRs are reviewed by the developer only as part of the feature PR.
+- Limit (accepted risk): the merge is opt-in and only into the feature branch; the helper pins the head (`--match-head-commit`) and checks the base in its last live read, but `gh pr merge` takes no base constraint, so a retarget to `git.base` between that read and the merge call is not closed client-side. A branch protection or ruleset on `git.base` that the merging identity cannot bypass is the operator's control.
 - Follow-ups: document the setting in docs/config.md.

@@ -176,9 +176,12 @@ def check(fdir, n, pr, head, base, gh, git_base, setting):
             return None
         if obs["state"] != "open":
             raise Refused(f"the PR is {obs['state']}")
-        obs["unresolved"] = flowy_commands.unresolved_of(gh, view, repo, timeout, pr)
+        bases = []
+        obs["unresolved"] = flowy_commands.unresolved_of(gh, view, repo, timeout, pr, bases)
     except PollError as exc:
         raise Refused(f"cannot read the PR: {flowy_events.one_line(exc)}") from None
+    if any(b is not None and b != base for b in bases):
+        raise Refused("the PR base changed during the last read")
     try:
         main = git_base(fdir)
     except Exception as exc:  # noqa: BLE001  (an unreadable git.base is a refusal)
@@ -231,7 +234,7 @@ class close_lock:
 
 
 def claim_path(fdir, n, pr, head):
-    return pathlib.Path(fdir) / "tasks" / str(n) / ".run" / f"merge-{pr}-{head}.claim"
+    return pathlib.Path(fdir) / "tasks" / str(n) / ".run" / f"merge-{int(pr)}-{head}.claim"
 
 
 def claim_head(fdir, n, pr, head):
@@ -269,6 +272,14 @@ def run(fdir, n, pr, head, base, gh, git_base=None, notify=None, setting=None, c
     `--match-head-commit` guards the head; a base changed between the last read and the merge is the one race `gh`
     cannot close. A refusal after a `gh pr ready` that worked is notified (the PR is left ready, not merged)."""
     fdir, n = pathlib.Path(fdir), str(n)
+    try:
+        pr = int(pr)  # one canonical selector for gh, the claim and the state check
+    except (TypeError, ValueError):
+        print(f"merge-pr: task {n}: not merged: the PR number {pr!r} is not a number")
+        return 0
+    if pr <= 0:
+        print(f"merge-pr: task {n}: not merged: the PR number {pr} is not valid")
+        return 0
     args = (fdir, n, pr, head, base, gh, git_base or default_git_base, setting or default_setting)
     merge = ["pr", "merge", str(pr), "--squash", "--match-head-commit", head]
 

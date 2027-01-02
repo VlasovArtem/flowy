@@ -337,6 +337,34 @@ class HeadClaimTest(MergeCase):
         self.assertEqual(self.run_claimed(gh), 0)
         self.assertIn(f"pr merge 7 --squash --match-head-commit {HEAD}", gh.names())
 
+    def test_a_zero_padded_pr_number_shares_the_claim(self):
+        self.assertEqual(self.run_claimed(FakeGh(view(isDraft=False), merge=1)), 1)
+        gh = FakeGh(view(isDraft=False))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = flowy_merge.run(self.fdir, "1", "07", HEAD, "epic/x", gh, git_base=lambda f: "main",
+                                   notify=self.notify, setting=lambda f: True,
+                                   claim=flowy_merge.claim_head(self.fdir, "1", "07", HEAD))
+        self.assertEqual(code, 0)
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")])
+        self.assertEqual(flowy_merge.claim_path(self.fdir, "1", "07", HEAD),
+                         flowy_merge.claim_path(self.fdir, "1", 7, HEAD))
+
+
+class RetargetTest(MergeCase):
+    def test_a_retarget_seen_by_the_last_read_merges_nothing(self):
+        graph = threads()
+        graph["data"]["repository"]["pullRequest"]["baseRefName"] = "main"
+        gh = FakeGh(view(isDraft=False), graph=graph)
+        code, out = self.run_helper(gh)
+        self.assertEqual(code, 0)
+        self.assertIn("base changed", out)
+        self.assertFalse([n for n in gh.names() if n.startswith("pr merge")])
+        graph["data"]["repository"]["pullRequest"]["baseRefName"] = "epic/x"
+        gh = FakeGh(view(isDraft=False), graph=graph)
+        self.assertEqual(self.run_helper(gh)[0], 0)
+        self.assertIn(f"pr merge 7 --squash --match-head-commit {HEAD}", gh.names())
+
 
 class RevalidationTest(MergeCase):
     def edit_state(self, fn):

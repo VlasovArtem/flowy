@@ -429,7 +429,7 @@ RUN_RE = re.compile(r"/actions/runs/([0-9]+)")
 PR_URL_RE = re.compile(r"https://([^/\s]+)/([^/\s]+)/([^/\s]+)/pull/([0-9]+)")
 VIEW_FIELDS = "state,mergedAt,headRefOid,updatedAt,url,statusCheckRollup,baseRefName,isDraft,reviewDecision"
 THREADS_QUERY = ("query($o:String!,$n:String!,$p:Int!,$c:String){repository(owner:$o,name:$n){pullRequest(number:$p){"
-                 "reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}")
+                 "baseRefName reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}")
 
 
 def ci_of(rollup):
@@ -566,8 +566,9 @@ def ask(gh, args, cwd, timeout, what):
         raise PollError(f"{what}: the answer is not JSON") from None
 
 
-def unresolved_of(gh, view, repo, timeout, pr):
-    """The unresolved review threads of an open PR view (0 for one that is not open)."""
+def unresolved_of(gh, view, repo, timeout, pr, bases=None):
+    """The unresolved review threads of an open PR view (0 for one that is not open). `bases`, a list, gets the
+    `baseRefName` of each answered page (None when an answer has none), so a caller can check the base last."""
     if not (isinstance(view, dict) and view.get("state") == "OPEN" and not view.get("mergedAt")):
         return 0
     found = PR_URL_RE.fullmatch(str(view.get("url") or ""))
@@ -578,7 +579,13 @@ def unresolved_of(gh, view, repo, timeout, pr):
     def page(cursor):
         args = ["api", "graphql", "--hostname", host, "-f", f"query={THREADS_QUERY}", "-f", f"o={owner}",
                 "-f", f"n={name}", "-F", f"p={number}"] + (["-f", f"c={cursor}"] if cursor else [])
-        return ask(gh, args, repo, timeout, f"gh api graphql {pr}")
+        answer = ask(gh, args, repo, timeout, f"gh api graphql {pr}")
+        if bases is not None:
+            try:
+                bases.append(answer["data"]["repository"]["pullRequest"].get("baseRefName"))
+            except (KeyError, TypeError, AttributeError):
+                bases.append(None)
+        return answer
     return count_unresolved(page)
 
 
@@ -715,10 +722,11 @@ def main(argv):
         if len(argv) == 4 and argv[0] == "poll-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit():
             what = poll(argv[1], argv[2], int(argv[3]), make_gh(argv[1]))
         elif (len(argv) == 6 and argv[0] == "merge-pr" and NAME_RE.fullmatch(argv[2]) and argv[3].isdigit()
-              and HEAD_RE.fullmatch(argv[4]) and BASE_RE.fullmatch(argv[5])):
+              and int(argv[3]) > 0 and HEAD_RE.fullmatch(argv[4]) and BASE_RE.fullmatch(argv[5])):
             import flowy_merge
-            code = flowy_merge.run(argv[1], argv[2], argv[3], argv[4], argv[5], make_gh(argv[1]),
-                                   claim=flowy_merge.claim_head(argv[1], argv[2], argv[3], argv[4]))
+            pr = int(argv[3])  # one canonical number, so `07` and `7` share one claim
+            code = flowy_merge.run(argv[1], argv[2], pr, argv[4], argv[5], make_gh(argv[1]),
+                                   claim=flowy_merge.claim_head(argv[1], argv[2], pr, argv[4]))
             if code:
                 return code
             what = "done"
