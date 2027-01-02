@@ -129,9 +129,39 @@ class SyncTest(unittest.TestCase):
                         coord.assert_not_called()
                     else:
                         self.assertEqual(synced, ["a"])  # c has no PR to poll: no sync input
-                        self.assertEqual(len(dry), 1)
-                        tick.assert_called_once()
+                        self.assertEqual(dry, [])
+                        tick.assert_not_called()
                         coord.assert_called_once()
+
+    def test_a_tick_feature_gets_no_claim_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            coord_dir = pathlib.Path(tmp) / "features" / "c"
+            (coord_dir / "inbox").mkdir(parents=True)
+            (coord_dir / "inbox" / "00000000000000000001-in.json").write_text("{}")
+            todo = {"stage": "todo"}
+
+            def state(argv, kwargs):
+                if "claim-next" in argv:
+                    return 0, '{"picks": [{"task": 1}], "requests": [], "needs": []}', ""
+                return 0, "ok\n", ""
+
+            features = [feature("a", engine="tick", tasks={"1": todo}),
+                        feature("b", tasks={"1": {**todo, "runner": "tick"}}),
+                        feature("m", tasks={"1": {**todo, "runner": "model"}}),
+                        feature("c", repo="o/c", engine="coordinator", _dir=coord_dir)]
+            fake = FakeRun(state=state)
+            with mock.patch.dict(os.environ, {"FLOWY_WAKE": "on"}), \
+                    mock.patch.object(agterm, "start_coordinator", autospec=True, return_value="") as coord, \
+                    mock.patch.object(agterm, "trigger_tick", autospec=True, return_value="") as tick, \
+                    mock.patch.object(agterm.subprocess, "Popen", autospec=True) as popen:
+                result = self.tick(features, fake)
+            words = [argv for argv, _ in fake.calls]
+            self.assertEqual([a for a in words if "claim-next" in a], [])
+            self.assertEqual([a for a in words if "tick" in a[1:3]], [])
+            popen.assert_not_called()
+            tick.assert_not_called()
+            self.assertEqual(result.failures, [])
+            coord.assert_called_once()  # the coordinator feature of the same pass still wakes
 
     def test_sync_tick_collects_drafts(self):
         prs = ('[{"number": 1, "state": "OPEN", "mergedAt": null, "isDraft": true},'

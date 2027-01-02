@@ -238,10 +238,11 @@ class DocsTest(unittest.TestCase):
     def test_tick_runner_documented(self):
         text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
-        for needle in ("engine", "flowy ws engine", "runner: tick", "flowy tick <feature> --task <n>",
-                       "flowy tick <feature> --wait <n>", "runner=model"):
-            self.assertIn(needle, step5)
-        self.assertIn("flowy tick", RESUME.read_text())
+        self.assertIn("engine coordinator", step5)
+        self.assertNotIn("flowy tick <feature>", step5)
+        resume = RESUME.read_text()
+        self.assertIn("engine coordinator", resume)
+        self.assertNotIn("flowy tick", resume)
 
         paragraphs = [p for p in CONFIG_DOC.read_text().split("\n\n") if "`engine`" in p]
         self.assertTrue(paragraphs, "docs/config.md does not describe engine")
@@ -288,10 +289,10 @@ class DocsTest(unittest.TestCase):
         text = feature_skill_text()
         step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
         bullet = next(l for l in step5.splitlines() if l.startswith("- A need `tq-<n>-<k>`"))
-        # the tick closes the need once it has recorded the answer, so `wait` may find none
-        for needle in ("wait: no need tq-", "the tick took the answer", "flowy tick <feature> --wait <n>",
-                       "any other exit 1", "cannot record", "2000 characters", "replacement"):
+        for needle in ("wait: no need tq-", "cannot record", "2000 characters", "replacement"):
             self.assertIn(needle, bullet)
+        for gone in ("the tick took the answer", "flowy tick <feature> --wait <n>", "flowy tick <feature>"):
+            self.assertNotIn(gone, bullet)
         # only agterm has a board to wait on
         for needle in ("`flowy runtime` prints `agterm`", "core runtime", "AskUserQuestion"):
             self.assertIn(needle, bullet)
@@ -316,16 +317,6 @@ class DocsTest(unittest.TestCase):
                        "inside the feature folder"):
             self.assertIn(needle, board)
 
-    def test_docs_skill_tick_wait(self):
-        text = feature_skill_text()
-        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
-        tick = step5[step5.index("Runner `tick`:"):step5.index("Every launch counts an attempt")]
-        for needle in ("flowy tick <feature> --wait <n>", "no `flowy-msg`", "answered on the board",
-                       "already has an answer"):
-            self.assertIn(needle, tick)
-        self.assertNotIn("flowy-msg read", tick)
-        self.assertNotIn("not answerable on the board", tick)
-
     def test_docs_module_row_rule(self):
         runtime = (ROOT / "docs" / "runtime.md").read_text()
         tick = runtime[runtime.index("\n## Tick"):runtime.index("\n## Board messages")]
@@ -338,25 +329,6 @@ class DocsTest(unittest.TestCase):
         for pattern in (r"one test", r"module\.Class\.test_name",
                         r"Kind: `unit` or `integration`", r"refuses any other Kind"):
             self.assertRegex(rows, pattern)
-
-    def test_tick_runner_commands_work(self):
-        text = feature_skill_text()
-        step5 = text[text.index("## 5. Run the tasks"):text.index("## 6. Report")]
-        tick = step5[step5.index("Runner `tick`:"):step5.index("Every launch counts an attempt")]
-        # flowy-state takes a feature folder, not a bare name
-        self.assertNotIn("flowy-state <feature>", tick)
-        self.assertIn('flowy-state $F answer tq-<n>-<k> "<text>"', tick)
-        self.assertIn("flowy-state $F task <n> runner=model", tick)
-        # a task already on the model runner stays there
-        for needle in ("`todo` task with no attempt and no `tasks.<n>.runner`",
-                       "already started without `runner: tick`", "whatever the config says"):
-            self.assertIn(needle, tick)
-        # a retried tick task keeps its stage and PR
-        for needle in ("do not reset `stage`, `note` or `pr`", "do not remove `.run` files", 'note="start refused: '):
-            self.assertIn(needle, tick)
-        # the wait outlives the default Bash timeout
-        for needle in ("Bash timeout 285000", "exit 1 means"):
-            self.assertIn(needle, tick)
 
     def test_templater_records_misses(self):
         text = TEMPLATER.read_text()
@@ -466,11 +438,12 @@ class DocsTest(unittest.TestCase):
             self.assertIn(needle, readme)
         feature = feature_skill_text()
         step5 = feature[feature.index("## 5. Run the tasks"):feature.index("## 6. Report")]
-        for needle in ("flowy-state $F stage in-progress", "flowy tick <feature>", "--wait <n>", "claim-next"):
-            self.assertIn(needle, step5)
+        self.assertIn("flowy-state $F stage in-progress", step5)
+        for gone in ("flowy tick <feature>", "claim-next"):
+            self.assertNotIn(gone, step5)
         resume = RESUME.read_text()
-        self.assertIn("claim-next", resume)
-        self.assertIn("starts the tasks that are ready", resume)
+        self.assertNotIn("claim-next", resume)
+        self.assertNotIn("flowy tick <feature>", resume)
         self.assertIn("claim-next", runtime)
         old = ("one runs at a time", "one tick task", "another tick task")
         for path in (*docs.glob("*.md"), *(ROOT / "skills").glob("*/SKILL.md"),
@@ -482,15 +455,17 @@ class DocsTest(unittest.TestCase):
 
     def test_docs_pr_fixer_tick(self):
         text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
-        start = text.index("**Tick task")
-        end = text.find("\n## ", start)
-        tick = text[start:end if end != -1 else len(text)]
-        for needle in ("tasks.<n>.runner", "--pr-round", "--wait"):
-            self.assertIn(needle, tick)
+        self.assertNotIn("Tick task", text)
+        self.assertNotIn("flowy tick", text)
+        start = text.index("**Coordinator task")
+        end = text.find("\n\n", start)
+        para = text[start:end if end != -1 else len(text)]
+        usage = (BIN / "flowy-state").read_text()
+        self.assertRegex(usage, r'start-task \{"task"[^\n]*\n[^\n]*"pr_round"')  # the request kind the skill names
+        for needle in ("request start-task", '"pr_round"', "resets every approval", "step 4"):
+            self.assertIn(needle, para)
         for banned in ("flowy-msg", "flowy-spawn", "git switch"):
-            self.assertNotIn(banned, tick)
-        for needle in ("flowy-pr-post", "leave out steps 2 and 3", "step: done", "step: blocked"):
-            self.assertIn(needle, tick)
+            self.assertNotIn(banned, para)
         self.assertIn("flowy-pr-post", text)
         self.assertLess(text.index("AskUserQuestion", text.index("## 4. Replies")),
                         text.index("flowy-pr-post", text.index("## 4. Replies")))
@@ -516,7 +491,7 @@ class DocsTest(unittest.TestCase):
 
     def test_docs_pr_fixer_model_path_kept(self):
         text = (ROOT / "skills" / "flowy-pr-fixer" / "SKILL.md").read_text()
-        start = text.index("**Tick task")
+        start = text.index("**Coordinator task")
         end = text.find("\n## ", start)
         rest = text[:start] + (text[end:] if end != -1 else "")
         for needle in ("`implementer` subagent", "flowy-spawn", "flowy-msg read"):
@@ -528,9 +503,8 @@ class DocsTest(unittest.TestCase):
         asking = flat(text[text.index("**Asking the developer.**"):text.index("\n- **", text.index("**Asking the developer.**") + 5)])
         step5 = flat(text[text.index("## 5. Run the tasks"):text.index("## 6. Report")])
         for part, name in ((asking, "Asking the developer"), (step5, "step 5")):
-            for needle in ("flowy-state $F wait --any --timeout 0",
-                           "FLOWY_WAIT=3600 ~/git/flowy/bin/flowy tick <feature> --wait"):
-                self.assertIn(needle, part, name)
+            self.assertIn("flowy-state $F wait --any --timeout 0", part, name)
+            self.assertNotIn("flowy tick <feature> --wait", part, name)
         self.assertNotIn("--timeout 3600", text)
         step3 = flat(text[text.index("## 3. Plan"):text.index("## 4. Task files")])
         self.assertIn("wait --any --timeout 0", step3[step3.index("3.5"):])
@@ -539,8 +513,9 @@ class DocsTest(unittest.TestCase):
         self.assertIn("`--poll`", asking)
         self.assertIn("all tick tasks", asking)
         self.assertIn("flowy-msg", asking)
-        for needle in ("refused", "event-done", "nothing to wait for"):
-            self.assertIn(needle, step5)
+        self.assertRegex(step5, "refus")
+        self.assertIn("event-done", step5)
+        self.assertNotIn("FLOWY_WAIT=3600", step5)
         runtime = flat((ROOT / "docs" / "runtime.md").read_text())
         tick = runtime[runtime.index("## Tick"):runtime.index("## Board messages")]
         board = runtime[runtime.index("## Board messages"):runtime.index("## Task worktrees")]

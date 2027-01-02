@@ -112,7 +112,7 @@ class ScheduleTest(PassCase):
 
     def test_lost_claim_next_fails_the_pass(self):
         self.w.add_task(2)
-        rid = self.w.state("request", "start-task", json.dumps({"task": 2})).stdout.strip()
+        rid = self.w.request("start-task", {"task": 2})
         run = self.w.run
 
         def busy(argv, *args, **kwargs):
@@ -266,7 +266,7 @@ class NeedsTest(PassCase):
         self.w.add_task(2)  # has a start request
         self.budget(60)
         self.cost(91, task=3)
-        self.w.state("request", "start-task", json.dumps({"task": 2}))
+        self.w.request("start-task", {"task": 2})
         r = self.w.raw_state("claim-next")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual([p["task"] for p in json.loads(r.stdout)], [2], r.stdout)
@@ -326,7 +326,7 @@ class NeedsTest(PassCase):
 
 class RequestTest(PassCase):
     def request(self, kind, **payload):
-        return self.w.state("request", kind, json.dumps(payload)).stdout.strip()
+        return self.w.request(kind, payload)
 
     def status(self, rid):
         return next(r for r in self.w.read()["requests"] if r["id"] == rid)["status"]

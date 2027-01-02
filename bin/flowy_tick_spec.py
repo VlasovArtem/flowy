@@ -16,6 +16,7 @@ from flowy_config import feature_workspace
 import flowy_design
 import flowy_events
 import flowy_evidence
+import flowy_schedule_inputs
 import flowy_scope
 import flowy_tick_report
 import flowy_wscmds
@@ -118,6 +119,14 @@ def reviewers(level):
         if level == "heavy":
             names.append("security")
     return names
+
+
+FLOW_TIMEOUT, MAX_ACTIONS = 3600, 40
+
+
+def flow_config(fdir, plan):
+    """Stub: the config of a new flow (moved here from bin/flowy-tick)."""
+    return {"timeout": 0, "max_actions": 0, "max_fixes": 0, "level": "", "checks": [], "reviewers": []}
 
 
 HISTORY_ENTRIES, HISTORY_CHARS = 5, 2000

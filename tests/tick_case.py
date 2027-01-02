@@ -17,6 +17,7 @@ import unittest
 
 from tests import test_flowy_tick as tick_tests
 from tests.helpers import BIN, write_exec
+from tests.tick_world import queue_request
 from tests.test_flowy_action_session import AGTERMCTL_STUB
 from tests.test_flowy_task_worktree import HAS_YQ, PLAN, Fixture
 from tests.state_helper import read_state, write_state
@@ -199,6 +200,10 @@ class TickCase(Fixture, unittest.TestCase):
     def waits_then_stops(self):
         """Every branch waits for its release file, then the next action (`tests`) stops the flow: a short flow."""
         self.behave(branch=["wait"], tests=[["blocked", {"text": "stop here", "cause": "scope"}]])
+
+    def request(self, kind, payload):
+        """Queue an open request straight into state.json (as `flowy-state request` records it); returns its id."""
+        return queue_request(self.feature, self.t, kind, payload)
 
     def add_task(self, n, depends=(), pr=None, stage="todo"):
         """Register task n with a plan file; `pr` sets the PR number."""

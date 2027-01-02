@@ -23,7 +23,7 @@ from tests.state_helper import read_state
 
 class RequestTest(tick_case.TickCase):
     def request(self, kind, **payload):
-        return self.state("request", kind, json.dumps(payload)).stdout.strip()
+        return super().request(kind, payload)
 
     def request_status(self, rid):
         state = read_state(self.feature)

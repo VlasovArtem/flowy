@@ -7,12 +7,16 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from tests.helpers import BIN, ROOT, write
 from tests.tick_spec_case import (AGENT_KINDS, FORBIDDEN_GRANTS, NO_SECOND, PLAN, QUESTIONS, ROLES, SCRIPT_KINDS, SECOND, SPECS, fenced_blocks, finding, load, SpecFixture)
+
+sys.path.insert(0, str(BIN))
+import flowy_tick_spec  # noqa: E402
 
 load_spec = load("flowy_action_spec_unit", BIN / "flowy-action").load_spec
 
@@ -756,6 +760,95 @@ class GrantTest(unittest.TestCase):
     def test_clean_commands_unchanged(self):
         self.assertEqual(self.grant("mybuild-all"), "Bash(mybuild-all)")
         self.assertEqual(self.grant("mytest-runner {pkgs}.{name}"), "Bash(mytest-runner *)")
+
+
+class FlowConfigTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="flowy-flowconfig-")
+        self.addCleanup(tmp.cleanup)
+        self.base = pathlib.Path(tmp.name)
+
+    def test_flow_config_refuses_what_cannot_run(self):
+        fdir = self.base / "features" / "demo"
+
+        def config(commands, plan="", max_fixes=3, ci=None):
+            with (patch.object(flowy_tick_spec.flowy_evidence, "load_commands", autospec=True, return_value=commands),
+                  patch.object(flowy_tick_spec.flowy_schedule_inputs, "_setting", autospec=True,
+                                    **{"side_effect" if isinstance(ci, Exception) else "return_value": ci}),
+                  patch.object(flowy_tick_spec.flowy_schedule_inputs, "max_fixes", autospec=True, return_value=max_fixes),
+                  patch.object(flowy_tick_spec, "reviewers", autospec=True, return_value=["reviewer"])):
+                return flowy_tick_spec.flow_config(fdir, plan)
+
+        with self.subTest("no check command"):
+            with self.assertRaisesRegex(ValueError, "no check command configured"):
+                config({"deploy": "x"})
+        with self.subTest("unknown review level"):
+            with self.assertRaisesRegex(ValueError, "unknown review level wild"):
+                config({"unit": "make test"}, "---\nreview: wild\n---\n")
+        with self.subTest("checks and action budget"):
+            got = config({"lint": "l", "unit": {"run": "u"}}, "---\nreview: heavy\n---\n", max_fixes=5)
+            self.assertEqual((got["checks"], got["level"], got["max_fixes"]), (["lint", "unit"], "heavy", 5))
+            self.assertEqual(got["max_actions"], flowy_tick_spec.MAX_ACTIONS + 6 * 2 + 1 * 6 + 2 * (8 + 2))
+        for name, ci in (("an invalid tick.ci", flowy_tick_spec.flowy_schedule_inputs.InputError(
+                              "tick.ci: invalid tick.ci 'no-ci' (true | false)")),
+                         ("a tick.ci that is not a bool", "maybe")):
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, "tick.ci"):
+                    config({"unit": "make test"}, ci=ci)
+
+    def test_the_action_limit_follows_max_fixes_and_the_number_of_checks(self):
+
+        def config(setting, checks, level="standard", design=None, ci=None):
+            by_key = {"tick.max_fixes": setting, "tick.ci": ci}
+            commands = {name: "run" for name in checks}
+            with (patch.object(flowy_tick_spec.flowy_design, "load", autospec=True, return_value=design),
+                  patch.object(flowy_tick_spec.flowy_evidence, "load_commands", autospec=True, return_value=commands),
+                  patch.object(flowy_tick_spec.flowy_schedule_inputs, "_setting", autospec=True,
+                                    side_effect=lambda fdir, key: by_key.get(key)),
+                  patch.object(flowy_tick_spec, "reviewers", autospec=True,
+                                    return_value=["reviewer", "security"]) as reviewers):
+                got = flowy_tick_spec.flow_config(self.base / "a" / "b", f"---\nreview: {level}\n---\n")
+            reviewers.assert_called_once_with(level)
+            return got
+
+        cases = (  # tick.max_fixes, checks, max_fixes, max_actions
+            (None, ("lint", "build", "unit"), 3, 48 + 22),
+            ("5", ("lint", "build", "unit"), 5, 64 + 22),  # 6 more actions per fix above 3, plus the recheck term
+            (None, ("lint", "build", "unit", "integration"), 3, 52 + 24),  # an always-failing CI still fits
+            ("1", ("lint", "build", "unit"), 1, 44 + 22),  # a limit below 3 keeps the base
+        )  # each adds room for 2 conflict recoveries: 2 * (8 + number of checks)
+        for setting, checks, fixes, actions in cases:
+            with self.subTest(setting=setting, checks=len(checks)):
+                got = config(setting, checks)
+                self.assertEqual((got["max_fixes"], got["max_actions"], got["checks"], got["level"]),
+                                 (fixes, actions, list(checks), "standard"))
+                self.assertEqual((got["timeout"], got["reviewers"]), (3600, ["reviewer", "security"]))
+        self.assertEqual(config(None, ("unit",), "heavy")["level"], "heavy")
+        for ci in (None, "true", "false"):
+            with self.subTest(ci=ci):
+                got = config(None, ("lint", "build", "unit"), ci=ci)
+                if ci == "false":
+                    self.assertIs(got.get("ci"), False)
+                else:
+                    self.assertNotIn("ci", got)
+                self.assertEqual((got["max_fixes"], got["max_actions"]), (3, 48 + 22))
+        design = {"reference": {"html": "d.html"}}
+        for setting, fixes, actions in ((None, 3, 59 + 22), ("5", 5, 79 + 22)):  # + 2 * (max_fixes + 1) + 3 for the visual step
+            with self.subTest(design=True, max_fixes=fixes):
+                got = config(setting, ("lint", "build", "unit"), design=design)
+                self.assertEqual((got.get("visual"), got["max_fixes"], got["max_actions"]), (True, fixes, actions))
+        with self.subTest(design=False):
+            got = config(None, ("lint", "build", "unit"), design=None)
+            self.assertNotIn("visual", got)
+            self.assertEqual(got["max_actions"], 48 + 22)
+        with self.subTest("a design section without reference"):
+            got = config(None, ("lint", "build", "unit"), design={"screens": {}})
+            self.assertNotIn("visual", got)
+            self.assertEqual(got["max_actions"], 48 + 22)
+        for text in ("0", "11", "-1", "true", "3.0", "", "abc", "2.5"):
+            with self.subTest(refused=text):
+                with self.assertRaisesRegex(ValueError, "tick.max_fixes"):
+                    config(text, ("unit",))
 
 
 if __name__ == "__main__":

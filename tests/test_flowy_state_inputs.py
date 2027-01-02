@@ -311,9 +311,10 @@ class CoordinatorFeatureTest(Rig):
             self.seen.clear()
             self.save(self.round_state("tick"))
             code, out, err, _ = self.call(self.fdir, *args, play=self.answer(self.fdir))
-            self.assertEqual(code, 2)
-            self.assertIn("flowy tick", err)
-            self.assertIn("--pr-round", err)
+            self.assertEqual(code, 1)
+            for needle in ("task 1", "engine coordinator", f"flowy {flowy_engine.LAST_TICK_RELEASE}"):
+                self.assertIn(needle, err)
+            self.assertNotIn("flowy tick", err)
             self.assertEqual((self.seen, self.inbox()), ([], []))
 
     def test_the_output_and_exit_code_equal_those_of_a_model_feature(self):

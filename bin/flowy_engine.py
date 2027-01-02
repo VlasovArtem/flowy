@@ -23,6 +23,11 @@ def feature_engine(state) -> str:
     return value if value in ("coordinator", "tick") else "model"
 
 
+def tick_refusal(fdir, n=None) -> str:
+    """Stub: one line naming the `engine coordinator` command and the last release with the tick."""
+    return ""
+
+
 def runner_of(state) -> str:
     """The `runner` argument of flowy_schedule: `tick` for a stored-tick feature, else `model`."""
     return "tick" if feature_engine(state) == "tick" else "model"

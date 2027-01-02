@@ -5,6 +5,7 @@ The engine, `flowy-state` and `flowy-action record` are the real code over real 
 `yq` and `git`. A runner left in the queue runs in `run_runners`, so there is nothing to poll or wait for.
 Processes, signals and lock contention between processes stay in test_flowy_tick."""
 import contextlib
+import datetime
 import importlib.machinery
 import importlib.util
 import io
@@ -23,7 +24,9 @@ from tests.test_flowy_task_worktree import PLAN
 from tests.state_helper import read_state, write_state
 
 sys.path.insert(0, str(BIN))
+import flowy_actions  # noqa: E402
 import flowy_events  # noqa: E402
+import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
 
 CONFIG = {"timeout": 30, "max_actions": 60, "checks": ["unit"], "reviewers": ["reviewer"]}
@@ -63,6 +66,27 @@ class Runner:
 
     def poll(self):
         return None
+
+
+def queue_request(feature, home, kind, payload):
+    """Write an open request record into state.json as the `request` branch of bin/flowy-state builds it
+    (no refusal of a tick task, which `flowy-state request` now makes); returns its id `r<k>`."""
+    state = read_state(feature, home=home)
+    requests = state.setdefault("requests", [])
+    payload = dict(payload)
+    if kind in flowy_schedule.REQUEST_KINDS:  # what the request saw under the lock
+        task = state["tasks"][str(payload["task"])]
+        seen = {"attempt": task.get("attempt") or 0, "stopped": flowy_schedule.stopped(task)}
+        dead = flowy_actions.dead_actions(pathlib.Path(feature) / "tasks" / str(payload["task"]),
+                                          (flowy_events.active_flow(task) or {}).get("open"), task.get("attempt") or 0)
+        if dead:
+            seen["dead"] = dead
+        payload["seen"] = seen
+    rid = f"r{len(requests) + 1}"
+    requests.append({"id": rid, "kind": kind, "payload": payload, "status": "open",
+                     "since": datetime.datetime.now().isoformat(timespec="seconds")})
+    write_state(feature, state, home=home)
+    return rid
 
 
 class World:
@@ -394,6 +418,10 @@ class World:
             r = self.run([str(BIN / "flowy-state"), str(self.feature), *args])
         self.case.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
+
+    def request(self, kind, payload):
+        """Queue an open request straight into state.json (as `flowy-state request` records it); returns its id."""
+        return queue_request(self.feature, self.t, kind, payload)
 
     # -- observations
 
