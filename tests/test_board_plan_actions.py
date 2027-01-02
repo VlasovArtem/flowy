@@ -42,16 +42,25 @@ class RequestPayloadTest(unittest.TestCase):
 
 
 class OpenAddRequestsTest(unittest.TestCase):
-    def test_open_add_requests(self):
+    def test_open_plan_requests(self):
         def req(rid, kind="add-task", status="open", payload=None):
             return {"id": rid, "kind": kind, "status": status, "payload": {"title": rid} if payload is None else payload}
 
-        st = {"requests": [req("r1"), req("r2", status="done"), req("r3", kind="retry"), "junk", None, 5,
-                           {"id": "r4", "kind": "add-task", "status": "open", "payload": "x"},
-                           {"id": "r5", "kind": "add-task", "status": "open"}, req("r10")]}
-        self.assertEqual([r["id"] for r in plan_requests.open_add_requests(st)], ["r1", "r10"])
-        self.assertEqual(plan_requests.open_add_requests({}), [])
-        self.assertEqual(plan_requests.open_add_requests({"requests": None}), [])
+        st = {"requests": [req("r1"), req("r2", kind="revise-plan", payload={"text": "x"}), req("r3", status="done"),
+                           req("r4", kind="retry"), "junk", None, 5,
+                           {"id": "r5", "kind": "revise-plan", "status": "open"},
+                           {"id": "r6", "kind": "add-task", "status": "open", "payload": "x"}]}
+        self.assertEqual([r["id"] for r in plan_requests.open_plan_requests(st)], ["r1", "r2"])
+        self.assertEqual(plan_requests.open_plan_requests({}), [])
+        self.assertEqual(plan_requests.open_plan_requests({"requests": None}), [])
+
+    def test_request_summary(self):
+        add = {"id": "r1", "kind": "add-task", "payload": {"title": " Show   linked ", "what": "…"}}
+        revise = {"id": "r2", "kind": "revise-plan", "payload": {"text": "split task 3"}}
+        blank = {"id": "r3", "kind": "revise-plan", "payload": {"text": ""}}
+        self.assertEqual(plan_requests.request_summary(add), ("Show linked", "…"))
+        self.assertEqual(plan_requests.request_summary(revise), ("revise plan", "split task 3"))
+        self.assertEqual(plan_requests.request_summary(blank), ("revise plan", ""))
 
 
 class RequestActionsTest(unittest.TestCase):
@@ -61,12 +70,13 @@ class RequestActionsTest(unittest.TestCase):
         self.fdir = Path(tmp.name) / "feat"
         (self.fdir / ".run").mkdir(parents=True)
 
-    def state(self, stage="in-progress", status="open", disk_status=None):
+    def state(self, stage="in-progress", status="open", disk_status=None, kind="add-task"):
         """Write state.json (request r1 with disk_status or status) and return the board's st (status)."""
         def build(state):
             return {"feature": "feat", "stage": stage,
-                    "requests": [{"id": "r1", "kind": "add-task", "status": state,
-                                  "payload": {"title": "Show linked", "what": "…"}}]}
+                    "requests": [{"id": "r1", "kind": kind, "status": state,
+                                  "payload": {"text": "split task 3"} if kind == "revise-plan"
+                                  else {"title": "Show linked", "what": "…"}}]}
         write_state(self.fdir, build(disk_status or status))
         return {**build(status), "_dir": self.fdir, "_ws": "wsx", "repo": "/r"}
 
@@ -84,11 +94,16 @@ class RequestActionsTest(unittest.TestCase):
                  ("released", {"stage": "released"}, True,
                   (False, "feature is released: its plan cannot change"), False),
                  ("pending marker", {"marker": "pending"}, True, (False, "r1: a session plans it"), False),
-                 ("no agterm", {}, False, (False, "needs agterm"), False))
+                 ("no agterm", {}, False, (False, "needs agterm"), False),
+                 ("revise-plan", {"kind": "revise-plan"}, True, (True, "r1: planning started"), True),
+                 ("revise-plan, live marker", {"kind": "revise-plan", "marker": "pending"}, True,
+                  (False, "r1: a session plans it"), False))
         for name, extra, has, want, called in cases:
             with self.subTest(name):
                 (self.fdir / ".run" / "plan-r1.session").unlink(missing_ok=True)
-                st = self.state(stage=extra.get("stage", "in-progress"), disk_status=extra.get("disk_status"))
+                kind = extra.get("kind", "add-task")
+                st = self.state(stage=extra.get("stage", "in-progress"), disk_status=extra.get("disk_status"),
+                                kind=kind)
                 if "marker" in extra:
                     self.marker(extra["marker"])
                 with mock.patch.object(agterm, "plan_request", return_value=extra.get("plan", ("S9", ""))) as plan, \
@@ -98,6 +113,7 @@ class RequestActionsTest(unittest.TestCase):
                 if called:
                     plan.assert_called_once()
                     self.assertEqual(plan.call_args.args[1], "r1")
+                    self.assertEqual(plan.call_args.kwargs.get("kind"), kind)
                 else:
                     plan.assert_not_called()
 
@@ -135,7 +151,10 @@ class RequestActionsTest(unittest.TestCase):
                  ("add-task, new session", "add-task", True, True, "", ok, ("r1", "", True), True),
                  ("planner fails", "add-task", False, True, "", boom, ("r1", "spawn boom", False), True),
                  ("no agterm", "add-task", False, False, "", ok, ("r1", "", True), False),
-                 ("revise-plan", "revise-plan", False, True, "", ok, ("r1", "", True), False),
+                 ("revise-plan", "revise-plan", False, True, "", ok, ("r1", "", True), True),
+                 ("revise-plan, planner fails", "revise-plan", False, True, "", boom, ("r1", "spawn boom", False),
+                  True),
+                 ("revise-plan, no agterm", "revise-plan", False, False, "", ok, ("r1", "", True), False),
                  ("coordinator fails, planner starts", "add-task", False, True, "coord boom", ok,
                   ("r1", "", True), True))
         for name, kind, new, has, coordinator, plan_result, want, planned in cases:
@@ -149,6 +168,7 @@ class RequestActionsTest(unittest.TestCase):
                 if planned:
                     plan.assert_called_once()
                     self.assertEqual(plan.call_args.args[1], "r1")
+                    self.assertEqual(plan.call_args.kwargs.get("kind"), kind)
                 else:
                     plan.assert_not_called()
 

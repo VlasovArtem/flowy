@@ -673,6 +673,9 @@ class BoardSkillTest(unittest.TestCase):
                     if lines[i].startswith("#") and len(lines[i]) - len(lines[i].lstrip("#")) <= level), len(lines))
         section = "\n".join(lines[start:end]).lower()
         outside = "\n".join(lines[:start] + lines[end:]).lower()
+        for needle in ("revise-plan <rid>", "task <m> depends=", "end after"):
+            with self.subTest(section=needle):
+                self.assertIn(needle, section)
         for needle in ("only the named request", "run no task", "do not run `flowy-state orchestrator`", "add-task",
                        "request-done", "need approve-plan", "--to", "end after", "approv",
                        "stage decomposition"):
@@ -696,6 +699,22 @@ class BoardSkillTest(unittest.TestCase):
                        "without `-p`"):
             with self.subTest(every_orchestrator=needle):
                 self.assertIn(needle, outside)
+
+    def test_skill_coordinator_ends_after_in_progress(self):
+        text = feature_skill_text()
+        line = self.run_line("Engine `coordinator`")
+        self.assertIn("end this session", line)
+        agterm_at = line.find("end this session")
+        self.assertLess(line.index("stage in-progress"), agterm_at)
+        self.assertIn("wait --any --timeout 0", line[agterm_at:], "the core runtime keeps its wait loop")
+        step = self.section(text, "## 4b. Analyze", "## 5. Run the tasks")
+        hand = step[step.index("\n4. "):]
+        self.assertIn("engine: coordinator", hand)
+        self.assertIn("stage in-progress", hand)
+        branch = hand[hand.index("engine: coordinator"):]
+        branch = branch.partition("Otherwise")[0]
+        self.assertNotIn("#orchestrator", branch)
+        self.assertNotIn("--role orchestrator", branch)
 
     def run_line(self, start):
         run_section = self.section(feature_skill_text(), "## 5. Run the tasks", "## 6. Report")

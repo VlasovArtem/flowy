@@ -27,7 +27,7 @@ WHAT_HAPPENS = ("\nWHAT HAPPENS\n"
                 "flowy-msg; the orchestrator {} and asks you to approve it.")
 NEW_SESSION_HAPPENS = ("\nWHAT HAPPENS\n"
                        "The board writes nothing itself. It records the request and starts a new flowy-feature "
-                       "session for it; that session writes tasks/<n>/0_plan.md and asks you to approve it.")
+                       "session for it; that session {} and asks you to approve it.")
 
 
 def has_number(n: str) -> bool:
@@ -47,7 +47,7 @@ def record_request(st: dict, kind: str, payload: dict) -> tuple[str | None, str]
 
 
 def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) -> tuple[str | None, str, bool]:
-    """Record the request and deliver it, or start a plan-only session for it (always, for add-task on a coordinator feature): (id or None, why, delivered).
+    """Record the request and deliver it, or start a plan-only session for it (always, for add-task and revise-plan on a coordinator feature): (id or None, why, delivered).
 
     why tells why it was not recorded, or, with an id, why the planner did not start.
 
@@ -55,10 +55,10 @@ def send_request(st: dict, kind: str, payload: dict, new_session: bool = False) 
     rid, why = record_request(st, kind, payload)
     if rid is None:
         return None, why, False
-    if agterm.coordinator_feature(st):  # the coordinator takes the request; a new task also gets a plan-only session
+    if agterm.coordinator_feature(st):  # the coordinator takes the request; a new task or a plan change also gets a plan-only session
         error = agterm.start_coordinator(st)
-        if kind == "add-task" and agterm.has_agterm(st["_ws"]):
-            sid, why = agterm.plan_request(st, rid)
+        if kind in ("add-task", "revise-plan") and agterm.has_agterm(st["_ws"]):
+            sid, why = agterm.plan_request(st, rid, kind=kind)
             return rid, "" if sid else why, sid is not None
         return rid, error, not error
     if new_session:
@@ -137,7 +137,8 @@ class ChangePlanDialog(ModalScreen):
                 with Vertical(id="revise"):
                     yield Static("what to change in the plan")
                     yield TextArea(id="text")
-                    yield Static(Text(WHAT_HAPPENS.format("revises 1_plan.md")), classes="happens")
+                    yield Static(Text(NEW_SESSION_HAPPENS.format("revises 1_plan.md") if coordinator
+                                          else WHAT_HAPPENS.format("revises 1_plan.md")), classes="happens")
             with Vertical(classes="fixed"):
                 yield Static(HINT, classes="hint")
                 with ButtonRow(classes="buttons"):
@@ -149,12 +150,14 @@ class ChangePlanDialog(ModalScreen):
 
     def new_session(self) -> bool:
         """Whether a new session writes the task plan; revising keeps to the orchestrator."""
-        return self.mode == "add" and self.query_one("#writer", RadioSet).pressed_index == 1
+        if self.mode == "revise":
+            return agterm.coordinator_feature(self.st)
+        return self.query_one("#writer", RadioSet).pressed_index == 1
 
     def show_writer(self) -> None:
         """WHAT HAPPENS and the send button follow the mode and the chosen writer."""
         new = self.new_session()
-        happens = NEW_SESSION_HAPPENS if new else WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")
+        happens = NEW_SESSION_HAPPENS.format("writes tasks/<n>/0_plan.md") if new else WHAT_HAPPENS.format("writes tasks/<n>/0_plan.md")
         self.query_one("#happens", Static).update(Text(happens))
         self.query_one("#send", Button).label = f"Send to {'a new session' if new else 'orchestrator'} ⌃s"
         self.query_one(ButtonRow).fit()
