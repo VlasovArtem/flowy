@@ -156,10 +156,11 @@ class Fix:
         self.gh.files[40] = self.pr_files
         self.gh.commits[40] = self.commits
         for n in (1, 2, 3):
-            self.gh.views[PRS[n]] = dict(view, state="MERGED", mergedAt="2027-01-02T09:00:00Z", headRefOid=HEADS[n],
-                                         headRefName=f"feat/5-{n}", baseRefName="epic/f",
-                                         mergeCommit={"oid": MERGES[n]}, url=f"https://github.com/o/r/pull/{PRS[n]}",
-                                         **self.task_view_over.get(n, {}))
+            self.gh.views[PRS[n]] = {**dict(view, state="MERGED", mergedAt="2027-01-02T09:00:00Z", headRefOid=HEADS[n],
+                                              headRefName=f"feat/5-{n}", baseRefName="epic/f",
+                                              mergeCommit={"oid": MERGES[n]},
+                                              url=f"https://github.com/o/r/pull/{PRS[n]}"),
+                                         **self.task_view_over.get(n, {})}
         plan = {"run": "r1", "base": "main", "budget_usd": 10.0,
                 "issues": [{"number": 5, "depends": [], "approver": self.issue_approver, "merge": "script"}]}
         state = {"issues": {"5": {"status": "ready-for-merge", "baseline": lm.baseline(self.fdir)}}}
@@ -246,7 +247,7 @@ class GateTest(unittest.TestCase):
                 path.write_text(path.read_text() + "\nsneaky\n")
                 self.assertRefused(lm.gate(fix.ctx, 5, 40), "tasks/2/0_plan.md does not match plan_hash")
             with self.subTest("1_plan.md edited after the baseline"):
-                with fixture() as other, grant():
+                with fixture() as other:
                     (other.fdir / "1_plan.md").write_text((other.fdir / "1_plan.md").read_text() + "- bin/c.py\n")
                     self.assertRefused(lm.gate(other.ctx, 5, 40), "1_plan.md changed since the baseline")
 
