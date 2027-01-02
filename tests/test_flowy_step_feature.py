@@ -98,6 +98,11 @@ class Sim:
                         "f", cmd["task"], self.load()["tasks"][cmd["task"]]["attempt"], cmd["pr"], obs, iso(0)))
         elif cmd["type"] == "feature-pr":
             self.feature_prs.append(cmd["id"])
+        elif cmd["type"] == "wrapup":  # the helper's result input (once per attempt: a repeat is the same input)
+            self.put({"v": "coord-1", "id": f"wrapup-{cmd['signature']}-{cmd['attempt']}", "type": "state-change",
+                      "feature": "f", "ts": iso(self.disk["clock"]),
+                      "data": {"op": "wrapup", "signature": cmd["signature"], "attempt": cmd["attempt"],
+                               "ok": True, "report": "report.md"}})
         elif cmd["type"] == "notify":
             need = cmd["need"]
             if need["id"] in self.notified:
@@ -226,7 +231,8 @@ class FeatureRunTest(unittest.TestCase):
 
     def test_the_question_the_failure_and_the_pr_round_are_handled(self):
         sim, state = self.finish()
-        self.assertEqual(len(sim.notified), 1)  # one question need, for task 1
+        self.assertEqual(len([n for n in sim.notified if not n.startswith("wrapup-")]), 1)  # one question need, for task 1
+        self.assertEqual(len([n for n in sim.notified if n.startswith("wrapup-")]), 1)  # one wrap-up notice
         self.assertEqual(state["needs"], [])  # answered and closed
         one, two = state["tasks"]["1"], state["tasks"]["2"]
         self.assertEqual(one["attempt"], 2)  # a PR round is a new attempt of the finished flow

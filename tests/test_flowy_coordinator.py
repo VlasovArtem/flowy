@@ -27,6 +27,7 @@ from tests.test_flowy_step_feature import PASS, feature
 
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
+import flowy_cleanup  # noqa: E402
 import flowy_commands  # noqa: E402
 import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
@@ -178,10 +179,12 @@ class Rig:
     def loop(self, hook=None, poll=0.2, configure=None, pr_poll=None, need=None):
         ctx = flowy_commands.Context(self.fdir, self.world, lambda fdir, n, action, flow: {"argv": ["agent"], "cwd": str(fdir)},
                                      self.clock.now, self.lines.append)
-        return C.Loop(self.fdir, ctx, clock=self.clock.now, sleep=self.clock.sleep, poll=poll, hook=hook,
+        loop = C.Loop(self.fdir, ctx, clock=self.clock.now, sleep=self.clock.sleep, poll=poll, hook=hook,
                       inspect=lambda folder: (False, "gone"),
                       configure=configure or (lambda fdir, plan: dict(self.config)), pr_poll=pr_poll, need=need,
                       stamp=self.clock.stamp)
+        loop.ctx.wrapup = False  # World.start cannot answer a wrap-up helper
+        return loop
 
     def state(self):
         return flowy_store.load(self.fdir)
@@ -943,6 +946,31 @@ class LoopNeedTest(LoopCase):
                     self.assertIn("rerun lint", plan.read_text())
 
 
+class DeferWorld(World):
+    """A world whose close-session helper stays in flight for `delay` reaps; the others exit at once."""
+
+    def __init__(self, fdir, delay=2):
+        super().__init__(fdir)
+        self.delay, self.closing = delay, []
+
+    def start(self, argv, cwd=None, log=None):
+        name = flowy_commands.helper_of(argv)
+        if name is None:
+            return super().start(argv, cwd, log)
+        self.started.append([str(a) for a in argv])
+        if name == "close-session":
+            self.closing.append([self.delay])
+
+    def in_flight(self, name=None):
+        return len(self.closing) if name in (None, "close-session") else 0
+
+    def reap(self):
+        for helper in list(self.closing):
+            helper[0] -= 1
+            if helper[0] <= 0:
+                self.closing.remove(helper)
+
+
 class LoopExitTest(LoopCase):
     def test_it_exits_at_once_when_nothing_is_open_no_timer_is_set_and_the_inbox_is_empty(self):
         rig = self.rig()
@@ -976,6 +1004,25 @@ class LoopExitTest(LoopCase):
         self.assertEqual(rig.world.stops, ["sc-start-s1.0"])
         self.assertEqual((state["coordinator"]["timers"], state["tasks"]["1"]["flow"]["step"]), ([], "done"))
         self.assertGreaterEqual(len(rig.clock.sleeps), 3)
+
+    def test_a_deferred_helper_keeps_the_loop_until_it_starts(self):
+        rig = self.rig()
+        rig.world = DeferWorld(rig.fdir, delay=2)
+        loop = rig.loop()
+        state = rig.state()
+        commands = [{"id": "i.c0", "type": "cleanup", "task": "1", "what": "session"},
+                    {"id": "i.c1", "type": "cleanup", "task": "1", "what": "merged"}]
+        settings = flowy_cleanup.Settings(auto=True)
+        with mock.patch.object(flowy_cleanup, "load_settings", autospec=True, return_value=settings), \
+                mock.patch.object(flowy_actions, "agterm_inside", return_value=True):
+            flowy_commands.run_all(commands, loop.ctx, state)
+            self.assertEqual([flowy_commands.helper_of(a) for a in rig.world.started], ["close-session"])
+            self.assertIn("cleanup", loop.ctx.deferred)  # the close-session helper runs: the pass waits
+            self.assertEqual(loop.work(), None)
+        self.assertEqual([flowy_commands.helper_of(a) for a in rig.world.started], ["close-session", "cleanup"])
+        self.assertEqual(loop.ctx.deferred, {})
+        self.assertEqual(rig.world.closing, [])
+        self.assertGreaterEqual(len(rig.clock.sleeps), 2)  # it stayed while the close-session helper ran
 
 
 class LoopRejectTest(LoopCase):
@@ -1145,7 +1192,7 @@ class RealCase(unittest.TestCase):
 
     def env(self, script, **extra):
         return dict(os.environ, FLOWY_RUNTIME="harness", FLOWY_TEST="1", FLOWY_COORDINATOR_AGENT=str(script), FLOWY_BIN=str(BIN),
-                    FLOWY_EXEC_GRACE="0.2", FLOWY_PR_POLL="off", FLOWY_NEED="off", **extra)
+                    FLOWY_EXEC_GRACE="0.2", FLOWY_PR_POLL="off", FLOWY_NEED="off", FLOWY_WRAPUP="off", **extra)
 
     def start(self, script, **extra):
         proc = subprocess.Popen([sys.executable, "-I", COORD, str(self.fdir), "--poll", "0.02"],

@@ -17,6 +17,8 @@ from tests.state_helper import write_state
 sys.path.insert(0, str(BIN))
 import flowy_commands  # noqa: E402
 import flowy_actions  # noqa: E402
+import flowy_cleanup  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_feature_pr_state  # noqa: E402
 import flowy_inbox  # noqa: E402
@@ -632,6 +634,180 @@ class BackgroundCommandTest(CommandsCase):
                     self.assertEqual(new["needs"][0]["id"], "stop-1-a1")
                     self.assertTrue(helpers[0][6].startswith("task 1 blocked: "))
 
+    def test_a_merged_cleanup_starts_the_helper_only_with_cleanup_auto(self):
+        cmd = {"id": "i.c7", "type": "cleanup", "task": "1", "what": "merged"}
+        load = "load_settings"
+        with self.subTest("auto false"), mock.patch.object(flowy_cleanup, load, autospec=True,
+                                                           return_value=flowy_cleanup.Settings(auto=False)):
+            flowy_commands.run(cmd, self.ctx, state())
+            flowy_commands.start_pending_helpers(self.ctx)
+            self.assertEqual((self.runner.started, self.ctx.deferred, self.lines), ([], {}, []))
+        with self.subTest("config error"), mock.patch.object(flowy_cleanup, load, autospec=True,
+                                                             side_effect=flowy_config.ConfigError("bad")):
+            flowy_commands.run(cmd, self.ctx, state())
+            flowy_commands.start_pending_helpers(self.ctx)
+            self.assertEqual((self.runner.started, self.ctx.deferred, len(self.lines)), ([], {}, 1))
+        self.lines.clear()
+        settings = flowy_cleanup.Settings(auto=True)
+        for blocker in ("close-session", "cleanup"):
+            with self.subTest(blocker), mock.patch.object(flowy_cleanup, load, autospec=True, return_value=settings):
+                busy = [blocker]
+                self.runner.in_flight = lambda name=None: sum(1 for b in busy if name in (None, b))
+                flowy_commands.run(cmd, self.ctx, state())
+                self.assertEqual(self.runner.started, [])  # the handler itself starts nothing
+                self.assertEqual(list(self.ctx.deferred), ["cleanup"])
+                flowy_commands.start_pending_helpers(self.ctx)
+                self.assertEqual(self.runner.started, [])  # a blocker is in flight
+                busy.clear()
+                flowy_commands.start_pending_helpers(self.ctx)
+                flowy_commands.start_pending_helpers(self.ctx)
+                self.assertEqual([(s["argv"], s["cwd"]) for s in self.runner.started],
+                                 [(HELPER + ["cleanup", str(self.fdir)], str(self.fdir))])
+                self.assertEqual(self.ctx.deferred, {})
+                self.runner.started.clear()
+        self.assertEqual(self.lines, [])
+
+    def test_the_cleanup_helper_runs_cleanup_auto_without_agent_variables(self):
+        agent = dict.fromkeys(flowy_cleanup.AGENT_VARS, "1")
+        env = dict(os.environ, GH_TOKEN="tok", **agent)
+        before = dict(env)
+        argv = [sys.executable, str(BIN / "flowy-state"), str(self.fdir), "cleanup", "--auto", "--budget", "300"]
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(flowy_commands, "run_group", autospec=True, return_value=(0, "done\n", "")) as rg, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(flowy_commands.main(["cleanup", str(self.fdir)]), 0)
+            [call] = rg.call_args_list
+            self.assertEqual([str(a) for a in call.args[0]], argv)
+            passed = call.kwargs["env"]
+            self.assertTrue(set(flowy_cleanup.AGENT_VARS).isdisjoint(passed))
+            self.assertEqual(passed.get("GH_TOKEN"), "tok")
+            self.assertEqual(dict(os.environ), before)
+            err = io.StringIO()
+            with mock.patch.object(flowy_commands, "run_group", autospec=True, return_value=(1, "", "a\nboom\n")), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(flowy_commands.main(["cleanup", str(self.fdir)]), 1)
+            self.assertEqual(len(err.getvalue().splitlines()), 1)
+            self.assertIn("boom", err.getvalue())
+
+    def test_a_wrapup_waits_for_the_feature_pr_helper(self):
+        sig = "0123456789abcdef"
+        cmd = {"id": "i.c8", "type": "wrapup", "task": "1", "signature": sig, "attempt": 1}
+        busy = ["feature-pr"]
+        self.runner.in_flight = lambda name=None: sum(1 for b in busy if name in (None, b))
+        flowy_commands.run(cmd, self.ctx, state())
+        self.assertEqual((self.runner.started, list(self.ctx.deferred)), ([], ["wrapup"]))
+        flowy_commands.start_pending_helpers(self.ctx)
+        self.assertEqual(self.runner.started, [])
+        busy.clear()
+        flowy_commands.start_pending_helpers(self.ctx)
+        flowy_commands.start_pending_helpers(self.ctx)
+        self.assertEqual([s["argv"] for s in self.runner.started], [HELPER + ["wrapup", str(self.fdir), sig, "1"]])
+        self.assertEqual(self.ctx.deferred, {})
+        self.runner.started.clear()
+        self.lines.clear()
+        for bad in ({"signature": "xyz"}, {"signature": sig.upper()}, {"attempt": 0}, {"attempt": "1"}, {"attempt": True}):
+            with self.subTest(bad):
+                flowy_commands.run(dict(cmd, **bad), self.ctx, state())
+                flowy_commands.start_pending_helpers(self.ctx)
+        self.assertEqual((self.runner.started, self.ctx.deferred, len(self.lines)), ([], {}, 5))
+
+    def busy(self, *names):
+        running = list(names)
+        self.runner.in_flight = lambda name=None: sum(1 for b in running if name in (None, b))
+        return running
+
+    def test_a_running_or_deferred_wrapup_holds_the_feature_pr_and_the_cleanup(self):
+        sig = "0123456789abcdef"
+        flowy_commands.run({"id": "i.w", "type": "wrapup", "task": "1", "signature": sig, "attempt": 1},
+                           self.ctx, state())
+        flowy_commands.run({"id": "i.p", "type": "feature-pr", "task": "1"}, self.ctx, state())
+        self.assertEqual((self.runner.started, self.ctx.pr_pending is not None), ([], True))
+        running = self.busy("wrapup")
+        self.ctx.deferred.clear()
+        flowy_commands.start_pending_feature_pr(self.ctx)
+        with mock.patch.object(flowy_cleanup, "load_settings", autospec=True,
+                               return_value=flowy_cleanup.Settings(auto=True)):
+            flowy_commands.run({"id": "i.c", "type": "cleanup", "task": "1", "what": "merged"}, self.ctx, state())
+        flowy_commands.start_pending_helpers(self.ctx)
+        self.assertEqual((self.runner.started, list(self.ctx.deferred)), ([], ["cleanup"]))
+        running.clear()
+        flowy_commands.start_pending_feature_pr(self.ctx)
+        flowy_commands.start_pending_helpers(self.ctx)
+        self.assertEqual([s["argv"][3] for s in self.runner.started], ["feature-pr", "cleanup"])
+
+    def test_a_deferred_wrapup_the_state_no_longer_wants_is_dropped(self):
+        sig = flowy_step._wrapup_signature({"tasks": {"1": {"stage": "merged", "pr": 41}}})
+        record = {"signature": sig, "attempts": 2, "status": "running"}
+
+        def wanted(**over):
+            base = {"feature": "f", "tasks": {"1": {"stage": "merged", "pr": 41}}, "coordinator": {"wrapup": record}}
+            return dict(base, **over)
+        cases = (("held", wanted(approval_required=True), False),
+                 ("a task was added", wanted(tasks={"1": {"stage": "merged", "pr": 41}, "2": {"stage": "todo"}}), False),
+                 ("another attempt", wanted(coordinator={"wrapup": dict(record, attempts=3)}), False),
+                 ("dropped", wanted(coordinator={"wrapup": dict(record, status="dropped")}), False),
+                 ("still wanted", wanted(), True))
+        for name, st, starts in cases:
+            with self.subTest(name):
+                self.runner.started.clear()
+                self.ctx.deferred.clear()
+                flowy_commands.run({"id": "i.w", "type": "wrapup", "task": "1", "signature": sig, "attempt": 2},
+                                   self.ctx, st)
+                flowy_commands.start_pending_helpers(self.ctx, st)
+                self.assertEqual(([s["argv"][3:] for s in self.runner.started], self.ctx.deferred),
+                                 ([["wrapup", str(self.fdir), sig, "2"]] if starts else [], {}))
+
+    def test_a_wrapup_notice_carries_a_stable_delivery_key_and_the_sender_sends_it_once(self):
+        cmd = {"id": "x.c9", "type": "notify", "task": "1", "title": "f: wrap-up done",
+               "need": {"id": "wrapup-0123456789abcdef", "text": "done"}}
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_NOTIFY"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            flowy_commands.run(cmd, self.ctx, state())
+            flowy_commands.run(cmd, self.ctx, state())  # a replay after a crash before the helper ran
+        key = flowy_commands.delivery_key(cmd)
+        self.assertEqual([s["argv"][4:] for s in self.runner.started],
+                         [[str(self.fdir), "f: wrap-up done", "done", key]] * 2)
+        argv = ["notify", str(self.fdir), "f: wrap-up done", "done", key]
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(flowy_notify, "runtime", autospec=True, return_value="harness"), \
+                mock.patch.object(flowy_notify, "_desktop", autospec=True, return_value="osascript exit 1") as send, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(flowy_commands.main(argv), 0)  # the notifier reports a failure: no marker
+        self.assertIn("not sent: osascript exit 1", out.getvalue())
+        self.assertFalse((self.fdir / ".run" / f"notified-{key}").exists())
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(flowy_notify, "runtime", autospec=True, return_value="harness"), \
+                mock.patch.object(flowy_notify, "_desktop", autospec=True, return_value=None) as send, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(flowy_commands.main(argv), 0)
+            self.assertEqual(flowy_commands.main(argv), 0)
+        send.assert_called_once_with("f: wrap-up done", "done")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(flowy_commands.main(argv[:4] + ["../x"]), 2)
+
+    def test_two_senders_of_one_key_send_once(self):
+        import threading
+        key = "0123456789abcdef"
+        calls = []
+
+        def slow(title, body):
+            calls.append(title)
+            threading.Event().wait(0.2)  # the second sender starts while the first still sends
+            return None
+        env = {k: v for k, v in os.environ.items() if k != "FLOWY_NOTIFY"}
+        results = []
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(flowy_notify, "runtime", autospec=True, return_value="harness"), \
+                mock.patch.object(flowy_notify, "_desktop", side_effect=slow):
+            threads = [threading.Thread(target=lambda: results.append(
+                flowy_commands.send_once(str(self.fdir), "t", "b", key))) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual((len(calls), sorted(results)), (1, ["already sent", "sent"]))
+
 
 def view(**over):
     base = {"state": "OPEN", "mergedAt": None, "headRefOid": "h1", "updatedAt": "2026-12-27T10:00:00Z",
@@ -866,6 +1042,21 @@ class FeaturePrTest(CommandsCase):
         called = []
         self.assertIn("skip", flowy_commands.feature_pr(self.fdir, run=lambda a, t: called.append(a)))
         self.assertEqual(called, [])
+
+    def test_feature_pr_runs_of_one_feature_never_overlap(self):
+        import fcntl
+        write_state(self.fdir, {"feature": "f", "branch": "b", "github_repo": "o/r", "tasks": {"1": {"stage": "todo"}}})
+        called = []
+        fd = os.open(flowy_commands.feature_pr_lock(self.fdir), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # another helper (maybe of an earlier coordinator) runs
+            with self.assertRaises(flowy_commands.PollError) as caught:
+                flowy_commands.feature_pr(self.fdir, run=lambda a, t: called.append(a), wait=0.3)
+            self.assertIn("lock", str(caught.exception))
+        finally:
+            os.close(fd)
+        self.assertEqual(called, [])
+        self.assertIn("skip", flowy_commands.feature_pr(self.fdir, run=lambda a, t: called.append(a), wait=0.3))
 
     def test_a_failure_or_a_timeout_raises_and_changes_no_state(self):
         before = (self.fdir / "state.json").read_text()  # raw-state-ok

@@ -29,7 +29,13 @@ reports through the inbox). Tests pass a fake runner.
             forget it; the helper closes the companions of wrappers that are gone and the task session once none of
             its actions is alive (a failed close is a line in the task's tick.log; a session that is gone is a no-op).
             Outside agterm it does nothing. `what: worktree` is not implemented yet (task 10): one line in the log.
-            It never raises and never blocks.
+            `what: merged`: with `cleanup.auto` true, run `flowy-state <feature> cleanup --auto` in a background helper
+            (`flowy_commands.py cleanup <feature dir>`, whose child has no agent-session variables) once no
+            `close-session` or `cleanup` helper runs; with `cleanup.auto` false nothing starts. It never raises and
+            never blocks.
+  wrapup    `flowy_commands.py wrapup <feature dir> <signature> <attempt>` (bin/flowy_wrapup.py): the model-free
+            end of a feature whose tasks are all merged; it waits for the `feature-pr`, `cleanup` and `close-session`
+            helpers and writes one `wrapup` state-change input.
 
 An unknown command type is logged and dropped as well. A command that raises is logged and counts as run. Standard library only."""
 import hashlib
@@ -42,6 +48,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 BIN = pathlib.Path(__file__).resolve().parent
@@ -58,7 +65,7 @@ EXEC = BIN / "flowy-exec"
 
 
 def helper_of(argv):
-    """`poll-pr`, `feature-pr`, `close-session`, `need-session` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
+    """`poll-pr`, `feature-pr`, `close-session`, `need-session`, `cleanup`, `wrapup` or `notify` when argv starts a helper of this file (`python -I flowy_commands.py <name> ...`)."""
     argv = [str(a) for a in argv]
     return argv[3] if len(argv) > 3 and argv[2].endswith("flowy_commands.py") else None
 
@@ -222,6 +229,8 @@ class Context:
         self._log = log
         self.pr_signature = None
         self.pr_pending = None
+        self.deferred = {}  # helper name -> (log, argv tail): started by `start_pending_helpers` once nothing blocks it
+        self.wrapup = True
 
     def log(self, text):
         line = f"{self.now()} flowy-coordinator: {flowy_events.one_line(text)}"
@@ -326,12 +335,51 @@ def notify(cmd, ctx, state):
     need = need if isinstance(need, dict) else {}
     ctx.log(f"notify {need.get('id')}: {need.get('text')}")
     if isinstance(need.get("id"), str) and os.environ.get("FLOWY_NOTIFY") != "off":
-        title = f"{state.get('feature')} needs you"
+        title = cmd.get("title") or f"{state.get('feature')} needs you"
         body = str(need.get("text") or need["id"])[:200]
+        # a wrap-up notice carries a delivery key: the detached sender sends it once, also when a replayed outbox
+        # (after a crash) starts the helper again
+        key = [delivery_key(cmd)] if str(need["id"]).startswith("wrapup-") else []
         try:
-            start_helper(ctx, ctx.fdir / "notify.log", "notify", str(ctx.fdir), title, body)
+            start_helper(ctx, ctx.fdir / "notify.log", "notify", str(ctx.fdir), title, body, *key)
         except OSError as exc:
             ctx.log(f"notify {cmd.get('id')}: cannot start the helper: {exc}")
+
+
+def delivery_key(cmd):
+    """The stable key of one notification: the same for a command replayed from the saved outbox."""
+    return hashlib.sha1(str(cmd.get("id")).encode()).hexdigest()[:16]
+
+
+def send_once(fdir, title, body, key):
+    """The notify helper with a delivery key: send unless `.run/notified-<key>` says it was sent, and write that
+    marker only after the notifier confirmed the send (a failed or interrupted send is sent again by a replay).
+    The check, the send and the marker are done under an flock on `.run/notified-<key>.lock`, so two helpers of
+    one key (a replayed outbox while the first still runs) never both send."""
+    import fcntl
+    import flowy_notify
+    fdir = pathlib.Path(fdir)
+    run_dir = fdir / ".run"
+    marker = run_dir / f"notified-{key}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(run_dir / f"notified-{key}.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if marker.exists():
+            return "already sent"
+        if os.environ.get("FLOWY_NOTIFY") == "off":
+            return "not sent: FLOWY_NOTIFY is off"
+        deliver = flowy_notify._agterm if flowy_notify.runtime(fdir) == "agterm" else flowy_notify._desktop
+        why = deliver(title, body)
+        if why:
+            return f"not sent: {flowy_events.one_line(why)}"
+        try:
+            marker.touch()
+        except OSError as exc:
+            return f"sent (marker not written: {flowy_events.one_line(exc)})"
+        return "sent"
+    finally:
+        os.close(fd)  # releases the lock
 
 
 class PollError(Exception):
@@ -529,12 +577,46 @@ def run_group(argv, timeout, env=None, cwd=None):
         return p.returncode, out, err
 
 
-def feature_pr(fdir, run=None):
+FEATURE_PR_LOCK_WAIT = 600  # seconds a feature-pr run waits for another one of the same feature
+
+
+def feature_pr(fdir, run=None, wait=None):
     """Run bin/flowy-feature-pr for the feature when the tasks call for it (flowy_feature_pr_state.needs_run).
     Returns its last output line; raises PollError on a failure or a timeout. The script is the one that
-    `flowy-state sync` runs; this helper only adds the process, the time limit and the log line."""
-    import flowy_feature_pr_state
+    `flowy-state sync` runs; this helper only adds the process, the time limit and the log line.
+    Runs of one feature never overlap, also across coordinator lifetimes (a helper outlives its coordinator): each
+    holds an flock on `feature_pr_lock(fdir)` and reads the state only once it has the lock."""
+    import fcntl
     fdir = pathlib.Path(fdir)
+    try:
+        fd = os.open(feature_pr_lock(fdir), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise PollError(f"the feature-pr lock cannot be opened: {exc}") from None
+    try:
+        deadline = time.monotonic() + (FEATURE_PR_LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise PollError("another feature-pr run of this feature still holds its lock") from None
+                threading.Event().wait(0.2)  # pause between lock tries
+        return _feature_pr_locked(fdir, run)
+    finally:
+        os.close(fd)  # releases the lock
+
+
+def feature_pr_lock(fdir):
+    """The lock file of the feature-pr runs of one feature: in the temp folder (the feature folder holds only what
+    the state owns), named by the resolved feature path."""
+    import tempfile
+    key = hashlib.sha1(str(pathlib.Path(fdir).resolve()).encode()).hexdigest()[:16]
+    return pathlib.Path(tempfile.gettempdir()) / f"flowy-feature-pr-{key}.lock"
+
+
+def _feature_pr_locked(fdir, run):
+    import flowy_feature_pr_state
     try:
         state = flowy_statefile.load(fdir)
         wanted = flowy_feature_pr_state.needs_run(state)
@@ -560,6 +642,23 @@ def feature_pr(fdir, run=None):
     return lines[-1] if lines else "FEATURE-PR-OK"
 
 
+def cleanup_helper(fdir):
+    """`flowy-state <feature> cleanup --auto` as a child without the agent-session variables (only this child loses them)."""
+    import flowy_cleanup
+    env = {k: v for k, v in os.environ.items() if k not in flowy_cleanup.AGENT_VARS}
+    try:
+        code, out, err = run_group([sys.executable, str(BIN / "flowy-state"), str(fdir), "cleanup", "--auto", "--budget", "300"],
+                                   600, env=env)
+    except subprocess.TimeoutExpired:
+        raise PollError("cleanup timed out after 600s") from None
+    except OSError as exc:
+        raise PollError(f"cleanup cannot run: {exc}") from None
+    if code != 0:
+        last = ((err or "").strip().splitlines() or (out or "").strip().splitlines() or [f"exit {code}"])[-1]
+        raise PollError(f"cleanup failed: {last}")
+    return "cleaned"
+
+
 def main(argv):
     """`poll-pr <feature dir> <task> <pr>`, `feature-pr <feature dir>` or `notify <feature dir> <title> <body>`. Exit 0 done, 1 failed (one line on stderr;
     the state is unchanged and the next poll retries), 2 bad arguments."""
@@ -568,6 +667,11 @@ def main(argv):
             what = poll(argv[1], argv[2], int(argv[3]), make_gh(argv[1]))
         elif len(argv) == 2 and argv[0] == "feature-pr":
             what = feature_pr(argv[1])
+        elif len(argv) == 2 and argv[0] == "cleanup":
+            what = cleanup_helper(argv[1])
+        elif len(argv) == 4 and argv[0] == "wrapup" and re.fullmatch(r"[0-9a-f]{16}", argv[2]) and argv[3].isdigit():
+            import flowy_wrapup
+            return flowy_wrapup.main(argv[1:])
         elif len(argv) == 3 and argv[0] == "close-session" and NAME_RE.fullmatch(argv[2]):
             try:
                 close_session_helper(argv[1], argv[2])
@@ -581,15 +685,18 @@ def main(argv):
                 what = flowy_need.run(argv[1], argv[2], argv[3], argv[4], int(argv[5]), run=run_group)
             except Exception as exc:  # noqa: BLE001  (the helper never raises into the runner)
                 what = f"not run: {type(exc).__name__}: {flowy_events.one_line(exc)}"
-        elif len(argv) == 4 and argv[0] == "notify":
+        elif len(argv) in (4, 5) and argv[0] == "notify" and (len(argv) == 4 or re.fullmatch(r"[0-9a-f]{16}", argv[4])):
             import flowy_notify
             try:
-                flowy_notify.send(pathlib.Path(argv[1]), [(argv[2], argv[3])])
-                what = "sent"
+                if len(argv) == 5:
+                    what = send_once(argv[1], argv[2], argv[3], argv[4])
+                else:
+                    flowy_notify.send(pathlib.Path(argv[1]), [(argv[2], argv[3])])
+                    what = "sent"
             except (Exception, SystemExit) as exc:  # noqa: BLE001  (a bad workspace config exits; never fail the helper)
                 what = f"not sent: {type(exc).__name__}: {flowy_events.one_line(exc)}"
         else:
-            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body>",
+            print("usage: flowy_commands.py poll-pr <feature dir> <task> <pr> | feature-pr <feature dir> | close-session <feature dir> <task> | cleanup <feature dir> | wrapup <feature dir> <signature> <attempt> | need-session <feature dir> <task> <need> <since> <timeout> | notify <feature dir> <title> <body> [<key>]",
                   file=sys.stderr)
             return 2
     except PollError as exc:
@@ -641,6 +748,10 @@ def in_flight(ctx, name):
     return count(name) if callable(count) else 0
 
 
+def wrapup_busy(ctx):
+    return bool(in_flight(ctx, "wrapup") or "wrapup" in ctx.deferred)
+
+
 def start_feature_pr(ctx, signature, label):
     ctx.pr_signature = signature
     try:
@@ -656,13 +767,16 @@ def feature_pr_command(cmd, ctx, state):
         if sig != ctx.pr_signature:
             ctx.pr_pending = sig  # a duplicate never cancels a request that is already owed
         return
+    if wrapup_busy(ctx):  # the wrap-up makes the feature PR itself: this run waits for it
+        ctx.pr_pending = sig
+        return
     ctx.pr_pending = None
     start_feature_pr(ctx, sig, cmd.get("id"))
 
 
 def start_pending_feature_pr(ctx, state=None):
     """Start the feature-pr request that waited for the running helper; the signature is the state at launch."""
-    if ctx.pr_pending is None or in_flight(ctx, "feature-pr"):
+    if ctx.pr_pending is None or in_flight(ctx, "feature-pr") or wrapup_busy(ctx):
         return
     sig, ctx.pr_pending = ctx.pr_pending, None
     if state is not None:
@@ -673,12 +787,23 @@ def start_pending_feature_pr(ctx, state=None):
 
 def cleanup(cmd, ctx, state):
     """`what: session`: close the task's agterm sessions in a background helper (Popen and forget; nothing waits for
-    agtermctl). Outside agterm there is nothing to close. `worktree` is only logged: worktrees are removed by
-    `flowy-state cleanup`, never by the coordinator."""
+    agtermctl). Outside agterm there is nothing to close. `merged` (with `cleanup.auto`) runs `flowy-state cleanup
+    --auto` in a helper. `worktree` is only logged: worktrees are removed by that pass, not by this command."""
     n = str(cmd.get("task"))
     if cmd.get("what") == "worktree":
         ctx.log(f"cleanup {cmd.get('id')}: worktrees are removed by `flowy-state <feature> cleanup` "
-                "(the board's pass), never by the coordinator")
+                "(the board's pass, or the coordinator's helper with cleanup.auto)")
+        return
+    if cmd.get("what") == "merged":
+        import flowy_cleanup
+        import flowy_config
+        try:
+            settings = flowy_cleanup.load_settings(ctx.fdir)
+        except flowy_config.ConfigError as exc:
+            ctx.log(f"cleanup {cmd.get('id')}: settings cannot be read, skipped: {exc}")
+            return
+        if settings.auto:
+            defer(ctx, "cleanup", ctx.fdir / "cleanup-helper.log", "cleanup", str(ctx.fdir))
         return
     if cmd.get("what") != "session":
         ctx.log(f"cleanup {cmd.get('id')}: {cmd.get('what')} is not implemented yet, dropped")
@@ -704,6 +829,55 @@ def close_session_helper(fdir, n):
         flowy_actions.task_close_wait(fdir, n, fdir / "tasks" / n, flowy_actions.session_log(fdir, n, "flowy-coordinator"))
 
 
+BLOCKERS = {"cleanup": ("cleanup", "close-session", "wrapup"), "wrapup": ("wrapup", "feature-pr", "close-session", "cleanup")}
+
+
+def wrapup_current(state, sig, attempt):
+    """True while the state still wants this wrap-up attempt: its record is running for that signature and attempt,
+    every live task is merged with that signature and the plan approval is not missing. A state with no record
+    (none was stored yet) does not stop it."""
+    import flowy_step
+    coord = state.get("coordinator") if isinstance(state.get("coordinator"), dict) else {}
+    record = coord.get("wrapup")
+    if record is None:
+        return True
+    return (isinstance(record, dict) and record.get("signature") == sig and str(record.get("attempts")) == str(attempt)
+            and record.get("status") == "running" and flowy_step._wrapup_signature(state) == sig
+            and not flowy_step.held(state))
+
+
+def defer(ctx, name, log, *args):
+    """Store a helper to start later: a `close-session` started later in the same outbox run is then always seen."""
+    ctx.deferred[name] = (log, args)
+
+
+def start_pending_helpers(ctx, state=None):
+    """Start each deferred helper none of whose blockers is in flight, and forget it. A deferred wrap-up is dropped
+    while the plan approval is missing (the step starts a new one after the approval)."""
+    if state is not None and "wrapup" in ctx.deferred and not wrapup_current(state, *ctx.deferred["wrapup"][1][2:4]):
+        del ctx.deferred["wrapup"]
+    for name in list(ctx.deferred):
+        if any(in_flight(ctx, blocker) for blocker in BLOCKERS[name]):
+            continue
+        log, args = ctx.deferred.pop(name)
+        try:
+            start_helper(ctx, log, *args)
+        except OSError as exc:
+            ctx.log(f"{name}: cannot start the helper: {exc}")
+
+
+def wrapup(cmd, ctx, state):
+    sig, attempt = cmd.get("signature"), cmd.get("attempt")
+    if not (isinstance(sig, str) and re.fullmatch(r"[0-9a-f]{16}", sig) and type(attempt) is int and attempt >= 1):
+        ctx.log(f"wrapup {cmd.get('id')}: needs a signature and an attempt, skipped")
+        return
+    if not ctx.wrapup:  # loop tests and FLOWY_WRAPUP=off: no helper, no git
+        import flowy_wrapup
+        flowy_wrapup.result_input(ctx.fdir, sig, attempt, True, "", "")
+        return
+    defer(ctx, "wrapup", ctx.fdir / "wrapup.log", "wrapup", str(ctx.fdir), sig, str(attempt))
+
+
 def not_yet(what):
     def handler(cmd, ctx, state):
         ctx.log(f"{what} {cmd.get('id')}: not implemented yet, dropped")
@@ -711,7 +885,8 @@ def not_yet(what):
 
 
 HANDLERS = {"launch": launch, "stop": stop, "outcome": outcome, "notify": notify,
-            "poll-pr": poll_pr, "need-session": need_session, "feature-pr": feature_pr_command, "cleanup": cleanup}
+            "poll-pr": poll_pr, "need-session": need_session, "feature-pr": feature_pr_command, "cleanup": cleanup,
+            "wrapup": wrapup}
 
 
 def run(cmd, ctx, state):

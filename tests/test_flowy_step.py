@@ -401,6 +401,7 @@ class StopTest(unittest.TestCase):
             with self.subTest(name):
                 kept = deepcopy(refused)
                 new, commands = step(refused, change("sc-3", op="pause", task="1"), NOW)
+                commands = [c for c in commands if c["type"] != "wrapup"]
                 self.assertEqual([(c["type"], c["ok"]) for c in commands], [("outcome", False)])
                 self.assertTrue(commands[0]["reason"])
                 self.assertEqual(new["tasks"], kept["tasks"])
@@ -504,6 +505,28 @@ class CleanupEmissionTest(unittest.TestCase):
                 new, commands = ending(state)
                 self.assertEqual(self.cleanups(commands), [("cleanup", "1", "session")])
                 self.assertEqual(len([c for c in new["coordinator"]["outbox"] if c["type"] == "cleanup"]), 1)
+
+    def test_a_pr_poll_timer_emits_a_merged_cleanup_while_one_is_owed(self):
+        def polled(task1, **extra):
+            state = feature_state({1: dict({"pr": 41, "attempt": 1}, **task1),
+                                   2: {"pr": 44, "attempt": 1, "stage": "pr-review"}}, **extra)
+            state["coordinator"]["pr_poll"] = 120
+            armed, _ = step(state, change("sc-1", op="sync"), NOW)
+            [event] = [e for e in due_inputs(armed, at(120)) if e["data"]["kind"] == "pr-poll"]
+            return step(armed, event, at(120))[1]
+
+        def merged(commands):
+            return [(c["task"], c["what"]) for c in commands if c["type"] == "cleanup" and c["what"] == "merged"]
+
+        for name, task1, want in (("missing", {"stage": "merged"}, [("1", "merged")]),
+                                  ("pending", {"stage": "merged", "cleanup": {"status": "pending"}}, [("1", "merged")]),
+                                  ("blocked", {"stage": "merged", "cleanup": {"status": "blocked"}}, [("1", "merged")]),
+                                  ("released", {"stage": "released"}, [("1", "merged")]),
+                                  ("done", {"stage": "merged", "cleanup": {"status": "done"}}, []),
+                                  ("off", {"stage": "merged", "cleanup": {"status": "off"}}, []),
+                                  ("closed", {"stage": "closed"}, [])):
+            with self.subTest(name):
+                self.assertEqual(merged(polled(task1)), want)
 
     def test_a_task_that_is_terminal_already_emits_none(self):
         state, _ = started()
@@ -992,7 +1015,8 @@ def pr_state(id_, state="open", ci="pending", unresolved=0, head="abc", pr=44, *
 class PrStateTest(unittest.TestCase):
     def test_a_merged_pull_request_merges_the_task(self):
         new, commands = step(done_state(), pr_state("pr-1-44-aa", "merged", "passed"), NOW)
-        self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["updated"], [(c["type"], c["what"]) for c in commands]),
+        self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["updated"],
+                          [(c["type"], c["what"]) for c in commands if c["type"] != "wrapup"]),
                          ("merged", NOW, [("cleanup", "session")]))
         self.assertEqual(new["tasks"]["1"]["pr_state"],
                          {"head": "abc", "state": "merged", "ci": "passed", "unresolved": 0})
@@ -1002,8 +1026,9 @@ class PrStateTest(unittest.TestCase):
         state["tasks"]["1"]["pr"] = 44
         new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
         self.assertEqual((stage_of(new, 1), flow_of(new)["step"], flow_of(new)["open"]), ("merged", "done", []))
-        self.assertEqual([(c["type"], c.get("action")) for c in commands], [("stop", "req-1.0"), ("cleanup", None)])
-        self.assertEqual(new["coordinator"]["timers"], [])
+        self.assertEqual([(c["type"], c.get("action")) for c in commands if c["type"] != "wrapup"],
+                         [("stop", "req-1.0"), ("cleanup", None)])
+        self.assertEqual([t for t in new["coordinator"]["timers"] if t["kind"] != "wrapup"], [])
 
     def test_a_merge_starts_a_dependent_task(self):
         state = feature_state({1: {"pr": 44, "attempt": 1, "stage": "pr-review",
@@ -1017,8 +1042,10 @@ class PrStateTest(unittest.TestCase):
         state = done_state()
         state.update(branch="feature/x", github_repo="o/r")
         new, commands = step(state, pr_state("pr-1-44-aa", "merged", "passed"), NOW)
-        self.assertEqual([(c["type"], c["task"]) for c in commands], [("feature-pr", "1"), ("cleanup", "1")])
-        self.assertEqual(new["coordinator"]["outbox"], commands)
+        self.assertEqual([(c["type"], c["task"]) for c in commands if c["type"] != "wrapup"],
+                         [("feature-pr", "1"), ("cleanup", "1")])
+        self.assertEqual([c for c in new["coordinator"]["outbox"] if c["type"] != "wrapup"],
+                         [c for c in commands if c["type"] != "wrapup"])
         for name, extra in (("no feature branch", {"github_repo": "o/r"}), ("no repo", {"branch": "b"}),
                             ("feature released", {"branch": "b", "github_repo": "o/r", "stage": "released"})):
             with self.subTest(name):
@@ -1197,7 +1224,7 @@ class StateChangeTest(unittest.TestCase):
         state = state_with(stage="merged")
         first, commands = step(state, change("sc-1", op="event-done", task="1", event="e-1"), NOW)
         self.assertEqual(first["tasks"]["1"].get("handled"), ["e-1"])
-        self.assertTrue(commands[-1]["ok"])
+        self.assertTrue([c for c in commands if c["type"] == "outcome"][-1]["ok"])
         second, commands = step(first, change("sc-2", op="event-done", task="1", event="e-1"), NOW)
         self.assertEqual(second["tasks"]["1"].get("handled"), ["e-1"])
         self.assertTrue(commands[-1]["ok"])
@@ -2314,6 +2341,245 @@ class PlanFactTest(unittest.TestCase):
                 new, _ = step(given, inp("answer", "a1", action="i.0", k=1, text="yes"), NOW)
                 self.assertEqual(flow_of(new)["step"], "implement")
                 self.assertEqual(new["tasks"]["1"].get("plan_hash"), want)
+
+
+def wrap_task(stage="pr-review", pr=44, n="2", **extra):
+    flow = {"feature": "f", "task": n, "attempt": 1, "step": "done", "open": [], "count": 1, "pr": pr, "config": CONFIG}
+    return dict({"stage": stage, "attempt": 1, "pr": pr, "flow": flow}, **extra)
+
+
+def wrap_state(**top):
+    """Task 1 is merged, task 2 waits for its merge."""
+    return feature_state({1: {"stage": "merged", "attempt": 1, "pr": 41}, 2: wrap_task()}, **top)
+
+
+def last_merge(state=None, id_="pr-2-44-aa", now=NOW):
+    return step(state or wrap_state(), pr_state(id_, "merged", "passed", task="2"), now)
+
+
+def wrapups(commands):
+    return [c for c in commands if c["type"] == "wrapup"]
+
+
+def wrap_timers(state):
+    return [t for t in state["coordinator"]["timers"] if t["kind"] == "wrapup"]
+
+
+def wrap_due(state, now):
+    return [e for e in due_inputs(state, now) if e["data"]["kind"] == "wrapup"]
+
+
+def wrap_result(id_, sig, attempt, ok, **extra):
+    return change(id_, op="wrapup", signature=sig, attempt=attempt, ok=ok, **extra)
+
+
+class WrapupTest(unittest.TestCase):
+    def test_the_last_merge_starts_one_wrapup_after_the_session_cleanup(self):
+        new, commands = last_merge()
+        self.assertEqual([c["type"] for c in commands], ["cleanup", "wrapup"])
+        self.assertEqual([c["what"] for c in commands if c["type"] == "cleanup"], ["session"])
+        [cmd] = wrapups(commands)
+        self.assertRegex(cmd["signature"], r"^[0-9a-f]{16}$")
+        self.assertEqual(cmd["attempt"], 1)
+        self.assertEqual(new["coordinator"]["wrapup"], {"signature": cmd["signature"], "attempts": 1, "status": "running"})
+        self.assertEqual(wrap_timers(new), [{"id": f"wrapup-{cmd['signature']}-1", "kind": "wrapup", "task": cmd["task"],
+                                             "due": at(flowy_step.WRAPUP_TIMEOUT)}])
+        with self.subTest("feature PR wanted"):
+            _, with_pr = last_merge(wrap_state(branch="feature/x", github_repo="o/r"))
+            self.assertEqual([c["type"] for c in with_pr], ["feature-pr", "cleanup", "wrapup"])
+        with self.subTest("a task is still todo"):
+            state = feature_state({1: {"stage": "merged", "attempt": 1, "pr": 41}, 2: wrap_task(), 3: {}})
+            new3, commands3 = last_merge(state)
+            self.assertEqual((wrapups(commands3), "wrapup" in new3["coordinator"], wrap_timers(new3)), ([], False, []))
+        with self.subTest("a replay"):
+            again, more = step(new, pr_state("pr-2-44-aa", "merged", "passed", task="2"), NOW)
+            self.assertEqual((more, again["coordinator"]["wrapup"]), ([], new["coordinator"]["wrapup"]))
+            _, more = poke(new, "sc-poke-2")
+            self.assertEqual(wrapups(more), [])
+        with self.subTest("feature released"):
+            released, commands4 = last_merge(wrap_state(stage="released"))
+            self.assertEqual((wrapups(commands4), "wrapup" in released["coordinator"]), ([], False))
+
+    def test_a_result_ends_retries_or_gives_up_after_five(self):
+        started_, commands = last_merge()
+        self.assertEqual(len(wrapups(commands)), 1)
+        sig = wrapups(commands)[0]["signature"]
+        with self.subTest("ok"):
+            new, out = step(started_, wrap_result("sc-w1", sig, 1, True, report="report.md"), NOW)
+            self.assertEqual(new["coordinator"]["wrapup"]["status"], "done")
+            self.assertEqual(wrap_timers(new), [])
+            [note] = kinds(out, "notify")
+            self.assertTrue(note["title"])
+            self.assertIn("report.md", note["need"]["text"])
+            self.assertEqual(note["need"]["id"], f"wrapup-{sig}")
+        with self.subTest("failed, then retried from its own timer"):
+            failed, out = step(started_, wrap_result("sc-w2", sig, 1, False, reason="x"), NOW)
+            self.assertEqual((failed["coordinator"]["wrapup"]["status"], failed["coordinator"]["wrapup"]["reason"]),
+                             ("waiting", "x"))
+            self.assertEqual([t["due"] for t in wrap_timers(failed)], [at(flowy_step.WRAPUP_RETRY)])
+            self.assertEqual(kinds(out, "notify"), [])
+            self.assertEqual(wrap_due(failed, at(flowy_step.WRAPUP_RETRY - 1)), [])
+            [event] = wrap_due(failed, at(flowy_step.WRAPUP_RETRY))
+            again, out = step(failed, event, at(flowy_step.WRAPUP_RETRY))
+            [cmd] = wrapups(out)
+            self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+            self.assertEqual((again["coordinator"]["wrapup"]["status"], again["coordinator"]["wrapup"]["attempts"]),
+                             ("running", 2))
+        with self.subTest("a timeout counts as a failure"):
+            [event] = wrap_due(started_, at(flowy_step.WRAPUP_TIMEOUT))
+            late, out = step(started_, event, at(flowy_step.WRAPUP_TIMEOUT))
+            self.assertEqual(late["coordinator"]["wrapup"]["status"], "waiting")
+            self.assertIn(str(flowy_step.WRAPUP_TIMEOUT), late["coordinator"]["wrapup"]["reason"])
+            self.assertEqual(len(wrap_timers(late)), 1)
+        with self.subTest("five failures"):
+            state, clock, out = started_, 0, commands
+            for attempt in range(1, flowy_step.WRAPUP_MAX + 1):
+                self.assertEqual([c["attempt"] for c in wrapups(out)], [attempt])
+                state, out = step(state, wrap_result(f"sc-f{attempt}", sig, attempt, False, reason="boom"), at(clock))
+                if attempt < flowy_step.WRAPUP_MAX:
+                    self.assertEqual(state["coordinator"]["wrapup"]["status"], "waiting")
+                    clock += flowy_step.WRAPUP_RETRY
+                    [event] = wrap_due(state, at(clock))
+                    state, out = step(state, event, at(clock))
+            self.assertEqual(state["coordinator"]["wrapup"]["status"], "failed")
+            self.assertEqual(state["coordinator"]["wrapup"]["reason"], "boom")
+            self.assertEqual((wrap_timers(state), wrapups(out)), ([], []))
+            [note] = kinds(out, "notify")
+            self.assertIn("boom", note["need"]["text"])
+        with self.subTest("a stale result"):
+            for bad in (("0" * 16, 1), (sig, 2)):
+                new, out = step(started_, wrap_result("sc-s" + str(bad[1]), *bad, True), NOW)
+                self.assertEqual(new["coordinator"]["wrapup"], started_["coordinator"]["wrapup"])
+                self.assertEqual(wrap_timers(new), wrap_timers(started_))
+                self.assertEqual((kinds(out, "notify"), wrapups(out)), ([], []))
+                self.assertIn("sc-s" + str(bad[1]), new["coordinator"]["seen"])
+                self.assertEqual([c.get("ok") for c in kinds(out, "outcome")], [True])
+
+    def test_a_done_wrapup_is_not_rerun_and_a_later_task_runs_it_again(self):
+        started_, commands = last_merge()
+        self.assertEqual(len(wrapups(commands)), 1)
+        sig = wrapups(commands)[0]["signature"]
+        done, _ = step(started_, wrap_result("sc-w1", sig, 1, True, report="report.md"), NOW)
+        synced, out = step(done, change("sc-sync", op="sync"), at(10))
+        self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+        recovered, out = recover(done, {}, at(20))
+        self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+        self.assertEqual(recovered["coordinator"]["wrapup"], done["coordinator"]["wrapup"])
+        added, out = step(done, change("sc-t3", op="task", task="3", set={"title": "later"}), at(30))
+        self.assertEqual(wrapups(out), [])
+        added["tasks"]["3"].update(wrap_task(n="3", pr=45))
+        added["tasks"]["3"]["stage"] = "pr-review"
+        final, out = step(added, pr_state("pr-3-45-aa", "merged", "passed", pr=45, task="3"), at(40))
+        [cmd] = wrapups(out)
+        self.assertNotEqual(cmd["signature"], sig)
+        self.assertEqual(cmd["attempt"], 1)
+        self.assertEqual(final["coordinator"]["wrapup"],
+                         {"signature": cmd["signature"], "attempts": 1, "status": "running"})
+
+
+
+class WrapupGuardTest(unittest.TestCase):
+    """A wrap-up whose set of merged tasks changed, or whose plan approval is missing again, is dropped; attempts
+    of one signature are never numbered twice."""
+
+    def started(self):
+        new, commands = last_merge()
+        [cmd] = wrapups(commands)
+        return new, cmd["signature"]
+
+    def test_a_task_added_while_a_wrapup_runs_drops_it_and_its_result(self):
+        started_, sig = self.started()
+        added, out = step(started_, change("sc-t3", op="task", task="3", set={"title": "later"}), at(10))
+        self.assertEqual((added["coordinator"]["wrapup"]["status"], wrap_timers(added), wrapups(out)),
+                         ("dropped", [], []))
+        late, out = step(added, wrap_result("sc-w1", sig, 1, True, report="report.md"), at(20))
+        self.assertEqual((kinds(out, "notify"), late["coordinator"]["wrapup"]["status"]), ([], "dropped"))
+
+    def test_an_obsolete_timer_or_result_starts_nothing(self):
+        started_, sig = self.started()
+        failed, _ = step(started_, wrap_result("sc-w1", sig, 1, False, reason="x"), NOW)
+        [event] = wrap_due(failed, at(flowy_step.WRAPUP_RETRY))
+        for name, base in (("waiting timer", failed), ("running result", started_)):
+            with self.subTest(name):
+                changed = deepcopy(base)
+                changed["tasks"]["3"] = {"stage": "implementation", "attempt": 1}  # no step has seen it yet
+                if name == "waiting timer":
+                    new, out = step(changed, event, at(flowy_step.WRAPUP_RETRY))
+                else:
+                    new, out = step(changed, wrap_result("sc-w2", sig, 1, True, report="report.md"), NOW)
+                self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+                self.assertEqual((new["coordinator"]["wrapup"]["status"], wrap_timers(new)), ("dropped", []))
+
+    def test_a_missing_plan_approval_holds_the_wrapup_and_the_approval_restarts_it(self):
+        self.assertIn("wrapup", flowy_step.HELD)
+        held_state, commands = last_merge(wrap_state(approval_required=True))
+        self.assertEqual((wrapups(commands), "wrapup" in held_state["coordinator"]), ([], False))
+        started_, sig = self.started()
+        started_["approval_required"] = True
+        held_, out = poke(started_, "sc-poke-h")
+        self.assertEqual((held_["coordinator"]["wrapup"]["status"], wrap_timers(held_), wrapups(out)),
+                         ("dropped", [], []))
+        held_["plan_approval"] = {"by": "dev"}
+        approved, out = poke(held_, "sc-poke-a")
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+        self.assertEqual(approved["coordinator"]["wrapup"]["status"], "running")
+
+    def test_a_set_that_comes_back_keeps_its_retry_count_and_new_result_ids(self):
+        started_, sig = self.started()
+        failed, _ = step(started_, wrap_result("sc-w1", sig, 1, False, reason="x"), NOW)
+        added, _ = step(failed, change("sc-t3", op="task", task="3", set={"title": "later"}), at(10))
+        added["tasks"]["3"].update(wrap_task(n="3", pr=45))
+        other, out = step(added, pr_state("pr-3-45-aa", "merged", "passed", pr=45, task="3"), at(20))
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["attempt"], other["coordinator"]["wrapup_history"][sig]["attempts"]), (1, 1))
+        other["tasks"]["3"]["stage"] = "closed"  # closed unmerged: the first set is back
+        back, out = poke(other, "sc-poke-b")
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+        done, out = step(back, wrap_result(f"wrapup-{sig}-2", sig, 2, True, report="report.md"), at(30))
+        self.assertEqual(done["coordinator"]["wrapup"]["status"], "done")
+        self.assertEqual(len(kinds(out, "notify")), 1)
+
+    def test_a_set_whose_attempts_are_used_up_fails_when_it_comes_back(self):
+        state, sig = self.started()
+        for attempt in range(1, flowy_step.WRAPUP_MAX):
+            state, _ = step(state, wrap_result(f"wrapup-{sig}-{attempt}", sig, attempt, False, reason="x"), at(attempt))
+            [event] = wrap_due(state, at(attempt + flowy_step.WRAPUP_RETRY))
+            state, out = step(state, event, at(attempt + flowy_step.WRAPUP_RETRY))
+            [cmd] = wrapups(out)
+        self.assertEqual(cmd["attempt"], flowy_step.WRAPUP_MAX)
+        added, _ = step(state, change("sc-t3", op="task", task="3", set={"title": "later"}), at(1000))
+        self.assertEqual(added["coordinator"]["wrapup"]["status"], "dropped")
+        added["tasks"]["3"]["stage"] = "closed"  # closed unmerged while the fifth attempt ran: the set is back
+        back, out = poke(added, "sc-poke-c", at(1010))
+        self.assertEqual((wrapups(out), wrap_timers(back)), ([], []))
+        self.assertEqual(back["coordinator"]["wrapup"]["status"], "failed")
+        [note] = kinds(out, "notify")
+        self.assertIn(f"after {flowy_step.WRAPUP_MAX} attempts", note["need"]["text"])
+        again, out = poke(back, "sc-poke-d", at(1020))
+        self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+
+    def test_a_done_set_that_comes_back_is_not_run_again(self):
+        started_, sig = self.started()
+        done, _ = step(started_, wrap_result(f"wrapup-{sig}-1", sig, 1, True, report="report.md"), at(5))
+        moved, out = step(done, change("sc-pr45", op="task", task="2", set={"pr": 45}), at(10))
+        self.assertEqual(len(wrapups(out)), 1)  # another set: its own wrap-up
+        back, out = step(moved, change("sc-pr44", op="task", task="2", set={"pr": 44}), at(20))
+        self.assertEqual((wrapups(out), kinds(out, "notify")), ([], []))
+        self.assertEqual((back["coordinator"]["wrapup"]["signature"], back["coordinator"]["wrapup"]["status"]),
+                         (sig, "done"))
+
+    def test_attempt_numbers_never_repeat_after_many_other_sets(self):
+        started_, sig = self.started()
+        state = started_
+        for k in range(25):
+            state, _ = step(state, change(f"sc-pr{k}", op="task", task="2", set={"pr": 100 + k}), at(10 + k))
+        back, out = step(state, change("sc-pr44", op="task", task="2", set={"pr": 44}), at(50))
+        [cmd] = wrapups(out)
+        self.assertEqual((cmd["signature"], cmd["attempt"]), (sig, 2))
+        done, out = step(back, wrap_result(f"wrapup-{sig}-2", sig, 2, True, report="report.md"), at(60))
+        self.assertEqual((done["coordinator"]["wrapup"]["status"], len(kinds(out, "notify"))), ("done", 1))
 
 
 if __name__ == "__main__":
