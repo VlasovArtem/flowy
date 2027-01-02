@@ -899,7 +899,10 @@ class VersionDocsTest(unittest.TestCase):
             with self.subTest(num):
                 text = (adr / f"{num}-{slug}.md").read_text()
                 line = next(l for l in text.splitlines() if l.startswith("Status:"))
-                self.assertTrue(line == "Status: " + status or (num == "0043" and line.startswith("Status: " + status)), line)
+                head = "Accepted" if num in ("0082", "0043") else "Superseded"
+                self.assertEqual(line, "Status: " + head)
+                if num != "0082":
+                    self.assertIn("Superseded by: 0082", text)
                 rows = [l for l in index if "| [%s](" % num in l]
                 self.assertEqual(len(rows), 1, rows)
                 cells = [c.strip() for c in rows[0].strip().strip("|").split("|")]

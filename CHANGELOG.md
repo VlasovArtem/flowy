@@ -2,6 +2,11 @@
 
 **Unreleased**
 
+- The coordinator is the default engine and the tick is removed (#771; ADR 0082). `flowy tick`, `bin/flowy-tick` and the `flowy-state` commands only the tick used (`flow-start`, `decide`, `flow-continue`, `flow-pr-round`, `claim-next`, `claim-refuse`, `needs-plan`, `event --done`) are gone; a task's `runner=` accepts `model` only. Upgrade steps:
+  - Finish or close every tick feature before updating (flowy 0.19.0 is the last release with the tick). An idle feature (every task `todo`, `merged`, `released` or `closed`) can move instead: `flowy-state <F> engine coordinator`.
+  - `engine: tick` and `planning.runner: tick` are read as `coordinator` with a warning. Run `flowy workspace update <name>` for each workspace to rewrite the setting.
+  - Remove the launchd job that runs `flowy tick` (`~/Library/LaunchAgents/dev.flowy.tick.plist`): `launchctl unload` it and delete the file.
+  - Outside agterm the coordinator now runs 2 tasks at once; set `planning.max_parallel_tasks: 1` to keep one.
 - Coordinator: PR fix rounds start only on request (`request start-task` with `pr_round`, checked like `flowy tick --pr-round`); the automatic rounds of #720 are removed (#771).
 - Agent result data is checked against `docs/event-1.1.schema.json` when it is reported; data that breaks its rule becomes `agent-exited` with `rejected`, so the action is relaunched once instead of blocking the task; the decider footer says that a plan needs the key `answer` (#1023).
 - `flowy-issues` creates sub-issues only for tasks already registered in `state.json`, and on a partial plan the feature PR body is `Part of #<parent>` with `Closes #<n>` per task issue, so the parent stays open (ADR 0081; #1024).

@@ -1,7 +1,4 @@
-"""Scheduling rules of a feature's tick tasks (ADR 0040): decisions from plain data, no I/O.
-
-`plan` returns what `flowy-state claim-next` must do; it writes nothing and runs nothing.
-"""
+"""Scheduling rules of a feature's tasks: decisions from plain data, no I/O; `flowy_step` runs `plan` and `needs`."""
 import re
 
 import flowy_events
@@ -80,12 +77,6 @@ def cap_value(value):
     if value is not None and (type(value) is not int or value < 1):
         raise ValueError(f"{CAP_KEY} must be a whole number from 1 up, got {value!r}")
     return 2 if value is None else value
-
-
-def parse_cap(value, runtime):
-    """The cap: 1 unless the runtime is agterm, else planning.max_parallel_tasks (2 when not set)."""
-    cap = cap_value(value)
-    return cap if runtime == "agterm" else 1
 
 
 def stopped(task):

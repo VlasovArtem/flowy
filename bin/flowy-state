@@ -21,7 +21,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                record the feature branch, the feature pull request and the issues
                                                its ready body closes ("" clears; a new pr clears pr_issues)
   task <n> key=value ...                       set task fields: stage title issue pr branch base session note worktree depends run_in
-                                               runner (model|tick, not while the flow runs or waits)
+                                               runner (model, not while the flow runs or waits)
                                                plan_hash
                                                (depends=1,2: registered task numbers, no cycle; "" clears)
                                                (pr accepts a number or a GitHub PR URL; issue/pr "" clears)
@@ -92,44 +92,15 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
                                                prints `ok <id>`, or `duplicate <id>` for a replay (no write)
                                                A task with an active flow takes 1.1 events
                                                (docs/event-1.1.schema.json), one per open action
-  event --done <need-id> '<json>'              the same as `event`, and closes the need <need-id> under the
-                                               same lock (used by the tick to record an answer)
   event --check '<json>'                       the same checks, prints `valid` (or `duplicate <id>` when one is
                                                already logged) and appends nothing
-  flow-start <n> --config <json> [--done task-<n>]  start the flow of a task at a new attempt, prints the
-                                               actions (docs/runtime.md, Scripted flow)
-  decide <n>                                   apply the oldest unhandled 1.1 event to the flow, prints the
-                                               new actions; prints nothing when there is none
-  flow-continue <n> [--done task-<n>]           start a new attempt from the stored flow, prints the pending
-                                               actions; exit 1 while an action process is alive or an event
-                                               is not decided (docs/runtime.md, Recovery and continue)
-                                               flow-start and flow-continue close the open start and retry
-                                               requests of the task in the same write; --done removes that
-                                               need in the same write
-  flow-pr-round <n> --round <k> [--only C1,C3] [--escalate]
-                                               start a PR round: a new attempt of the finished flow (step done,
-                                               a PR, a tick task) that begins with pr-fix; closes the open
-                                               start and retry requests; exit 1 while an action process is alive
-  claim-next [--dry-run]                       apply the scheduling rules (bin/flowy_schedule.py) under the lock:
-                                               store a claim (`tasks.<n>.run`) for every tick task to start,
-                                               close or refuse the open start and retry requests, print the claims
-                                               as a JSON array {task, mode, request, attempt}. --dry-run prints
-                                               {picks, requests: [{request, do: close|refuse}], needs} and
-                                               writes nothing. Exit 1: an invalid planning.max_parallel_tasks,
-                                               or flowy cannot be read
-  needs-plan                                   JSON list {id, do, ...} of the work on the needs dep-<m> and
-                                               budget (flowy_schedule.needs); the tick executes it. Writes nothing
-  claim-refuse <n> "<reason>"                  end the open claim of task n: the reason (one line) is stored in
-                                               `run.refused` and the task note, and its request is closed;
-                                               exit 1 without an open claim
   events [--all]                               unhandled events, one JSON line each, status new or stale
                                                (--all adds handled ones); unfinished tasks with only .run
                                                files show as legacy rows, and each ended flow as the final
                                                row flow-<n>-<attempt>. Read-only, no lock
   event-done <id>                              mark an event, legacy row or final row handled (an input on a coordinator feature)
   attempt <n>                                  start the next attempt of a task, prints its number;
-                                               refused for a runner: tick task
-                                               (event, attempt, flow-start, decide, flow-continue and flow-pr-round refuse with exit 1)
+                                               refused for a task of an old tick feature (`engine coordinator` moves it)
                                                With FLOWY_RESULT set (the agent of an action) only event, events,
                                                show and check-msg run: every other command, also wait, exits 1
   release                                      ship: every merged task and the feature become released
@@ -193,8 +164,7 @@ A feature whose state.json says `engine: coordinator` is written only by its coo
 (task stage phase feature link orchestrator need answer done request request-done release sync) runs as above up to
 its write, then adds an input to inbox/, starts flowy-coordinator when none runs, and waits FLOWY_STATE_WAIT seconds
 (30) for outcome/<id>.json (docs/coordinator.md, docs/config.md). Exit 124 when there is none in time (the input
-stays queued), 1 with the reason when the coordinator refuses it. The tick commands, close and cleanup (without
---dry-run) are refused with exit 1 there.
+stays queued), 1 with the reason when the coordinator refuses it. `attempt` is refused with exit 1 there; close and cleanup send their own inputs.
 """
 import contextlib, copy, datetime, fcntl, functools, hashlib, importlib.machinery, importlib.util, io, json, math, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 import threading
@@ -242,7 +212,7 @@ KNOWN_COMMANDS = {
     "init", "orchestrator", "coordinator", "session", "stage", "link", "feature",
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt", "pause",
-    "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
+    "wait",
     "approve", "reject", "approval-round", "adopt", "engine",
 }
 
@@ -1058,9 +1028,9 @@ def record_action_event(fdir, st, event, check, need=None):
         raise flowy_events.EventError("attempt", f"the task is at attempt {task.get('attempt', 0)}",
                                       "stop: this attempt was replaced")
     if event["type"] == "claim-next":
-        raise flowy_events.EventError("type", "claim-next is not accepted", "flow-start starts the flow")
+        raise flowy_events.EventError("type", "claim-next is not accepted", "the coordinator starts the flow")
     if event["type"] == "pr-round":
-        raise flowy_events.EventError("type", "pr-round is not accepted", "flow-pr-round starts the round")
+        raise flowy_events.EventError("type", "pr-round is not accepted", "the coordinator starts the round")
     ported = _port_event(fdir, st, event)
     for old in flowy_events.read_events(fdir):  # before the open check: a replay comes after the decision
         if (old.get("type") != "decision" and old.get("task") == event["task"] and old.get("attempt") == attempt
@@ -1338,39 +1308,10 @@ def approval_round(fdir, st, args):
     die(usage)
 
 
-def decision_line(n, flow):
-    """The log line of the flow's last decision."""
-    last = flow["last"]
-    return {"v": "1.1", "type": "decision", "id": f"decision-{last['event']}", "feature": flow.get("feature"),
-            "task": n, "attempt": flow.get("attempt"), **last, "ts": now()}
-
-
-def repair_decision_line(cmd, fdir, n, flow, events):
-    """Add the line of the last decision when a crash after the state write left it out."""
-    last = flow.get("last") if isinstance(flow, dict) else None
-    if not isinstance(last, dict) or not isinstance(last.get("event"), str):
-        return
-    line_id = f"decision-{last['event']}"
-    if not any(e.get("type") == "decision" and e.get("id") == line_id for e in events):
-        try:
-            flowy_events.append(fdir, decision_line(n, flow))
-        except (OSError, flowy_events.EventError) as e:
-            refuse_flow(cmd, f"decision line not written: {e}")
-
-
 def close_need(st, need_id):
-    """Remove the need `need_id` (if any) from the state: part of the write of a successful flow start."""
+    """Remove the need `need_id` (if any) from the state."""
     if need_id:
         st["needs"] = [x for x in st.get("needs") or [] if x.get("id") != need_id]
-
-
-def parse_done_arg(rest, n, usage):
-    """The optional trailing `--done task-<n>` of flow-start/flow-continue: the id, or None; a usage error (exit 2)."""
-    if not rest:
-        return None
-    if len(rest) != 2 or rest[0] != "--done" or rest[1] != f"task-{n}":
-        die(usage)
-    return rest[1]
 
 
 def stamp_version(task):
@@ -1379,154 +1320,6 @@ def stamp_version(task):
         task["flowy_version"] = flowy_version.read_version(flowy_version.ROOT())
     except ValueError:
         pass
-
-
-def flow_start(fdir, st, n, raw_config, done=None):
-    """`flow-start`: store a new flow and its first action; returns (actions, decision line)."""
-    try:
-        task = open_task(st, n)
-    except flowy_events.EventError as e:
-        refuse_flow("flow-start", e)
-    if flowy_events.active_flow(task):
-        refuse_flow("flow-start", f"task {n} already has an active flow")
-    msg = approval_refusal(st)
-    if msg:
-        refuse_flow("flow-start", msg)
-    if task.get("stage", "todo") == "todo":
-        msg = flowy_approval.away_refusal(fdir, st)
-        if msg:
-            refuse_flow("flow-start", msg)
-    try:
-        config = json.loads(raw_config)
-    except (ValueError, RecursionError):
-        refuse_flow("flow-start", "config is not JSON")
-    try:
-        flowy_events.check_depth(config, "config")
-    except flowy_events.EventError as e:
-        refuse_flow("flow-start", e)
-    old = task.get("attempt", 0)
-    flow = {"feature": fdir.name, "task": n, "attempt": old + 1, "step": "start", "open": [], "count": 0}
-    try:
-        flowy_flow.check(flow, config)
-    except ValueError as e:
-        refuse_flow("flow-start", f"invalid config: {e}")
-    repair_decision_line("flow-start", fdir, n, task.get("flow"), flowy_events.read_events(fdir))
-    busy = flowy_actions.alive(fdir / "tasks" / n)  # claims are made under the state lock, which we hold
-    if busy:
-        refuse_flow("flow-start", f"action {busy} still has a live launcher or process: run recover first")
-    event = {"v": "1.1", "id": flowy_events.action_event_id(n, old + 1, "claim-next"), "feature": fdir.name,
-             "task": n, "attempt": old + 1, "type": "claim-next", "producer": {"role": "flowy-state"},
-             "ts": now(), "action": "claim-next", "data": {}}
-    flow, actions = flowy_flow.decide(flow, event, config)
-    flow["config"] = config
-    flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
-    task.update(attempt=old + 1, flow=flow, updated=now())
-    stamp_version(task)
-    close_task_requests(st, n)
-    close_need(st, done)
-    return actions, decision_line(n, flow)
-
-
-def decide_next(fdir, st, n):
-    """`decide`: apply the oldest unhandled event of the task to its flow.
-
-    Returns (actions, decision line), or None when there is nothing to handle."""
-    task = st.get("tasks", {}).get(n)
-    if task is None or not isinstance(task.get("flow"), dict):
-        refuse_flow("decide", f"task {n} has no flow")
-    stored = task["flow"]
-    flow = {k: v for k, v in stored.items() if k not in ("config", "last", "before")}
-    config = stored.get("config")
-    try:
-        flowy_flow.check(flow, config)
-    except ValueError as e:
-        refuse_flow("decide", f"stored flow of task {n}: {e}")
-    events = flowy_events.read_events(fdir)
-    repair_decision_line("decide", fdir, n, stored, events)
-    handled = task.get("handled", [])
-    event = next((e for e in events if e.get("task") == n and "action" in e and e.get("type") != "decision"
-                  and e.get("id") not in handled), None)
-    if event is None:
-        return None
-    if event.get("attempt") != task.get("attempt", 0) or flowy_events.active_flow(task) is None:
-        refused = "the flow is not active for this attempt"
-    elif event.get("type") == "answered":
-        refused = None if flowy_events.waiting_for(task, event["action"]) else "no answer is expected"
-    else:
-        refused = None if flowy_events.open_action(task, event["action"]) else "the action is not open"
-    actions = []
-    if refused:
-        new = dict(stored)
-    else:
-        try:
-            new, actions = flowy_flow.decide(flow, event, config)
-        except (ValueError, RecursionError):
-            new = dict(flow, step="blocked", reason="invalid event data", open=[])
-        new["config"] = config
-        if new["step"] in ("blocked", "failed"):
-            new["before"] = flow
-    last = {"event": event.get("id"), "step": new["step"], "actions": [a["id"] for a in actions]}
-    if refused:
-        last["refused"] = refused
-    elif new["step"] in ("blocked", "failed") and new.get("reason"):
-        last["reason"] = new["reason"]
-    new["last"] = last
-    task.setdefault("handled", []).append(event.get("id"))
-    task.update(flow=new, updated=now())
-    return actions, decision_line(n, new)
-
-
-def flow_continue(fdir, st, n, done=None):
-    """`flow-continue`: the stored flow as a new attempt; returns (actions, decision line)."""
-    def refuse(reason):
-        refuse_flow("flow-continue", reason)
-
-    task = st.get("tasks", {}).get(n)
-    if task is None:
-        refuse(f"task {n} is not registered")
-    if task.get("stage") in TERMINAL_TASK:
-        refuse(f"task {n} is {task['stage']}")
-    if msg := approval_refusal(st):  # an adopted feature waits for the developer's approval before any new attempt
-        refuse(msg)
-    events = flowy_events.read_events(fdir)
-    stored = task.get("flow")
-    repair_decision_line("flow-continue", fdir, n, stored, events)
-    if flowy_events.active_flow(task) is None:
-        refuse(f"task {n} has no active flow")
-    if stored.get("step") == "done":
-        refuse(f"the flow of task {n} is done")
-    busy = flowy_actions.alive(fdir / "tasks" / n)  # claims are made under the state lock, which we hold
-    if busy:
-        refuse(f"action {busy} still has a live launcher or process: run recover first")
-    flow = {k: v for k, v in stored.items() if k not in ("config", "last", "before")}
-    config = stored.get("config")
-    try:
-        flowy_flow.check(flow, config)
-    except ValueError as e:
-        refuse(f"stored flow of task {n}: {e}")
-    attempt = task.get("attempt", 0)
-    logged = {e.get("id") for e in events}
-    for action in flow["open"]:
-        claim = flowy_actions.action_dir(fdir, n, action["id"]) / "claim.json"
-        if claim.exists() and flowy_events.action_event_id(n, attempt, action["id"]) not in logged:
-            refuse(f"action {action['id']} has no event yet: run recover and decide first")
-    handled = task.get("handled", [])
-    if any(e.get("task") == n and "action" in e and e.get("type") != "decision" and e.get("id") not in handled
-           for e in events):
-        refuse("an event is not decided yet: run recover and decide first")
-    event_id = flowy_events.action_event_id(n, attempt + 1, "continue")
-    try:
-        new, actions = flowy_flow.resume(flow, stored.get("before"), attempt + 1, event_id, config)
-        flowy_flow.check(new, config)
-    except ValueError as e:
-        refuse(e)
-    new["config"] = config
-    new["last"] = {"event": event_id, "step": new["step"], "actions": [a["id"] for a in actions]}
-    task.update(attempt=attempt + 1, flow=new, updated=now())
-    stamp_version(task)
-    close_task_requests(st, n)
-    close_need(st, done)
-    return actions, decision_line(n, new)
 
 
 def pause_task(fdir, st, n):
@@ -1563,97 +1356,6 @@ def pause_task(fdir, st, n):
             new[k] = stored[k]
     new["before"] = before
     task.update(flow=new, stage="blocked", note=flowy_events.PAUSE_REASON, updated=now())
-
-
-def parse_pr_round(args):
-    """(n, round, only, escalate) of the `flow-pr-round` arguments; a wrong shape is a usage error (exit 2)."""
-    usage = "flow-pr-round <n> --round <k> [--only C1,C3] [--escalate]"
-    if not args:
-        die(usage)
-    n, rest, found = args[0], args[1:], {}
-    while rest:
-        flag = rest.pop(0)
-        if flag == "--escalate" and flag not in found:
-            found[flag] = True
-        elif flag in ("--round", "--only") and flag not in found and rest:
-            found[flag] = rest.pop(0)
-        else:
-            die(usage)
-    if "--round" not in found:
-        die(usage)
-    return n, found["--round"], found.get("--only"), "--escalate" in found
-
-
-def flow_pr_round(fdir, st, args):
-    """`flow-pr-round`: a new attempt of the finished flow of a tick task, beginning with pr-fix (ADR 0041)."""
-    n, raw_round, raw_only, escalate = parse_pr_round(args)
-
-    def refuse(reason):
-        refuse_flow("flow-pr-round", reason)
-
-    try:
-        task = open_task(st, n)
-    except flowy_events.EventError as e:
-        refuse(e)
-    if not re.fullmatch(r"[1-9][0-9]{0,8}", raw_round):
-        refuse(f"round must be a positive whole number, got {raw_round!r}")
-    only = [] if not raw_only else raw_only.split(",")
-    if raw_only is not None and not (only and all(ID_RE.fullmatch(i) and ".." not in i for i in only)):
-        refuse(f"--only must be comma separated ids of A-Za-z0-9._-, got {raw_only!r}")
-    if task.get("stage") in TERMINAL_TASK:
-        refuse(f"task {n} is {task['stage']}")
-    if task.get("stage") == "failed" and CLOSED_NOTE_RE.fullmatch(str(task.get("note") or "")):
-        refuse(f"task {n} is closed: its pull request was closed unmerged")
-    if not flowy_schedule.is_tick_task(task, "model"):
-        refuse(f"task {n} is not a tick task: a PR round runs on the tick")
-    stored = flowy_events.active_flow(task)
-    if stored is None:
-        refuse(f"task {n} has no active flow")
-    if stored.get("step") != "done":
-        refuse(f"the flow of task {n} is {stored.get('step')}, not done")
-    if not stored.get("pr"):
-        refuse(f"the flow of task {n} has no pull request")
-    config = stored.get("config")
-    old = task.get("attempt", 0)
-    flow = {"feature": fdir.name, "task": n, "attempt": old + 1, "step": "start", "open": [], "count": 0,
-            "pr": stored["pr"], "reviewed": True, "pr_round": {"round": int(raw_round), "only": only}}
-    try:
-        flowy_flow.check(flow, config)
-    except ValueError as e:
-        refuse(f"stored flow of task {n}: {e}")
-    repair_decision_line("flow-pr-round", fdir, n, stored, flowy_events.read_events(fdir))
-    busy = flowy_actions.alive(fdir / "tasks" / n)  # claims are made under the state lock, which we hold
-    if busy:
-        refuse(f"action {busy} still has a live launcher or process: run recover first")
-    event = {"v": "1.1", "id": flowy_events.action_event_id(n, old + 1, "pr-round"), "feature": fdir.name,
-             "task": n, "attempt": old + 1, "type": "pr-round", "producer": {"role": "flowy-state"},
-             "ts": now(), "action": "pr-round",
-             "data": {"round": int(raw_round), "only": only, "escalate": escalate}}
-    try:
-        flow, actions = flowy_flow.decide(flow, event, config)
-    except ValueError as e:
-        refuse(e)
-    flow["config"] = config
-    flow["last"] = {"event": event["id"], "step": flow["step"], "actions": [a["id"] for a in actions]}
-    task.update(attempt=old + 1, flow=flow, updated=now())
-    stamp_version(task)
-    close_task_requests(st, n)
-    return actions, decision_line(n, flow)
-
-
-def close_task_requests(st, n):
-    """A start or a continue answers every open start and retry request of the task, in the same write.
-
-    The request of the task's claim for this attempt is the one that started it; the others are closed with the
-    reason (none gets one without such a claim)."""
-    task = (st.get("tasks") or {}).get(str(n)) or {}
-    run = task.get("run") if isinstance(task.get("run"), dict) else {}
-    winner = run.get("request") if run.get("attempt") == task.get("attempt") else None
-    reason = "another start of the task is under way" if run.get("attempt") == task.get("attempt") else None
-    for r in st.get("requests") or []:
-        if (r.get("status") == "open" and r.get("kind") in flowy_schedule.REQUEST_KINDS
-                and str((r.get("payload") or {}).get("task")) == str(n)):
-            flowy_schedule.end_request(r, closed=None if r.get("id") == winner else reason)
 
 
 def planner_running(fdir, st, live):
@@ -1693,113 +1395,6 @@ def request_seen(task, task_dir, github_repo=None):
     if dead:
         seen["dead"] = dead
     return seen
-
-
-def read_cost(fdir):
-    """{"total": usd} or {"error": why}: the cost of the feature, read before the state lock (never writes).
-
-    Every `cost/*.json` of the feature and its tasks must parse to an object, else the cost is unreadable; the
-    shared reader skips corrupt files, so it is not enough."""
-    root = pathlib.Path(fdir)
-    for path in sorted([*root.glob("cost/*.json"), *root.glob("tasks/*/cost/*.json")]):
-        try:
-            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):  # statefile-ok: cost file
-                return {"error": f"{path.relative_to(root)} is not an object"}
-        except (OSError, ValueError) as e:
-            return {"error": f"{path.relative_to(root)}: {flowy_events.one_line(e)}"}
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "flowy_cost_script", str(pathlib.Path(__file__).resolve().parent / "flowy-cost.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        total = module.summarize(root)["total"]
-        if type(total) not in (int, float) or not math.isfinite(total):
-            raise ValueError(f"total {total!r}")
-        return {"total": total}
-    except Exception as e:  # a cost that cannot be read stops the starts; it must not stop the tick
-        return {"error": flowy_events.one_line(f"{type(e).__name__}: {e}")}
-
-
-def claim_inputs(fdir, path):
-    """(runner, cap, live, cost) for `claim-next`, read before the state lock; None when nothing can start.
-
-    `cost` is read only when `budget_usd` is set, else None.
-
-    No flowy, no agtermctl and no cap check for a closed or released feature, or one with no tick task. The task
-    graph is not read here: it comes from the state under the lock."""
-    if not path.exists():
-        die("no state.json: run init first")
-    st = flowy_statefile.load(path.parent)
-    tasks = st.get("tasks") or {}
-    if st.get("stage") in ("closed", "released") or not any(
-            t.get("runner") in (None, "", "tick") for t in tasks.values()):
-        return None  # no task that can be the tick's (a closed one still has its need to close)
-    try:
-        runner = flowy_engine.runner_of(st)
-        if not any(flowy_schedule.tick_owned(t, runner) for t in tasks.values()):
-            return None
-        cap = flowy_schedule_inputs.cap(fdir)
-    except (ValueError, flowy_schedule_inputs.InputError) as e:
-        refuse_flow("claim-next", e)
-    live = flowy_schedule_inputs.live_models(fdir, tasks, runner)
-    return runner, cap, live, (read_cost(fdir) if st.get("budget_usd") is not None else None)
-
-
-def dry_run_output(result, needs=()):
-    """`claim-next --dry-run`: the three lists of AC-22; a pass has work when one of them is not empty."""
-    requests = ([{"request": c["request"], "do": "close"} for c in result["close"]]
-                + [{"request": r["request"], "do": "refuse"} for r in result["refuse"]])
-    return json.dumps({"picks": result["picks"], "requests": requests, "needs": [n["id"] for n in needs]})
-
-
-def apply_claims(st, result, runner):
-    """Store what `flowy_schedule.plan` decided; True when state changed."""
-    tasks = st.get("tasks") or {}
-    requests = {r["id"]: r for r in st.get("requests") or []}
-    stamp = now()
-    changed = False
-    for pick in result["picks"]:
-        request = requests.get(pick["request"])
-        if request is not None and request.pop("waiting", None) is not None:
-            changed = True
-        task = tasks[str(pick["task"])]
-        if flowy_schedule.open_claim(task, runner):
-            continue  # claimed already: its request stays open until the start
-        task["run"] = {"attempt": pick["attempt"], "started": stamp, **({"request": pick["request"]}
-                                                                         if pick["request"] else {})}
-        task["updated"] = stamp
-        st["stage"] = "in-progress"
-        changed = True
-    for item in result["close"]:
-        flowy_schedule.end_request(requests[item["request"]], closed=item["reason"])
-        changed = True
-    for item in result["refuse"]:
-        request = requests[item["request"]]
-        flowy_schedule.end_request(request, reason=item["reason"])
-        if not item["keep_note"]:
-            task = tasks[str(item["task"])]
-            task.update(note=f"start refused: {item['reason']}", updated=stamp)
-        changed = True
-    for rid, why in result["waiting"].items():
-        request = requests.get(rid)
-        if request is not None and request.get("status") == "open" and request.get("waiting") != why:
-            request["waiting"] = why
-            changed = True
-    return changed
-
-
-def refuse_claim(st, n, reason, runner):
-    """`claim-refuse`: end the open claim of task n; the reason is one line."""
-    task = (st.get("tasks") or {}).get(n)
-    claim = flowy_schedule.open_claim(task, runner) if task else None
-    if claim is None:
-        refuse_flow("claim-refuse", f"task {n} has no open claim")
-    reason = flowy_events.one_line(reason) or "refused"
-    claim["refused"] = reason
-    task.update(note=f"start refused: {reason}", updated=now())
-    for r in st.get("requests") or []:
-        if r.get("id") == claim.get("request") and r.get("status") == "open":
-            flowy_schedule.end_request(r, reason=reason)
 
 
 def open_task(st, n):
@@ -2884,8 +2479,7 @@ COORDINATOR = "coordinator"
 READ_ONLY_COMMANDS = {"check-msg", "wait", "events", "show"}
 WRITING_COMMANDS = {"orchestrator", "coordinator", "session", "stage", "link", "feature", "task", "phase", "need",
                     "answer", "done", "request", "request-done", "release", "pause", "event-done"}  # sync is told apart in run_as_input
-OTHER_WRITERS = {"flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse",
-                 "attempt"}  # tick commands; they write state.json, so they never run here
+OTHER_WRITERS = {"attempt"}  # it writes state.json, so it never runs here
 STATE_WAIT = 30.0  # seconds a caller waits for the outcome (FLOWY_STATE_WAIT)
 PREVIEW = False  # set while run_as_input runs the command up to its write
 
@@ -3146,9 +2740,9 @@ def run_as_input(fdir, cmd, args):
         st = flowy_statefile.load(fdir)
     except (OSError, ValueError):
         return False  # the usual path reports it
-    if cmd in ("needs-plan", "close", "cleanup") or (cmd == "claim-next" and args == ["--dry-run"]):
+    if cmd in ("close", "cleanup"):
         return False  # they write nothing here (close and cleanup send their own inputs)
-    if cmd in OTHER_WRITERS or (cmd == "event" and "--done" in args):
+    if cmd in OTHER_WRITERS:
         refuse_for_coordinator(cmd)
     text = args[2] if len(args) == 3 and args[1] == "--" else (args[1] if len(args) == 2 else None)
     if cmd == "answer" and text not in (None, "--sent", "--failed") and args and (m := re.fullmatch(r"dep-([0-9]+)", args[0])):
@@ -3333,12 +2927,9 @@ def refuse_foreign_start(fdir, cmd, args):
         return
     machine = (cmd in ("orchestrator", "coordinator", "session")
                or (cmd == "task" and any(kv.partition("=")[0] in ("session", "worktree") for kv in args[1:])))
-    if cmd in ("request", "flow-start", "flow-continue", "flow-pr-round") or machine:
+    if cmd == "request" or machine:
         print(flowy_statefile.adopt_line(fdir), file=sys.stderr)
         sys.exit(1)
-    if cmd == "claim-next":
-        print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args == ["--dry-run"] else "[]")
-        sys.exit(0)
 
 
 def adopt_summary(fdir, st):
@@ -3495,7 +3086,7 @@ def run_engine(fdir, args):
 
 
 def dispatch(fdir, cmd, args):
-    if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
+    if os.environ.get("FLOWY_RESULT") and cmd not in ALLOWED_IN_ACTIONS:
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
               file=sys.stderr)
         sys.exit(1)
@@ -3564,14 +3155,6 @@ def dispatch(fdir, cmd, args):
             die("no state.json: run init first")
         list_events(fdir, path, args == ["--all"])
         return
-    claim = None
-    if cmd in ("claim-next", "needs-plan"):  # flowy, agtermctl and the cost run before the lock, never under it
-        if args not in ([], ["--dry-run"]) or (cmd == "needs-plan" and args):
-            die("claim-next [--dry-run] | needs-plan")
-        claim = claim_inputs(fdir, path)
-        if claim is None:
-            print(dry_run_output({"picks": [], "close": [], "refuse": []}) if args else "[]")
-            return
     planner = live = None
     if cmd == "request" and "--planner" in args:  # agtermctl runs before the lock, never under it
         usage = "request <kind> <json> [--planner ADDR]"
@@ -3588,14 +3171,6 @@ def dispatch(fdir, cmd, args):
         if flowy_schedule_inputs.runtime(fdir) != "agterm":
             die("--planner needs agterm")
         live = flowy_schedule_inputs.fetch_live_sessions()
-    runner = None
-    if cmd == "claim-refuse":  # the same runner as claim-next: flowy runs before the lock
-        if len(args) != 2:
-            die('claim-refuse <n> "<reason>"')
-        try:
-            runner = flowy_engine.runner_of(flowy_statefile.load(fdir))
-        except (OSError, ValueError) as e:
-            refuse_flow("claim-refuse", e)
     if cmd == "release":
         check_feature_pr_merged(fdir)  # gh runs without the lock
     with open(fdir / ".state.lock", "w") as lock:
@@ -3767,8 +3342,8 @@ def dispatch(fdir, cmd, args):
                 if k == "stage" and v in ("released", "closed"):
                     die("use release / close")
                 if k == "runner":
-                    if v not in ("model", "tick"):
-                        die("runner must be model or tick")
+                    if v != "model":
+                        die("runner must be model")
                     flow = flowy_events.active_flow(t)
                     if flow and flow.get("step") not in flowy_events.ENDED_STEPS:
                         die(f"task {args[0]}: the runner cannot change while its flow is running or waiting")
@@ -3804,76 +3379,16 @@ def dispatch(fdir, cmd, args):
                 t["stage"] = "stalled"
                 t["updated"] = now()
         elif cmd == "event":
-            usage = "event [--check] '<json>' | event --done <need-id> '<json>'"
-            done = args[:1] == ["--done"]
+            usage = "event [--check] '<json>'"
             check = args[:1] == ["--check"]
-            if done:
-                if len(args) != 3:
-                    die(usage)
-                if not ID_RE.fullmatch(args[1]) or ".." in args[1] or {"--check", "--done"} & set(args[1:]):
-                    die(usage)
-            elif len(args) != 1 + check or "--done" in args:
+            if len(args) != 1 + check or "--done" in args:
                 die(usage)
-            if done and not any(x["id"] == args[1] for x in st["needs"]):
-                refuse_event(f"no need {args[1]}")
             try:
-                out = record_event(fdir, st, args[-1], check,
-                                   next((x for x in st["needs"] if x["id"] == args[1]), None) if done else None)
+                out = record_event(fdir, st, args[-1], check)
             except flowy_events.EventError as e:
                 refuse_event(e)
-            if not done:
-                print(out)
-                return  # only the log changes: state.json is not written
-            st["needs"] = [x for x in st["needs"] if x["id"] != args[1]]
-        elif cmd == "flow-start":
-            usage = "flow-start <n> --config <json> [--done task-<n>]"
-            if len(args) < 3 or args[1] != "--config":
-                die(usage)
-            done_id = parse_done_arg(args[3:], args[0], usage)
-            actions, line = flow_start(fdir, st, args[0], args[2], done=done_id)
-            out = json.dumps(actions)
-        elif cmd == "flow-continue":
-            usage = "flow-continue <n> [--done task-<n>]"
-            if not args:
-                die(usage)
-            done_id = parse_done_arg(args[1:], args[0], usage)
-            actions, line = flow_continue(fdir, st, args[0], done=done_id)
-            out = json.dumps(actions)
-        elif cmd == "flow-pr-round":
-            actions, line = flow_pr_round(fdir, st, args)
-            out = json.dumps(actions)
-        elif cmd == "needs-plan":
-            order, deps = flowy_schedule_inputs.graph(fdir, st)
-            print(json.dumps(flowy_schedule.needs(st, deps, claim[0], claim[3])))
-            return
-        elif cmd == "claim-next":
-            order, deps = flowy_schedule_inputs.graph(fdir, st)  # from the state planned on
-            stop = flowy_schedule.budget_stop(st.get("budget_usd"), claim[3])
-            hold = flowy_approval.away_refusal(fdir, st)  # todo starts wait: no claim, no refusal, dry run too
-            result = flowy_schedule.plan(st, order, deps, *claim[:3], auto=stop is None, hold=bool(hold))
-            if args:  # --dry-run
-                print(dry_run_output(result, flowy_schedule.needs(st, deps, claim[0], claim[3])))
-                return
-            msg = approval_refusal(st)
-            if msg and not (st.get("away_review") or {}).get("open") and (result["picks"] or any(t.get("stage", "todo") == "todo" and flowy_schedule.tick_owned(t, claim[0])
-                                               for t in st["tasks"].values())):
-                refuse_flow("claim-next", msg)  # a todo tick task is waiting: planning picks nothing before in-progress
-            if not apply_claims(st, result, claim[0]):
-                print(json.dumps(result["picks"]))
-                return  # nothing to change: state.json is not written
-            out = json.dumps(result["picks"])
-        elif cmd == "claim-refuse":
-            if len(args) != 2:
-                die('claim-refuse <n> "<reason>"')
-            refuse_claim(st, args[0], args[1], runner)
-        elif cmd == "decide":
-            if len(args) != 1:
-                die("decide <n>")
-            result = decide_next(fdir, st, args[0])
-            if result is None:
-                return  # nothing to handle: state.json is not written
-            actions, line = result
-            out = json.dumps(actions)
+            print(out)
+            return  # only the log changes: state.json is not written
         elif cmd == "event-done":
             if len(args) != 1:
                 die("event-done <id>")

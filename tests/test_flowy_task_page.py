@@ -1110,7 +1110,7 @@ class TaskPageTest(BoardCase):
         cases = (
             ("nothing chosen", ("yes", ""), "", False),
             ("refused", (None, "need tq-1-2 already answered"), "", True),
-            ("tick not started", ("yes — fine", ""), "no flowy", True),
+            ("coordinator not started", ("yes — fine", ""), "no flowy", True),
             ("record raises", OSError("disk gone"), "", True),
         )
         for name, record, tick_error, choose in cases:
@@ -1143,10 +1143,10 @@ class TaskPageTest(BoardCase):
                             await self.refresh(pilot)
                             self.assertTrue(app.query_one("#need-panel").display)
                             self.assertIn("tq-1-2", widget_text(app.query_one("#need-panel")))
-                        elif name == "tick not started":
+                        elif name == "coordinator not started":
                             rec.assert_called_once()
                             tick.assert_called_once()
-                            self.assertEqual(notes.count("tq-1-2 recorded, tick not started: no flowy"), 1, notes)
+                            self.assertEqual(notes.count("tq-1-2 recorded, coordinator not started: no flowy"), 1, notes)
                             self.assertEqual(self.notes(app, "error"), [])
                         else:
                             rec.assert_called_once()

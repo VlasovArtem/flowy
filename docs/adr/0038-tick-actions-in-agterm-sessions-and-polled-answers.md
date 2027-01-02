@@ -1,9 +1,9 @@
 # 0038. Run tick actions in agterm sessions and deliver board answers by state
 
-Status: Accepted
+Status: Superseded
 Date: 2026-12-20
 Feature: event-driven-coordinator-4
-Supersedes: 0033 (in part: point 4, the wrapper as the launcher's child, its stdin pipe and `waitid`, when the action runs in an agterm session) | Amends: 0017 (in part: a polled need is not delivered by message) | Superseded by: -
+Supersedes: 0033 (in part: point 4, the wrapper as the launcher's child, its stdin pipe and `waitid`, when the action runs in an agterm session) | Amends: 0017 (in part: a polled need is not delivered by message) | Superseded by: 0082
 Amended by: 0040 (point 6: the board records the request and runs a plain pass)
 
 ## Context
