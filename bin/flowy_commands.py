@@ -612,7 +612,15 @@ def need_session(cmd, ctx, state):
         ctx.log(f"need-session {cmd.get('id')}: needs a valid task, stop need, since and timeout, skipped")
         return
     try:
-        start_helper(ctx, run_dir(ctx, n) / "need.log", "need-session", str(ctx.fdir), n, need, since, str(timeout))
+        rdir = run_dir(ctx, n)
+        rdir.mkdir(parents=True, exist_ok=True)
+        marker = rdir / f"need-{hashlib.sha1((need + since).encode()).hexdigest()[:16]}.launch"
+        try:  # one start per raise: a replayed outbox meets its marker
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        except FileExistsError:
+            ctx.log(f"need-session {cmd.get('id')}: already started for {need} since {since}, skipped")
+            return
+        start_helper(ctx, rdir / "need.log", "need-session", str(ctx.fdir), n, need, since, str(timeout))
     except OSError as exc:
         ctx.log(f"need-session {cmd.get('id')}: cannot start the helper: {exc}")
 

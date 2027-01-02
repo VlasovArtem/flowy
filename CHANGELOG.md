@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- The coordinator starts one read-only need session per stop raise, applies its `retry` or `escalate`, and applies the developer's board answers to stop needs (`retry`, free text as a note, `close task <n>`, `leave it`) with no model; new keys `sessions.need` and `sessions.need_timeout_seconds` (#569; ADR 0083).
 - Need session helper: one read-only `orchestrator` session per stop raise returns `retry` or `escalate`; cost per need in `cost.md` (#569; ADR 0083).
 - The coordinator polls open task PRs every `coordinator.pr_poll_seconds` (default 120) and stays running while one is open (#569).
 - The coordinator is the default engine and the tick is removed (#771; ADR 0082). `flowy tick`, `bin/flowy-tick` and the `flowy-state` commands only the tick used (`flow-start`, `decide`, `flow-continue`, `flow-pr-round`, `claim-next`, `claim-refuse`, `needs-plan`, `event --done`) are gone; a task's `runner=` accepts `model` only. Upgrade steps:

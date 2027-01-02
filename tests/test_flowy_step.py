@@ -1037,9 +1037,10 @@ class PrStateTest(unittest.TestCase):
     def test_a_closed_pull_request_fails_the_task_by_the_existing_rule(self):
         new, commands = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
         self.assertEqual((stage_of(new, 1), new["tasks"]["1"]["note"]), ("failed", "PR #44 closed unmerged"))
-        need = {"id": "stop-1-a1", "task": "1", "since": NOW, "text": "task 1 failed: PR #44 closed unmerged"}
-        self.assertEqual(new["needs"], [need])
-        self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+        need = {"id": "stop-1-a1", "task": "1", "since": NOW, "text": "task 1 failed: PR #44 closed unmerged",
+                "reply": "board", "options": ["close task 1", "leave it"]}
+        self.assertEqual([{k: v for k, v in n.items() if k != "why"} for n in new["needs"]], [need])
+        self.assertEqual([c["need"] for c in kinds(commands, "notify")], new["needs"])
         self.assertEqual(len(kinds(commands, "notify")), 1)
 
     def test_a_ci_change_on_a_closed_pull_request_raises_no_second_stop(self):
@@ -1464,6 +1465,366 @@ class StateChangeTest(unittest.TestCase):
             step(state, change("cl-3", op="cleanup", **dict(data, tasks={"1": "A"})), NOW)
 
 
+SESSION = {"on": True, "timeout": 900}
+STAMP = "20261227140000"  # the digits of NOW
+OPTIONS = ["retry", "close task 1", "leave it"]
+
+
+def checking(fact=SESSION, **extra):
+    """Task 1 with two checks open and the need-session fact (the loop hands it over; it is never saved)."""
+    flow = {"feature": "f", "task": "1", "attempt": 1, "step": "check", "count": 2,
+            "open": [{"id": "c.0", "kind": "check", "name": "lint", "status": "started", "timeout": 30},
+                     {"id": "c.1", "kind": "check", "name": "unit", "status": "started", "timeout": 30}]}
+    state = state_with(flow, 1, "implementation")
+    if fact is not None:
+        state["coordinator"]["need_session"] = dict(fact)
+    state.update(extra)
+    return state
+
+
+def fail_checks(state, now=NOW):
+    return step(state, result("r1", "c.0", "checks-failed", failed=["unit"]), now)
+
+
+def need_result(id_, need="stop-1-a1", since=NOW, task="1", **data):
+    event = inp("need-result", id_, task=task, need=need, since=since, **data)
+    del event["attempt"]
+    return event
+
+
+def one(test, items):
+    test.assertEqual(len(items), 1)
+    return items[0]
+
+
+def need_of(state, nid="stop-1-a1"):
+    return next((n for n in state["needs"] if n["id"] == nid), None)
+
+
+def session_timers(state):
+    return [t for t in state["coordinator"]["timers"] if t.get("kind") == "need-session"]
+
+
+def bookkeeping_only(old, new):
+    """`new` differs from `old` in `seen`, `seq` and `updated` only."""
+    def bare(state):
+        state = deepcopy(state)
+        state.pop("updated", None)
+        state["coordinator"].pop("seen", None)
+        state["coordinator"].pop("seq", None)
+        return state
+    return bare(old) == bare(new)
+
+
+def owned_stop(cap=1):
+    """Task 1 stopped with an owned need, task 2 running and the cap full (a retry has to wait)."""
+    state, _ = fail_checks(checking())
+    running = {"feature": "f", "task": "2", "attempt": 1, "step": "branch", "count": 1, "config": CONFIG,
+               "open": [{"id": "x.0", "kind": "branch", "status": "started", "timeout": 30}]}
+    state["tasks"]["2"] = {"stage": "implementation", "attempt": 1, "flow": running}
+    state["coordinator"]["cap"] = cap
+    state, _ = step(state, change("sc-0", op="phase", phase="running"), NOW)
+    return state
+
+
+class NeedSessionTest(unittest.TestCase):
+    def test_a_stop_raise_starts_one_need_session(self):
+        new, commands = fail_checks(checking())
+        cmd = one(self, kinds(commands, "need-session"))
+        sid = f"ns-stop-1-a1-{STAMP}"
+        self.assertEqual(cmd, {"id": sid, "type": "need-session", "task": "1", "need": "stop-1-a1", "since": NOW,
+                               "timeout": 900})
+        need = need_of(new)
+        self.assertEqual(need["owner"], {"since": NOW, "started": NOW, "timeout": 900})
+        self.assertNotIn("reply", need)
+        self.assertEqual(kinds(commands, "notify"), [])
+        self.assertEqual(session_timers(new), [{"id": sid, "due": "2026-12-27T14:15:00", "kind": "need-session",
+                                                "task": "1", "need": "stop-1-a1", "since": NOW}])
+        self.assertEqual(new["tasks"]["1"]["need_sessions"], 1)
+        self.assertEqual(len(kinds(new["coordinator"]["outbox"], "need-session")), 1)
+        again, more = step(new, result("r1", "c.0", "checks-failed", failed=["unit"]), NOW)
+        self.assertEqual((again, more), (new, []))
+        new["coordinator"]["timers"].append({"id": "w1", "due": NOW, "kind": "wake", "task": "1"})
+        woken, more = step(new, inp("timer", "timer-w1", timer="w1", kind="wake"), NOW)
+        self.assertEqual(kinds(more, "need-session") + kinds(more, "notify"), [])
+        self.assertEqual(len(session_timers(woken)), 1)
+        self.assertEqual(len(kinds(woken["coordinator"]["outbox"], "need-session")), 1)
+        self.assertEqual(woken["tasks"]["1"]["need_sessions"], 1)
+        with self.subTest("two stops in one input"):
+            self.two_stops_in_one_input()
+
+    def two_stops_in_one_input(self):
+        state = checking()
+        state["tasks"]["2"] = {"stage": "todo", "attempt": 0, "depends": "x"}  # a bad depends blocks it at once
+        new, commands = fail_checks(state)
+        session = one(self, kinds(commands, "need-session"))
+        self.assertEqual((session["task"], session["need"]), ("1", "stop-1-a1"))
+        notify = one(self, kinds(commands, "notify"))
+        self.assertEqual((notify["task"], notify["need"]["id"]), ("2", "stop-2-a0"))
+        self.assertEqual(need_of(new, "stop-2-a0"), notify["need"])
+        self.assertEqual(len({c["id"] for c in commands}), len(commands))
+        outbox = new["coordinator"]["outbox"]
+        self.assertEqual([c["id"] for c in outbox], [c["id"] for c in commands])
+        self.assertEqual(len(kinds(outbox, "need-session")), 1)
+
+    def straight(self, state, event, options, why=None):
+        new, commands = step(state, event, NOW)
+        self.assertEqual(kinds(commands, "need-session"), [])
+        self.assertEqual(session_timers(new), [])
+        need = need_of(new, "stop-1-a1") or need_of(new, "stop-1-a0")
+        self.assertIsNotNone(need)
+        self.assertNotIn("owner", need)
+        self.assertEqual((need.get("reply"), need.get("options")), ("board", options))
+        self.assertTrue(need.get("why"), "the reason is in the why field")
+        if why:
+            self.assertEqual(need["why"], why)
+        self.assertEqual([c["need"] for c in kinds(commands, "notify") if c["need"]["id"] == need["id"]], [need])
+        self.assertNotIn(need["why"], need["text"])  # the text stays as raised
+        return new, need
+
+    def test_stops_that_go_straight_to_the_developer(self):
+        check = result("r1", "c.0", "checks-failed", failed=["unit"])
+        with self.subTest("PR closed unmerged"):
+            state = done_state()
+            state["coordinator"]["need_session"] = dict(SESSION)
+            _, need = self.straight(state, pr_state("pr-1-44-aa", "closed"), ["close task 1", "leave it"])
+            self.assertEqual(need["text"], "task 1 failed: PR #44 closed unmerged")
+        with self.subTest("bad depends before any start"):
+            state = feature_state({1: {"depends": "x"}})
+            state["coordinator"]["need_session"] = dict(SESSION)
+            new, need = self.straight(state, change("sc-1", op="phase", phase="running"), ["close task 1", "leave it"])
+            self.assertEqual(need["id"], "stop-1-a0")
+        with self.subTest("an open budget need"):
+            state = checking(budget_usd=5, needs=[{"id": "budget", "text": "Task starts are stopped", "task": None,
+                                                   "since": NOW, "reply": "board"}])
+            state["coordinator"]["cost"] = {"error": "no cost"}
+            self.straight(state, check, OPTIONS)
+        with self.subTest("a cost above the budget stop"):
+            state = checking(budget_usd=1)
+            state["coordinator"]["cost"] = {"total": 5}
+            self.straight(state, check, OPTIONS)
+        with self.subTest("a held plan approval"):
+            self.straight(checking(approval_required=True), check, OPTIONS)
+        with self.subTest("developer required"):
+            flow = {"feature": "f", "task": "1", "attempt": 1, "step": "implement", "count": 4,
+                    "open": [{"id": "a", "kind": "implement", "status": "pending", "timeout": 30}]}
+            state = state_with(flow, 1, "implementation")
+            state["coordinator"]["need_session"] = dict(SESSION)
+            new, _ = self.straight(state, result("r1", "a", "blocked", cause="metadata", text="approved"), OPTIONS)
+            self.assertEqual(flow_of(new)["reason"], "developer required")
+        with self.subTest("a third stop after two sessions"):
+            state = checking()
+            state["tasks"]["1"]["need_sessions"] = 2
+            new, _ = self.straight(state, check, OPTIONS)
+            self.assertEqual(new["tasks"]["1"]["need_sessions"], 2)
+        with self.subTest("a provider that cannot limit the tools"):
+            fact = {"on": False, "why": "provider codex cannot limit tools"}
+            new, _ = self.straight(checking(fact), check, OPTIONS, why="provider codex cannot limit tools")
+            self.assertNotIn("need_sessions", new["tasks"]["1"])
+        with self.subTest("a stop with no flow offers retry only when it can start again"):
+            self.no_flow_offers_retry_only_when_startable()
+
+    def no_flow_offers_retry_only_when_startable(self):
+        state = feature_state({1: {}})
+        state["coordinator"]["need_session"] = dict(SESSION)
+        state["coordinator"]["plans"] = {"1": {"hash": "h", "error": "bad plan config"}}  # the start is refused
+        new, commands = poke(state)
+        need = need_of(new, "stop-1-a0")
+        self.assertEqual((need.get("reply"), need.get("options")), ("board", ["close task 1", "leave it"]))
+        self.assertEqual(kinds(commands, "need-session"), [])
+        self.assertEqual(len(kinds(commands, "notify")), 1)
+
+    def test_sessions_need_off_sends_the_stop_to_the_developer(self):
+        fact = {"on": False, "why": "sessions.need is off"}
+        new, commands = fail_checks(checking(fact))
+        self.assertEqual(kinds(commands, "need-session"), [])
+        need = need_of(new)
+        self.assertEqual((need.get("reply"), need.get("options"), need.get("why")), ("board", OPTIONS, "sessions.need is off"))
+        self.assertTrue(need["text"].startswith("task 1 blocked:"))
+        self.assertNotIn("sessions.need is off", need["text"])
+        self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+        self.assertEqual(session_timers(new), [])
+
+    def test_the_decision_of_a_need_session_is_applied(self):
+        base = owned_stop()
+        self.assertEqual(len(session_timers(base)), 1)
+        with self.subTest("retry with a note waits for a free slot"):
+            new, commands = step(base, need_result("nr-1", decision="retry", note="rerun lint"), NOW)
+            req = one(self, new.get("requests") or [])
+            self.assertEqual((req["kind"], req["status"]), ("retry", "open"))
+            self.assertEqual(req["payload"], {"task": 1, "need": "stop-1-a1", "note": "rerun lint",
+                                              "seen": {"stopped": True, "attempt": 1}})
+            self.assertTrue(req["waiting"].startswith("queued"))
+            need = need_of(new)
+            self.assertEqual(need["owner"]["decision"], "retry")
+            self.assertNotIn("reply", need)
+            self.assertEqual(kinds(commands, "notify"), [])
+            self.assertEqual(session_timers(new), [])
+        for name, cost in (("over the budget", {"total": 5}), ("an unreadable cost", {"error": "no cost"})):
+            with self.subTest(f"retry {name}"):
+                state = deepcopy(base)
+                state["budget_usd"] = 1
+                state["coordinator"]["cost"] = cost
+                new, commands = step(state, need_result("nr-2", decision="retry", note="again"), NOW)
+                self.assertEqual(new.get("requests") or [], [])
+                self.escalated(new, commands)
+                self.assertIn("retry not queued", need_of(new)["text"])
+        with self.subTest("escalate"):
+            new, commands = step(base, need_result("nr-3", decision="escalate", reason="plan edit: step 3"), NOW)
+            self.escalated(new, commands)
+            self.assertIn("plan edit: step 3", need_of(new)["text"])
+            self.assertTrue(need_of(new)["text"].startswith("task 1 blocked:"))
+        with self.subTest("the timer of the session"):
+            due = one(self, [i for i in due_inputs(base, at(900)) if i["data"]["kind"] == "need-session"])
+            new, commands = step(base, due, at(900))
+            self.escalated(new, commands)
+            self.assertIn("need session timed out after 900 s", need_of(new)["text"])
+            late, more = step(new, need_result("nr-4", decision="retry"), at(901))
+            self.assertTrue(bookkeeping_only(new, late))
+            self.assertEqual((more, late.get("requests") or []), ([], []))
+        for name, event in (("a need that is gone", need_result("nr-5", need="stop-1-a9", decision="retry")),
+                            ("another since", need_result("nr-6", since="2026-12-27T13:00:00", decision="retry"))):
+            with self.subTest(name):
+                new, commands = step(base, event, NOW)
+                self.assertTrue(bookkeeping_only(base, new))
+                self.assertEqual((commands, new.get("requests") or []), ([], []))
+
+    def test_a_result_written_after_the_deadline_escalates(self):
+        base = owned_stop()
+        late = dict(need_result("nr-late", decision="retry", note="x"), ts=at(901))
+        new, commands = step(base, late, at(950))
+        self.assertEqual(new.get("requests") or [], [])
+        self.escalated(new, commands)
+        self.assertIn("after its time limit", need_of(new)["text"])
+        ok = dict(need_result("nr-ok", decision="retry", note="x"), ts=at(899))
+        new, _ = step(base, ok, at(950))
+        self.assertEqual(len(new.get("requests") or []), 1)
+
+    def test_a_timeout_above_a_day_is_no_session(self):
+        state, _ = fail_checks(checking())
+        self.assertFalse(flowy_step._need_fact({"coordinator": {"need_session": {"on": True, "timeout": 86401}}})["on"])
+        self.assertFalse(flowy_step._need_fact({"coordinator": {"need_session": {"on": True, "timeout": 10 ** 12}}})["on"])
+
+    def escalated(self, new, commands):
+        need = need_of(new)
+        self.assertEqual((need.get("reply"), need.get("options")), ("board", OPTIONS))
+        self.assertTrue(need.get("owner", {}).get("ended"))
+        self.assertEqual(session_timers(new), [])
+        self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+
+
+class StopAnswerTest(unittest.TestCase):
+    def escalated(self):
+        state, _ = fail_checks(checking())
+        state, _ = step(state, need_result("nr-1", decision="escalate", reason="a person decides"), NOW)
+        return state
+
+    def answer(self, state, text, id_="a-1", nid="stop-1-a1"):
+        return step(state, change(id_, op="answer", id=nid, text=text), NOW)
+
+    def test_answers_to_stop_needs(self):
+        flow_stop = self.escalated()
+        for text, note in (("retry", None), ("please rerun lint", "please rerun lint")):
+            with self.subTest(f"flow stop: {text}"):
+                new, commands = self.answer(flow_stop, text)
+                req = one(self, new.get("requests") or [])
+                want = {"task": 1, "need": "stop-1-a1", "seen": {"stopped": True, "attempt": 1}}
+                self.assertEqual(req["payload"], dict(want, **({"note": note} if note else {})))
+                self.assertEqual((req["status"], new["tasks"]["1"]["attempt"]), ("done", 2))
+                self.assertIsNone(need_of(new))
+                self.assertEqual(len(kinds(commands, "launch")), 2)
+        with self.subTest("flow stop: leave it"):
+            new, commands = self.answer(flow_stop, "leave it")
+            self.assertIsNone(need_of(new))
+            self.assertEqual((new["tasks"]["1"]["stage"], new.get("requests") or []), ("blocked", []))
+            self.assertEqual(kinds(commands, "launch"), [])
+        with self.subTest("flow stop: close task"):
+            new, _ = self.answer(flow_stop, "close task 1")
+            need = need_of(new)
+            self.assertNotIn("answer", need)
+            self.assertEqual(need.get("reply"), "board")
+            self.assertEqual(new["tasks"]["1"]["note"], "close task 1: answer through flowy-state, "
+                                                        "which closes the PR and issue")
+        with self.subTest("flow stop: retry while the task is being closed"):
+            state = deepcopy(flow_stop)
+            state["coordinator"]["closing"] = {"1": {"since": NOW, "stopped": []}}
+            new, commands = self.answer(state, "retry")
+            self.assertEqual((kinds(commands, "launch"), new["tasks"]["1"]["attempt"]), ([], 1))
+        with self.subTest("flow stop: refused retry"):
+            state = deepcopy(flow_stop)
+            state["coordinator"]["plans"] = {"1": {"hash": "h", "error": "bad plan config"}}
+            new, commands = self.answer(state, "retry")
+            need = need_of(new)
+            self.assertNotIn("answer", need)
+            self.assertNotIn("applied", need)
+            self.assertEqual((need.get("reply"), need.get("options")), ("board", OPTIONS))
+            self.assertIn("retry not started", need["text"])
+            self.assertIn("bad plan config", need["text"])
+            self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+            self.assertEqual(kinds(commands, "launch"), [])
+        closed, _ = step(done_state(), pr_state("pr-1-44-aa", "closed"), NOW)
+        self.assertEqual(need_of(closed).get("options"), ["close task 1", "leave it"])
+        for text in ("retry", "xyz"):
+            with self.subTest(f"closed PR: {text}"):
+                new, commands = self.answer(closed, text)
+                need = need_of(new)
+                self.assertNotIn("answer", need)
+                self.assertEqual(need.get("options"), ["close task 1", "leave it"])
+                self.assertIn("not one of the options", need["text"] + need.get("why", ""))
+                self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+                self.assertEqual(new.get("requests") or [], [])
+        with self.subTest("closed PR: leave it"):
+            new, _ = self.answer(closed, "leave it")
+            self.assertEqual((need_of(new), new["tasks"]["1"]["stage"]), (None, "failed"))
+        with self.subTest("a stop with no flow"):
+            self.answers_to_a_stop_with_no_flow()
+        with self.subTest("request ids are never repeated"):
+            self.request_ids_are_never_repeated()
+
+    def no_flow(self, plan_error=False):
+        need = {"id": "stop-1-a0", "task": "1", "since": NOW, "reply": "board", "options": list(OPTIONS),
+                "text": "task 1 blocked: depends is not a list of task numbers", "why": "no stored flow to resume"}
+        state = feature_state({1: {"stage": "blocked", "note": "depends is not a list of task numbers", "depends": []},
+                               2: {"stage": "implementation", "attempt": 1}}, needs=[need])
+        state["tasks"]["2"]["flow"] = {"feature": "f", "task": "2", "attempt": 1, "step": "branch", "count": 1,
+                                       "config": CONFIG, "open": [{"id": "x.0", "kind": "branch",
+                                                                   "status": "started", "timeout": 30}]}
+        state["coordinator"]["cap"] = 1  # the restarted task waits for a slot
+        if plan_error:
+            state["coordinator"]["plans"] = {"1": {"hash": "h", "error": "bad plan config"}}
+        return state
+
+    def answers_to_a_stop_with_no_flow(self):
+        with self.subTest("it can start again"):
+            new, commands = self.answer(self.no_flow(), "retry", nid="stop-1-a0")
+            task = new["tasks"]["1"]
+            self.assertEqual((task["stage"], task["note"]), ("todo", ""))
+            req = one(self, new.get("requests") or [])
+            self.assertEqual((req["kind"], req["payload"], req["status"]),
+                             ("start-task", {"task": 1, "need": "stop-1-a0"}, "open"))
+            self.assertIsNone(need_of(new, "stop-1-a0"))
+        with self.subTest("it cannot start"):
+            new, commands = self.answer(self.no_flow(plan_error=True), "retry", nid="stop-1-a0")
+            need = need_of(new, "stop-1-a0")
+            self.assertNotIn("answer", need)
+            self.assertEqual(need.get("options"), ["close task 1", "leave it"])
+            self.assertEqual([c["need"] for c in kinds(commands, "notify")], [need])
+            self.assertEqual(new.get("requests") or [], [])
+            self.assertEqual(new["tasks"]["1"]["stage"], "blocked")
+
+    def request_ids_are_never_repeated(self):
+        state = self.escalated()
+        seq = state["coordinator"]["seq"]
+        state.setdefault("requests", []).append({"id": f"r{seq + 5}", "kind": "revise-plan", "payload": {"text": "x"},
+                                                 "status": "open", "since": NOW})
+        new, _ = self.answer(state, "retry")
+        self.assertEqual([r["id"] for r in new["requests"]], [f"r{seq + 5}", f"r{seq + 6}"])
+        later, _ = step(new, request("req-add", "add-task", title="T", what="W", depends_on=[]), NOW)
+        self.assertEqual([r["id"] for r in later["requests"]], [f"r{seq + 5}", f"r{seq + 6}", f"r{seq + 7}"])
+        replay, commands = self.answer(new, "retry")
+        self.assertEqual((replay, commands), (new, []))
+
+
 class RecoveryTest(unittest.TestCase):
     def running(self):
         """Task 1 with two parallel checks open: c.0 (lint) and c.1 (unit)."""
@@ -1489,6 +1850,23 @@ class RecoveryTest(unittest.TestCase):
                                                               "age": 0}} if facts else {"c.1": alive})
                 self.assertEqual([(d["task"], d["action"], d["decision"]) for d in got],
                                  [("1", "c.0", want), ("1", "c.1", "leave")])
+
+    def test_an_owned_need_is_not_started_again_and_its_deadline_holds(self):
+        state, _ = fail_checks(checking())
+        before = deepcopy(state)
+        new, commands = recover(state, {}, NOW)
+        self.assertEqual(kinds(commands, "need-session"), [])
+        self.assertEqual(session_timers(new), session_timers(before))
+        self.assertEqual(len(session_timers(new)), 1)
+        self.assertEqual(need_of(new)["owner"], need_of(before)["owner"])
+        self.assertEqual(len(kinds(new["coordinator"]["outbox"], "need-session")), 1)
+        due = one(self, [i for i in due_inputs(new, at(900)) if i["data"]["kind"] == "need-session"])
+        late, more = step(new, due, at(900))
+        need = need_of(late)
+        self.assertEqual((need.get("reply"), need.get("options")), ("board", OPTIONS))
+        self.assertTrue(need.get("owner", {}).get("ended"))
+        self.assertEqual(session_timers(late), [])
+        self.assertEqual([c["need"] for c in kinds(more, "notify")], [need])
 
     def test_recovery_looks_only_at_active_flows_and_open_actions(self):
         state = self.running()

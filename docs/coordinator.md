@@ -70,7 +70,7 @@ Text, size and secret rules are the ones of `flowy_events.validate`. `id` is che
 | `pr-state` | the PR-state action (task 7) | `pr-<task>-<pr>-<obs>`, `<obs>` = first 16 hex of sha256 over `head`, `state`, `ci`, `unresolved`, the PR's GitHub `updatedAt`, and the id and attempt of the latest CI run | `{"pr": int, "state": "open" or "merged" or "closed", "head": str, "ci": "pending" or "passed" or "failed" or "none", "unresolved": int}` |
 | `state-change` | `flowy-state` (every write that is not one of the types above) | `sc-<uuid4 hex>` | `{"op": str, ...}`, see below |
 | `timer` | the coordinator, for a timer in `state.timers` that is due | `timer-<timer id>-<digits of its due time>` (cut and hashed above 100 characters) | `{"timer": "<timer id>", "kind": "action-timeout" or "wake"}` |
-| `need-result` | the `need-session` helper (`bin/flowy_need.py`) | `need-<task>-<need id>-<8 hex of sha256(since)>`, the same for one raise | `{"need": str, "since": str, "decision": "retry" or "escalate", "note"?: str (retry, at most 2000), "reason"?: str (escalate), "spawn"?: str, "session"?: str}`; `step` applies it (task 3 of #569) |
+| `need-result` | the `need-session` helper (`bin/flowy_need.py`) | `need-<task>-<need id>-<8 hex of sha256(since)>`, the same for one raise | `{"need": str, "since": str, "decision": "retry" or "escalate", "note"?: str (retry, at most 2000), "reason"?: str (escalate), "spawn"?: str, "session"?: str}`; `step` applies it (task 3 of #569); the loop sets its `ts` to the time the file was written (the name's time_ns), and a result written after the owner's deadline escalates |
 
 `result.type` is one of the values of `flowy_flow.RESULTS[kind]` for the open action (`branch-ready`, `tests-written`,
 `red-ok`, `red-invalid`, `red-unjudged`, `committed`, `implemented`, `generated`, `checks-passed`, `checks-failed`,
@@ -216,8 +216,11 @@ New block (`state.coordinator`):
 |---|---|---|
 | `seen` | list of strings | the last 500 input ids handled |
 | `outbox` | list of commands | commands saved but not yet confirmed as run |
-| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay |
-| `seq` | int | number of inputs handled; used for the next request id `r<seq>` and for the `updated` order |
+| `timers` | list of `{id, due, kind, task}` | `due` is an ISO time; `action-timeout` per open action, `wake` for a retry delay, `pr-poll`, and `need-session` (`{id, due, task, need, since}`: the deadline of a need session, due = start + `sessions.need_timeout_seconds`; it fires once and escalates the need) |
+| `seq` | int | number of inputs handled; used for the `updated` order; request ids are `r<k>` with k above `seq` and every stored request number |
+| `need_session` | `{on, timeout}` or `{on: false, why}` | a fact the loop hands to `step` (from `sessions.need`, `sessions.need_timeout_seconds` and the provider check); never saved |
+
+Need sessions (ADR 0083): a stop need `stop-<n>-a<k>` that `step` raises gets an `owner` (`{since, started, timeout}`, later `decision: "retry"` or `ended: <reason>`) when a session starts; the task counts it in `need_sessions` (at most 2). While the `owner` is set and not ended, the need has no `reply`, so `flowy-state wait --any` does not list it. A decision `escalate`, a bad or late result, a timeout (the `need-session` timer) or a refused retry ends the owner and sets `reply: board`, `options` (`retry`, `close task <n>`, `leave it`; a closed PR and a stop that cannot start again offer no `retry`), and one `notify`. Stops that get no session (closed PR, no stored flow, open `budget` need or cost above the stop, held plan approval, `developer required`, `sessions.need` off, a provider without read-only tools, or 2 sessions already) get the same `reply` and `options` at once, with the reason in the `why` field. The board answer is applied by `step` with no model: `retry` or free text (a note) is a `retry` request with `need` in its payload (`start-task` for a stop with no flow), `close task <n>` goes through `flowy-state` (close inputs), `leave it` drops the need. A refused or closed retry raises the need again with the reason.
 
 `step` takes `now` as an argument and stamps `updated`, `since` and `due` from it.
 
