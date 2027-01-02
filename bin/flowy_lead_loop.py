@@ -546,7 +546,8 @@ class Loop:
         self.gh = make_gh(self.ws_name)
         self.ctx = types.SimpleNamespace(ws_dir=self.ws_dir, run=self.run_name, run_dir=self.rd, plan=self.plan,
                                          repo=self.repo, ws_name=self.ws_name, base=self.plan["base"],
-                                         state=self.state, gh=self.gh, record=self.record)
+                                         state=self.state, gh=self.gh, record=self.record,
+                                         folders=self.folders)
 
     def run(self):
         with keep_awake(self.keep_awake):
@@ -601,6 +602,9 @@ class Loop:
                 res = {"id": cmd["id"], "ok": False, "reason": "the run stopped"}
             elif cmd["type"] not in EXEC:
                 res = {"id": cmd["id"], "ok": False, "reason": f"unknown command {cmd['type']}"}
+            elif cmd["type"] == "ask" and self.state.get("status") != "running":
+                # a paused or stopped run (or one whose plan check failed) starts no model
+                res = {"id": cmd["id"], "ok": False, "released": True, "reason": "the run is not running"}
             elif cmd["type"] == "merge" and (self.state.get("status") != "running" or merged_now):
                 # a paused or stopped run writes nothing remote, and after a merge the next waits for its base CI:
                 # the intent is released, not executed

@@ -26,11 +26,16 @@ PLAIN_ID_RE = re.compile(r"[A-Za-z]{0,3}\d+|tq-\d+-\d+|t\d+-a\d+-[0-9a-f]+(\.\d+
 ALLOW_RE = re.compile(r"\W*allow\b", re.I)
 
 
-def _newest_question(fdir, n):
+def _newest_question(fdir, n, action=None):
+    """The newest question event of task n; with `action`, only one raised by that flow action (an event that
+    names another action belongs to another continuation)."""
     found = None
     for e in flowy_events.read_events(fdir):
-        if e.get("type") == "question" and str(e.get("task")) == str(n):
-            found = e
+        if e.get("type") != "question" or str(e.get("task")) != str(n):
+            continue
+        if action is not None and e.get("action") not in (None, action):
+            continue
+        found = e
     return found
 
 
@@ -45,7 +50,7 @@ def plain_question(fdir, state, need):
             return False
         if (flow.get("continuation") or {}).get("id") != need.get("id"):
             return False
-        ev = _newest_question(pathlib.Path(fdir), n)
+        ev = _newest_question(pathlib.Path(fdir), n, need.get("id"))
         if ev is None:
             return False
         data = ev.get("data")
@@ -157,9 +162,36 @@ def _ledger(run_dir, kind, model, session, tokens):
         pass
 
 
+def _spend_left(ctx):
+    """None when a model may be launched, else why not: the run's recorded cost is unknown or at the budget."""
+    plan = getattr(ctx, "plan", None)
+    if not isinstance(plan, dict) or "budget_usd" not in plan:
+        return None
+    import flowy_lead_loop
+    folders = list((getattr(ctx, "folders", None) or {}).values())
+    cost = flowy_lead_loop.run_cost(ctx.ws_dir, ctx.run_dir, folders)
+    if cost is None:
+        return "the run cost is unknown"
+    if cost >= plan["budget_usd"]:
+        return f"the run budget is spent ({cost:.2f} of {plan['budget_usd']})"
+    return None
+
+
+class Deferred(Exception):
+    """No model was launched; the need is asked again later."""
+
+
 def _session(ctx, kind, model, text, timeout):
-    """(decision dict, None) or (None, why the need stays with the developer)."""
-    code, out, why, sid = flowy_lead.headless(ctx.run_dir, kind, model, text, timeout)
+    """(decision dict, None) or (None, why the need stays with the developer); Deferred before a launch."""
+    late = _spend_left(ctx)
+    if late:
+        raise Deferred(late)
+    notes = []
+    code, out, why, sid = flowy_lead.headless(ctx.run_dir, kind, model, text, timeout, notes=notes)
+    if notes:  # the charge is missing from the run cost: keep it visible, use nothing of the session
+        gap = "; ".join(str(x) for x in notes)
+        _cost_gap(ctx, kind, sid, gap)
+        return None, f"cost not recorded, answer not used: {gap}"
     tokens = _transcript_tokens(sid)
     _ledger(ctx.run_dir, kind, model, sid, tokens)
     if why or code != 0:
@@ -170,6 +202,15 @@ def _session(ctx, kind, model, text, timeout):
     if got is None:
         return None, "the session gave no valid decision"
     return got, None
+
+
+def _cost_gap(ctx, kind, sid, gap):
+    """Persist a missing charge in the run folder (the run state reads it back as a cost gap)."""
+    try:
+        with open(pathlib.Path(ctx.run_dir) / "cost_gaps.jsonl", "a") as f:
+            f.write(json.dumps({"kind": kind, "session_id": sid, "reason": gap}) + "\n")
+    except OSError:
+        pass
 
 
 def _feature(ctx, issue):
@@ -204,21 +245,24 @@ def ask(ctx, issue, need):
     fdir, fstate = _feature(ctx, issue)
     if fdir is None:
         return {"ok": False, "developer": "no feature folder"}
-    ev = _newest_question(fdir, need.get("task"))
+    ev = _newest_question(fdir, need.get("task"), need.get("id"))
     if ev is None or not plain_question(fdir, fstate, need):
         return {"ok": False, "developer": "not a plain task question"}
     rules = flowy_lead.rules_path(ctx.ws_dir, issue) or pathlib.Path(ctx.run_dir) / "rules.md"
     text = brief(fdir, fstate, need, ev.get("data") or {}, rules)
     model = (ctx.state or {}).get("leader_model") or (fstate or {}).get("leader_model") or ""
-    got, why = _session(ctx, "ask", model, text, LEADER_TIMEOUT)
     by = "leader"
-    if got and got["decision"] == "advisor":
-        by = "advisor"
-        got, why = _session(ctx, "advisor", _advisor_model(ctx),
-                            text + "\nquestion for the advisor (advice only):\n" + got["question"] + "\n",
-                            ADVISOR_TIMEOUT)
+    try:
+        got, why = _session(ctx, "ask", model, text, LEADER_TIMEOUT)
         if got and got["decision"] == "advisor":
-            got, why = None, "the advisor asked for an advisor"
+            by = "advisor"
+            got, why = _session(ctx, "advisor", _advisor_model(ctx),
+                                text + "\nquestion for the advisor (advice only):\n" + got["question"] + "\n",
+                                ADVISOR_TIMEOUT)
+            if got and got["decision"] == "advisor":
+                got, why = None, "the advisor asked for an advisor"
+    except Deferred as late:
+        return {"ok": False, "deferred": str(late)}
     if got is None:
         return {"ok": False, "developer": why}
     if got["decision"] == "developer":
