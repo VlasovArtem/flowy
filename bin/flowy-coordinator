@@ -55,6 +55,7 @@ import flowy_scope  # noqa: E402
 import flowy_tick_report  # noqa: E402
 import flowy_tick_spec  # noqa: E402
 import flowy_commands  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 import flowy_inbox  # noqa: E402
@@ -118,7 +119,6 @@ _CONFIG = object()  # `pr_poll` default: read coordinator.pr_poll_seconds from t
 class Loop:
     def __init__(self, fdir, ctx=None, clock=None, sleep=time.sleep, poll=POLL, hook=None, inspect=probe,
                  configure=None, pr_poll=_CONFIG):
-        self.pr_poll = pr_poll  # seconds between the polls of the open task PRs, or None for no poll timer
         self.configure = configure or flow_config
         self.configs = {}  # flow config per review level, for this process
         self.fdir = pathlib.Path(fdir)
@@ -128,6 +128,19 @@ class Loop:
         self.sleep, self.poll, self.hook, self.inspect = sleep, poll, hook, inspect
         self.lock_fd = None
         self.refused = set()  # ids of timer inputs that step refused: never written again by this process
+        self.pr_poll = self.read_pr_poll() if pr_poll is _CONFIG else pr_poll  # seconds between the polls of the open task PRs, or None
+
+    def read_pr_poll(self):
+        """coordinator.pr_poll_seconds, read once per process; a bad value is logged and the default is used."""
+        key = "coordinator.pr_poll_seconds"
+        ws = self.fdir.parent.parent if self.fdir.parent.name == "features" else None
+        if ws is not None and not (ws / "flowy.yaml").is_file():
+            ws = None
+        try:
+            return flowy_config.get(key, ws)
+        except ConfigError as exc:
+            self.ctx.log(f"{key}: {exc}; using {flowy_step.DEFAULT_PR_POLL}")
+            return flowy_step.DEFAULT_PR_POLL
 
     def point(self, name):
         if self.hook:
@@ -242,16 +255,18 @@ class Loop:
             out[str(n)] = self.fact_of(raw)
         return out
 
-    @staticmethod
-    def planned(state, plans):
-        return dict(state, coordinator=dict(state.get("coordinator") or {}, plans=plans))
+    def planned(self, state, plans):
+        coord = dict(state.get("coordinator") or {}, plans=plans)
+        if self.pr_poll is not None:
+            coord["pr_poll"] = self.pr_poll
+        return dict(state, coordinator=coord)
 
     @staticmethod
     def unplanned(state):
         coord = state.get("coordinator")
-        if not isinstance(coord, dict) or "plans" not in coord:
+        if not isinstance(coord, dict) or not ({"plans", "pr_poll"} & set(coord)):
             return state
-        return dict(state, coordinator={k: v for k, v in coord.items() if k != "plans"})
+        return dict(state, coordinator={k: v for k, v in coord.items() if k not in ("plans", "pr_poll")})
 
     def write_plan(self, path, base, new):
         """Replace `path` (which held `base` when it was read) by `new`, and never a concurrent save: the file is moved
@@ -644,7 +659,8 @@ def main(argv):
         print(f"flowy-coordinator: {exc}", file=sys.stderr)
         return 2
     try:
-        return Loop(fdir, poll=poll).run()
+        extra = {"pr_poll": None} if os.environ.get("FLOWY_TEST") == "1" and os.environ.get("FLOWY_PR_POLL") == "off" else {}
+        return Loop(fdir, poll=poll, **extra).run()
     except (CoordinatorError, flowy_store.StoreError, flowy_inbox.InboxError, OSError, ValueError) as exc:
         print(f"flowy-coordinator: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

@@ -196,6 +196,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.delete_remote_branch` | bool | true, false | false |
 | `cleanup.auto` | bool | true, false | false |
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
+| `coordinator.pr_poll_seconds` | int | >= 30 | 120 |
 | `engine` | enum | model, tick, coordinator | coordinator |
 | `planning.max_parallel_tasks` | int | >= 1 | 2 |
 | `planning.approval_rounds` | int | >= 1 | 2 |
@@ -206,6 +207,8 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `tick.max_fixes` | int | 1 to 10 | 3 |
 | `tick.companion_layout` | enum | standard, tui | standard |
 | `tick.ci` | bool | true, false | true |
+
+`coordinator.pr_poll_seconds`: while a task PR is open, the coordinator polls the open task PRs at this interval (at least 30 s, one `gh` call per PR) and starts the dependent task when one is merged.
 
 `engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `coordinator`) with a deprecation warning on stderr.
 
