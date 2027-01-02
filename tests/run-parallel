@@ -65,6 +65,7 @@ UNIT_FILES = frozenset((
     "test_flowy_cleanup",
     "test_flowy_claude_tools",
     "test_flowy_commands",
+    "test_flowy_merge",
     "test_flowy_design",
     "test_flowy_coordinator",
     "test_flowy_need", "test_flowy_wrapup",

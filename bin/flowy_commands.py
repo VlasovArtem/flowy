@@ -196,6 +196,11 @@ def prepare_agent(fdir, n, action_id):
     return argv, env, spec["cwd"]
 
 
+def worktree_head(path):
+    """The commit sha at HEAD of the worktree `path`, or None (any error). Not implemented yet."""
+    return None
+
+
 def exec_agent(fdir, n, action_id):
     """Replace this process with the action's command. Does not return; exits EXIT_SPEC with a message on failure."""
     import flowy_pr_round

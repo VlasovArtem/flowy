@@ -1,0 +1,200 @@
+"""bin/flowy_merge.py: the merge helper of a task PR, with a fake gh runner and a fake notifier (ADR 0084)."""
+import contextlib
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tests.helpers import BIN
+from tests.state_helper import write_state
+
+sys.path.insert(0, str(BIN))
+import flowy_merge  # noqa: E402
+import flowy_review_ship  # noqa: E402
+
+HEAD = "abc1234"
+
+
+def view(**over):
+    base = {"state": "OPEN", "mergedAt": None, "headRefOid": HEAD, "updatedAt": "2026-12-27T10:00:00Z",
+            "url": "https://github.com/o/r/pull/7", "baseRefName": "epic/x", "isDraft": True, "reviewDecision": "",
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "status": "COMPLETED",
+                                   "conclusion": "SUCCESS", "startedAt": "2026-12-27T09:00:00Z",
+                                   "detailsUrl": "https://github.com/o/r/actions/runs/1/job/5"}]}
+    return {k: v for k, v in dict(base, **over).items() if v is not ...}
+
+
+def threads(*resolved):
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [{"isResolved": r} for r in resolved]}}}}}
+
+
+class FakeGh:
+    """A gh runner that records every call. `pr ready` and `pr merge` answer `ready` and `merge` (a code, or an
+    exception to raise); a merge that works turns the PR into a merged one for the next `pr view`."""
+
+    def __init__(self, view_=None, graph=None, ready=0, merge=0):
+        self.view, self.graph, self.ready, self.merge = view_ or view(), graph or threads(), ready, merge
+        self.calls = []
+
+    def __call__(self, args, cwd, timeout):
+        args = list(args)
+        self.calls.append(args)
+        if args[:2] == ["pr", "view"]:
+            return 0, json.dumps(self.view), ""
+        if args[0] == "api":
+            return 0, json.dumps(self.graph), ""
+        answer = self.ready if args[:2] == ["pr", "ready"] else self.merge
+        if isinstance(answer, BaseException):
+            raise answer
+        if answer == 0 and args[:2] == ["pr", "merge"]:
+            self.view = dict(self.view, state="MERGED", mergedAt="2026-12-27T11:00:00Z")
+        return answer, "", "boom: not allowed" if answer else ""
+
+    def names(self):
+        return [" ".join(a[:3]) if a[:2] == ["pr", "view"] else "graphql" if a[0] == "api" else " ".join(a)
+                for a in self.calls]
+
+
+class MergeCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        home = pathlib.Path(self._tmp.name) / "home"
+        home.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.fdir = pathlib.Path(self._tmp.name) / "f"
+        self.repo = self.fdir / "repo"
+        self.repo.mkdir(parents=True)
+        (self.fdir / "inbox").mkdir()
+        self.rdir = self.fdir / "tasks" / "1" / ".run"
+        self.rdir.mkdir(parents=True)
+        self.set_up_feature()
+        self.notes = []
+
+    def set_up_feature(self, branch="epic/x", head=HEAD, level="heavy"):
+        write_state(self.fdir, {"feature": "f", "repo": str(self.repo), "branch": branch,
+                                "tasks": {"1": {"attempt": 1, "pr": 7, "stage": "pr-review"}}})
+        (self.fdir / "tasks" / "1" / "0_plan.md").write_text(f"---\ntask: 1\nreview: {level}\n---\n\n# Task 1\n")
+        if head is None:
+            (self.rdir / "final-a1.head").unlink(missing_ok=True)
+        else:
+            (self.rdir / "final-a1.head").write_text(head + "\n")
+
+    def notify(self, fdir, items):
+        self.notes.append((str(fdir), list(items)))
+
+    def run_helper(self, gh, git_base="main", head=HEAD, base="epic/x"):
+        def read_base(*args, **kwargs):
+            if isinstance(git_base, BaseException):
+                raise git_base
+            return git_base
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = flowy_merge.run(self.fdir, "1", 7, head, base, gh, git_base=read_base, notify=self.notify)
+        return code, out.getvalue()
+
+    def degraded_round(self):
+        path = self.rdir / "revmux-r1.json"
+        path.write_text(json.dumps({"outcome": "degraded", "level": "heavy", "missing": []}))
+        return path
+
+
+class MergeTest(MergeCase):
+    def test_a_qualifying_pr_is_marked_ready_and_squash_merged(self):
+        gh = FakeGh()
+        code, _ = self.run_helper(gh)
+        self.assertEqual(code, 0)
+        self.assertEqual(gh.names(), ["pr view 7", "graphql", "pr ready 7",
+                                      f"pr merge 7 --squash --match-head-commit {HEAD}", "pr view 7"])
+        self.assertEqual(self.notes, [])
+        self.assertEqual(len(os.listdir(self.fdir / "inbox")), 1)  # the fresh merged pr-state
+        gh = FakeGh(view(isDraft=False))
+        self.assertEqual(self.run_helper(gh)[0], 0)
+        self.assertNotIn("pr ready 7", gh.names())
+        self.assertIn(f"pr merge 7 --squash --match-head-commit {HEAD}", gh.names())
+        with self.subTest("an accepted single-provider review"):
+            path = self.degraded_round()
+            gh = FakeGh()
+            self.run_helper(gh)
+            self.assertNotIn(f"pr merge 7 --squash --match-head-commit {HEAD}", gh.names())
+            (self.rdir / "review-accepted.json").write_text(json.dumps({"digest": flowy_review_ship.digest([path])}))
+            gh = FakeGh()
+            self.run_helper(gh)
+            self.assertIn(f"pr merge 7 --squash --match-head-commit {HEAD}", gh.names())
+
+    def test_a_live_refusal_calls_no_ready_or_merge(self):
+        paused = {"outcome": "paused"}
+
+        def degrade(test):
+            test.degraded_round()
+
+        def pause(test):
+            (test.rdir / "revmux-r1.json").write_text(json.dumps(paused))
+
+        cases = [("live head moved", {"view_": view(headRefOid="def5678")}, {}, None),
+                 ("head file missing", {}, {"head": None}, None),
+                 ("head file of an older head", {}, {"head": "abc0000"}, None),
+                 ("live base moved", {"view_": view(baseRefName="other")}, {}, None),
+                 ("base is git.base", {"view_": view(baseRefName="main")}, {"branch": "main", "base": "main"}, None),
+                 ("git.base unreadable", {}, {}, OSError("no flowy")),
+                 ("checks pending", {"view_": view(statusCheckRollup=[{"__typename": "CheckRun", "name": "u",
+                                                                        "status": "IN_PROGRESS"}])}, {}, None),
+                 ("no checks", {"view_": view(statusCheckRollup=[])}, {}, None),
+                 ("unresolved thread", {"graph": threads(False)}, {}, None),
+                 ("changes requested", {"view_": view(reviewDecision="CHANGES_REQUESTED")}, {}, None),
+                 ("review decision missing", {"view_": view(reviewDecision=...)}, {}, None),
+                 ("degraded heavy review", {}, {}, degrade), ("paused review round", {}, {}, pause)]
+        for name, gh_args, feature, extra in cases:
+            with self.subTest(name):
+                self.set_up_feature(**{k: v for k, v in feature.items() if k in ("branch", "head")})
+                for old in self.rdir.glob("revmux-*.json"):
+                    old.unlink()
+                git_base = extra if isinstance(extra, BaseException) else "main"
+                if callable(extra):
+                    extra(self)
+                gh = FakeGh(**gh_args)
+                before = self.notes[:]
+                code, out = self.run_helper(gh, git_base=git_base, base=feature.get("base", "epic/x"))
+                self.assertEqual(code, 0)
+                self.assertFalse([c for c in gh.calls if c[:2] in (["pr", "ready"], ["pr", "merge"]) ], gh.calls)
+                self.assertEqual(self.notes, before)
+                self.assertEqual(len(out.strip().splitlines()), 1, out)
+        with self.subTest("already merged"):
+            self.set_up_feature()
+            gh = FakeGh(view(state="MERGED", mergedAt="2026-12-27T11:00:00Z"))
+            code, out = self.run_helper(gh)
+            self.assertEqual(code, 0)
+            self.assertIn("already merged", out)
+            self.assertFalse([c for c in gh.calls if c[:2] in (["pr", "ready"], ["pr", "merge"])])
+            self.assertEqual(self.notes, [])
+
+    def test_a_failed_ready_or_merge_is_notified(self):
+        state_path = self.fdir / "state.json"
+        before = state_path.read_bytes()
+        cases = [("ready fails", {"ready": 1}, "boom", False),
+                 ("merge fails", {"merge": 1}, "boom", True),
+                 ("merge times out", {"merge": subprocess.TimeoutExpired("gh", 20)}, "timed out", True)]
+        for name, kwargs, reason, merge_called in cases:
+            with self.subTest(name):
+                self.notes.clear()
+                gh = FakeGh(**kwargs)
+                code, _ = self.run_helper(gh)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(self.notes), 1)
+                text = json.dumps(self.notes[0][1])
+                for part in ("task 1", "7", reason):
+                    self.assertIn(part, text)
+                self.assertEqual(any(c[:2] == ["pr", "merge"] for c in gh.calls), merge_called)
+                self.assertEqual(state_path.read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
