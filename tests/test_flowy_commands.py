@@ -509,6 +509,28 @@ class BackgroundCommandTest(CommandsCase):
         self.assertIsNone(self.ctx.pr_pending)
         self.assertEqual(self.lines, [])
 
+    def test_need_session_starts_the_detached_helper(self):
+        since = "2027-01-02T10:00:00"
+        cmd = {"id": "i.c5", "type": "need-session", "task": "1", "need": "stop-1-a1", "since": since, "timeout": 900}
+        flowy_commands.run(cmd, self.ctx, state())
+        self.assertEqual([s["argv"] for s in self.runner.started],
+                         [HELPER + ["need-session", str(self.fdir), "1", "stop-1-a1", since, "900"]])
+        self.assertEqual(self.runner.started[0]["log"], str(self.fdir / "tasks" / "1" / ".run" / "need.log"))
+        self.assertEqual(self.lines, [])
+        self.runner.started.clear()
+        for bad in ({"task": "../x"}, {"need": "stop-2-a1"}, {"need": "stop-1-b1"}, {"since": "x y"}, {"timeout": 0}):
+            with self.subTest(bad):
+                flowy_commands.run(dict(cmd, **bad), self.ctx, state())
+        self.assertEqual(self.runner.started, [])
+        self.assertEqual(len(self.lines), 5)
+        self.assertEqual(flowy_commands.helper_of(HELPER + ["need-session", "/f", "1", "stop-1-a1", since, "900"]),
+                         "need-session")
+        runner = flowy_commands.Runner()
+        alive = mock.Mock(poll=mock.Mock(return_value=None), pid=1)
+        with mock.patch("subprocess.Popen", return_value=alive):
+            runner.start(HELPER + ["need-session", "/f", "1", "stop-1-a1", since, "900"])
+        self.assertEqual((runner.in_flight(), runner.in_flight("need-session")), (1, 1))
+
     def test_the_real_runner_counts_the_helpers_that_run(self):
         runner = flowy_commands.Runner()
         done = mock.Mock(poll=mock.Mock(return_value=0))

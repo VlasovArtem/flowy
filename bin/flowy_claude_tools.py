@@ -12,6 +12,7 @@ TABLE: dict[str, list[str]] = {
     "spawn:implementer": list(_EDIT),
     "spawn:fixer": list(_EDIT),
     "spawn:reviewer": list(_READ),
+    "need:orchestrator": ["Read", "Grep", "Glob"],
     "action:decider": ["Read", "Grep", "Glob", "Write"],
     "action:tests": list(_EDIT),
     "action:implement": list(_EDIT),

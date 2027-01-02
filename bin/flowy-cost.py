@@ -175,7 +175,7 @@ AGENT_STEPS = {
     "code-reviewer": ("review", "code_reviewer"), "security-reviewer": ("review", "code_reviewer"),
     "verifier": ("review-verify", "verifier"),
 }
-ORCH_STEPS = ("specs", "plan", "decompose", "planning", "orchestrator")
+ORCH_STEPS = ("specs", "plan", "decompose", "planning", "orchestrator", "need")
 
 
 START = re.compile(r"^(?:run\s+)?`?/flowy-feature(?=[\s`]|$)", re.I)
@@ -635,7 +635,18 @@ def summarize(d):
         r["spawned"] = n_role.get(r["role"], 0)
         r["own"] = len(own.get(r["role"], ()))
         r["subagent_sessions"] = len(via.get(r["role"], set()) - own.get(r["role"], set()))
+    needs = {}
+    for e in spawned.values():
+        nid = e.get("need")
+        m = re.fullmatch(r"stop-(\d+)-a\d+", nid) if isinstance(nid, str) else None
+        if m:
+            r = needs.setdefault(nid, {"need": nid, "task": m.group(1), "sessions": 0, "usd": None})
+            r["sessions"] += 1
+            for i, part in snap_by_spawn.get(e.get("spawn"), []):
+                if part and all(usd is not None for _, _, usd, _ in part):
+                    r["usd"] = round((r["usd"] or 0) + sum(usd for _, _, usd, _ in part), 4)
     return {
+        "by_need": [needs[k] for k in sorted(needs)],
         "total": total, "by_step": by_step,
         "by_provider": by_provider, "by_role": by_role,
         "by_model": _group(items, lambda i, m: (m,), ("model",)),
@@ -728,6 +739,9 @@ def render(d, sessions=False, sm=None):
     lines += group_table("By provider:", "provider", sm["by_provider"])
     lines += group_table("By role:", "role", sm["by_role"])
     lines += group_table("By model:", "model", sm["by_model"])
+    if sm.get("by_need"):
+        lines += ["", "By need:", "", "| Need | Task | Sessions | " + USD + " |", "|---|---|---|---|"]
+        lines += [f"| {r['need']} | {r['task']} | {r['sessions']} | {_usd(r['usd'])} |" for r in sm["by_need"]]
     if sm["coverage"]:
         lines += ["", "Coverage (spawned sessions with a cost snapshot):", "",
                   "| Provider | Spawned | Counted | Priced | Unpriced | Partial |", "|---|---|---|---|---|---|"]
