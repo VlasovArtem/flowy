@@ -277,7 +277,7 @@ class FlowyAccountsTest(unittest.TestCase):
                 self.assertIn("# keep this too", updated)
                 self.assertIn("effort: high", updated)
                 self.assertIn("agent_accounts:", updated)
-                self.assertRegex(updated, r"(?m)^engine: tick$")
+                self.assertRegex(updated, r"(?m)^engine: coordinator$")
                 self.assertNotIn("runner: tick", updated)
                 self.assertNotIn("planning:", updated)
                 request = types.SimpleNamespace(path=str(config))

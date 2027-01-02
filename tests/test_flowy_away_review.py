@@ -46,7 +46,7 @@ class AwayReviewTest(unittest.TestCase):
         self.home.mkdir()
         self.ws = base / "ws"
         (self.ws / "features").mkdir(parents=True)
-        (self.ws / "flowy.yaml").write_text("name: ws\n")
+        (self.ws / "flowy.yaml").write_text("name: ws\nengine: model\n")
         name = register_workspace(self, self.ws)
         env = mock.patch.dict(os.environ, {"HOME": str(self.home), "PATH": os.environ["PATH"],
                                            "FLOWY_CONFIG_WS": name}, clear=True)
@@ -76,7 +76,7 @@ class AwayReviewTest(unittest.TestCase):
         self.F.mkdir(parents=True)
         (self.F / "0_specs.md").write_text("# specs\n")
         (self.F / "1_plan.md").write_text(ELIGIBLE_PLAN)
-        (self.ws / "flowy.yaml").write_text("name: ws\n" + (f"planning:\n  approval_rounds: {limit}\n" if limit else ""))
+        (self.ws / "flowy.yaml").write_text("name: ws\nengine: model\n" + (f"planning:\n  approval_rounds: {limit}\n" if limit else ""))
         r = self.st("init", "--budget", "5")
         self.assertEqual(r.returncode, 0, r.stderr)
         repo = self.ws.parent / "repo"  # the checkout the route reads Paths against
@@ -90,7 +90,7 @@ class AwayReviewTest(unittest.TestCase):
     def st(self, *args, sid=None):
         env = dict(os.environ)
         env["CLAUDE_CODE_SESSION_ID"] = sid or self.sid
-        real_yq = {"yq": lambda argv, kw: subprocess.CompletedProcess(argv, 0, "{}", "")}  # the unit guard forbids the real yq: no routing key
+        real_yq = {"yq": lambda argv, kw: subprocess.CompletedProcess(argv, 0, '{"engine": "model"}', "")}  # the unit guard forbids the real yq: no routing key; the engine of the fixture workspace
         return run_state(self.F, *args, env=env, tools=real_yq)
 
     def state_call(self, fdir, *args):

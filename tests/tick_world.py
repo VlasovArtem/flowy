@@ -182,7 +182,7 @@ class World:
             with mock.patch.object(flowy_schedule_inputs, "_warned", False):  # a process of its own warns again
                 try:
                     r = run_state(argv[1], *argv[2:], env=dict(os.environ) if env is None else env,
-                                  tools=self.tools())
+                                  tools=self.tools(), clock=getattr(self, "clock", None))
                 except Exception as exc:  # as a process: a traceback and exit 1
                     return done(argv, 1, "", f"{type(exc).__name__}: {exc}\n")
             return done(argv, r.returncode, r.stdout, r.stderr)

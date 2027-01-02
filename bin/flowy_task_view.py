@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flowy_engine  # noqa: E402
 import flowy_statefile  # noqa: E402
 
 STAGES = ("plan", "implementation", "validate", "review", "fix", "pr-review", "pr-fixes", "merged")
@@ -377,7 +378,7 @@ def _model_task(view):
     """True for a task the page does not control: it is run from the board (the model engine)."""
     task = view.task
     engine, runner = view.state.get("engine"), task.get("runner")
-    if engine == "coordinator" or runner == "tick":
+    if flowy_engine.task_engine(view.state, view.n) in ("coordinator", "tick"):
         return False
     if runner is None and engine != "model" and not task.get("attempt"):
         return False  # not started: the status rules apply

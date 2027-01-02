@@ -44,6 +44,7 @@ import flowy_design  # noqa: E402
 import flowy_paths  # noqa: E402
 import flowy_approval  # noqa: E402
 import flowy_config  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_route  # noqa: E402
 import flowy_wscmds  # noqa: E402
 from flowy_launch import script_argv  # noqa: E402
@@ -259,7 +260,7 @@ def visual_findings(acs, tasks, section):
 
 def visual_config_finding(n, front, feat_state, design):
     """A FAIL message when a task with screens runs under a coordinator config stored without `visual`. Pure."""
-    if not flowy_design.enabled(design) or not flowy_design.screens_of(front) or feat_state.get("engine") != "coordinator":
+    if not flowy_design.enabled(design) or not flowy_design.screens_of(front) or flowy_engine.feature_engine(feat_state) != "coordinator":
         return None
     config = (feat_state.get("coordinator") or {}).get("config")
     if not isinstance(config, dict) or config.get("visual") is True:

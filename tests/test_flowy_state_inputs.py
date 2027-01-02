@@ -1037,10 +1037,12 @@ class EngineMoveTest(EngineRig):
                               "2": {"stage": "todo"},
                               "3": {"stage": "closed"},
                               "4": {"stage": "todo", "depends": [1]}})
-        self.init("engine", "coordinator", cmd="engine")
+        self.init("coordinator", cmd="engine")
         self.assertEqual(self.out.strip(), "ok")
         after = json.loads(self.bytes())
         block = after.pop("coordinator")
+        after.pop("updated", None)  # write_state stamps it
+        before.pop("updated", None)
         self.assertEqual(block, {"seen": [], "outbox": [], "timers": [], "seq": 0, "cap": 2,
                                  "config": {"timeout": 3600, "max_actions": 64, "max_fixes": 3, "level": "standard",
                                             "checks": ["lint", "unit"], "reviewers": ["reviewer"]}})
@@ -1051,7 +1053,7 @@ class EngineMoveTest(EngineRig):
         self.assertEqual(self.inbox(), [])
         with self.subTest("a second run changes nothing"):
             kept = self.bytes()
-            self.init("engine", "coordinator", cmd="engine")
+            self.init("coordinator", cmd="engine")
             self.assertEqual(self.out.strip(), "ok")
             self.assertEqual(self.bytes(), kept)
 
@@ -1071,7 +1073,7 @@ class EngineMoveTest(EngineRig):
                 self.stored(tasks)
                 kept = self.bytes()
                 with mock.patch.object(flowy_actions, "alive", return_value=alive):
-                    self.assertIsNone(self.init("engine", "coordinator", cmd="engine", code=1))
+                    self.assertIsNone(self.init("coordinator", cmd="engine", code=1))
                 self.assertIn(f"task {n}", self.err)
                 self.assertIn(reason, self.err)
                 self.assertIn(f"flowy {flowy_engine.LAST_TICK_RELEASE}", self.err)
@@ -1169,7 +1171,7 @@ class ClaimNextApprovalTest(Rig):
         return code, out.getvalue(), err.getvalue()
 
     def test_claim_refused_without_approval(self):
-        state = make_state(engine=None, approval_required=True, needs=[], requests=[],
+        state = make_state(engine="tick", approval_required=True, needs=[], requests=[],
                            tasks={"1": {"stage": "todo", "title": "one"}})
         state.pop("coordinator")
         self.save(state)
@@ -1187,7 +1189,7 @@ class ClaimNextApprovalTest(Rig):
 
     def test_open_review_continues_started_tasks_only(self):
         retry = {"id": "r1", "kind": "retry", "payload": {"task": 1, "attempt": 1, "stopped": True}, "status": "open"}
-        state = make_state(engine=None, approval_required=True, requests=[retry],
+        state = make_state(engine="tick", approval_required=True, requests=[retry],
                            needs=[{"id": "approve-plan", "text": "approve", "since": TS}],
                            tasks={"1": {"stage": "blocked", "attempt": 1, "runner": "tick", "title": "one",
                                         "flow": {"feature": FEATURE, "task": "1", "attempt": 1, "step": "failed",

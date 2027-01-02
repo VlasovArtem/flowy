@@ -507,7 +507,7 @@ class CliTest(Base):
         code, out, err = self.flowy("ws", "tick.max_fixes")
         self.assertEqual((code, out.strip()), (0, "5"), err)
         code, out, err = self.flowy("ws", "engine")
-        self.assertEqual((code, out.strip()), (0, "model"), err)
+        self.assertEqual((code, out.strip()), (0, "coordinator"), err)
         code, out, err = self.flowy("ws", "tick.ci")
         self.assertEqual((code, out.strip()), (0, "true"), err)
         write(self.xdg, "flowy/config.yaml", "tick:\n  ci: false\n")

@@ -156,7 +156,7 @@ cleanup:                            # optional; removal of merged tasks' leftove
   interval_minutes: 10              # minutes between automatic passes
   disposable: [__pycache__, "*.pyc", .pytest_cache, .ruff_cache, .mypy_cache, node_modules, .venv, build, dist, target]
                                     # glob patterns of ignored files that may go with a worktree
-engine: model                       # optional; model | tick | coordinator: who runs a task (see Task runner below)
+engine: coordinator                 # optional; coordinator (default) | model; tick is read as coordinator: who runs a task (see Task runner below)
 planning:                           # optional; flowy-feature steps 3.4, 4b and 5 (defaults shown)
   rounds:    {low: 0, medium: 2, high: 3}   # plan review -> revise rounds; delta review from round 2
   reviewers: {low: 0, medium: 1, high: 2}   # parallel plan reviewers, one lens each
@@ -183,7 +183,7 @@ board:
 
 **Away review rounds.** `planning.approval_rounds` is the number of away review rounds (`flowy away review`) a feature may fail before it gets the label `plan-failed` and the developer approves.
 
-**Task runner.** `engine` chooses who runs a task: `model`, the default (a coordinator session), or `tick` (`flowy tick <feature> --task <n>` drives the stored flow, and the orchestrator handles only the final row; see [runtime.md](runtime.md)). `flowy ws engine` prints the effective value, `model` when no level sets it. `coordinator` runs the whole feature in one coordinator process ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md), [coordinator.md](coordinator.md)); `flowy coordinate <feature>` starts it. `flowy-state init` stores the workspace's engine as `engine` in `state.json` when it creates the feature. Only `coordinator` is sticky: a later change of the setting does not move a started coordinator feature. For `model` and `tick` the stored value is a record; scheduling still follows the live workspace setting (`flowy_schedule_inputs.runner`), and a feature without a stored engine (made before the setting) behaves as model or tick. `flowy tick` refuses a feature whose stored engine is `coordinator` (exit 1), and `flowy coordinate` refuses any feature whose stored engine is not `coordinator`, or that has none (exit 2): a second writer would race `flowy-state`. `planning.runner` is the old name of `engine`: it is still read with a warning, and `flowy workspace update <name>` rewrites it. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)). `tick.companion_layout` (default `standard`; `tui` shows the task page, see [runtime.md](runtime.md#tick)) chooses what the task's parent session in agterm runs; any other value fails `flowy ws` validation.
+**Task runner.** `engine` chooses who runs a task: `coordinator`, the default, runs the whole feature in one coordinator process ([ADR 0057](adr/0057-run-each-feature-in-one-coordinator.md), [coordinator.md](coordinator.md); `flowy coordinate <feature>` starts it), or `model` (a coordinator session). `tick` is the removed third engine: a workspace or global `engine: tick` (or `planning.runner: tick`) is read as `coordinator` with one warning on stderr, and `flowy workspace update <name>` rewrites it. `flowy ws engine` prints the effective value, `coordinator` when no level sets it. `flowy-state init` stores the workspace's engine as `engine` in `state.json` when it creates the feature. The engine of an existing feature and of each of its tasks comes from `state.json` only (`bin/flowy_engine.py`); a later change of the setting never moves a started feature, and a feature without a stored engine (made before the setting) behaves as `model` unless a task has `runner: tick`. `flowy-state <feature> engine coordinator` moves an idle feature (every task `todo`, `merged`, `released` or `closed`, with no claim, open flow or live action) to the coordinator: it builds the coordinator block and fills missing `depends` from `1_plan.md`; otherwise it refuses and names the first other task. The coordinator cap is `planning.max_parallel_tasks`, else 2, stored at `init` in agterm and headless alike. `flowy tick` refuses a feature whose stored engine is `coordinator` (exit 1), and `flowy coordinate` refuses any feature whose stored engine is not `coordinator`, or that has none (exit 2): a second writer would race `flowy-state`. `planning.runner` is the old name of `engine`: it is still read with a warning, and `flowy workspace update <name>` rewrites it. `flowy tick` reads `planning.max_parallel_tasks` as the cap of running tick tasks (2 when not set, 1 outside agterm; an invalid value stops `claim-next` with exit 1). The budget stop of a tick feature: above 1.5 x the feature's `budget_usd` (a fixed factor, not `default_usd` or `stop_factor`; no stop when it is not set), or when the cost cannot be read, only tasks the developer requested start, and a `budget` need is raised ([runtime.md](runtime.md#tick)). `tick.companion_layout` (default `standard`; `tui` shows the task page, see [runtime.md](runtime.md#tick)) chooses what the task's parent session in agterm runs; any other value fails `flowy ws` validation.
 
 ## Global settings and `flowy config`
 
@@ -196,7 +196,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `cleanup.delete_remote_branch` | bool | true, false | false |
 | `cleanup.auto` | bool | true, false | false |
 | `cleanup.interval_minutes` | int | >= 1 | 10 |
-| `engine` | enum | model, tick, coordinator | model |
+| `engine` | enum | model, tick, coordinator | coordinator |
 | `planning.max_parallel_tasks` | int | >= 1 | 2 |
 | `planning.approval_rounds` | int | >= 1 | 2 |
 | `limits.new_tests_per_task` | int | >= 1 | 12 |
@@ -207,7 +207,7 @@ Whitelisted settings can also be set once for every workspace in the global file
 | `tick.companion_layout` | enum | standard, tui | standard |
 | `tick.ci` | bool | true, false | true |
 
-`engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `model`) with a deprecation warning on stderr.
+`engine` (who runs a task, see Task runner below) replaces `planning.runner`; the old key is still read (workspace `engine` > workspace `planning.runner` > global `engine` > `coordinator`) with a deprecation warning on stderr.
 
 ```
 flowy config list                         every key with its effective value and source (global | workspace | default)

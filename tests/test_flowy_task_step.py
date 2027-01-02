@@ -149,7 +149,7 @@ class GitFixtureMixin:
         (self.task / "0_plan.md").write_text(plan_text(**values))
 
     def write_config(self, text):
-        (self.root / "flowy.yaml").write_text(text)
+        (self.root / "flowy.yaml").write_text("engine: model\n" + text)
 
     def set_state_branch(self, value):
         path = self.feature / "state.json"
@@ -1009,7 +1009,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
                              'echo "tok-owner-$n"\n')
             write_executable(self.root / "stale-token.sh", "echo tok-stale-1\n")
             (home / "workspaces" / "stale" / "flowy.yaml").write_text(
-                f"repo: {stale_repo}\ngithub:\n  token_cmd: {self.root}/stale-token.sh\n")
+                f"repo: {stale_repo}\nengine: model\ngithub:\n  token_cmd: {self.root}/stale-token.sh\n")
             shutil.move(str(self.feature), str(home / "workspaces" / "owner" / "features" / "demo"))
             self.feature = home / "workspaces" / "owner" / "features" / "demo"
             self.task = self.feature / "tasks" / "3"
@@ -1026,7 +1026,7 @@ class TaskStepTest(GitFixtureMixin, unittest.TestCase):
                              '  fail) echo "boom: no auth" >&2; exit 1;;\n'
                              "esac\necho https://github.com/o/r/pull/77\n")
         github = f"github:\n  token_cmd: {self.root}/owner-token.sh\n" if token_cmd else ""
-        (home / "workspaces" / "owner" / "flowy.yaml").write_text(f"repo: {self.repo}\ngit:\n  base: main\n{github}")
+        (home / "workspaces" / "owner" / "flowy.yaml").write_text(f"repo: {self.repo}\nengine: model\ngit:\n  base: main\n{github}")
         self.env.update(KEEP="kept", GH_HOST="github.com", FLOWY_WS="stale", GH_TOKEN="")
         return home / "bin" / "flowy-task-step"
 

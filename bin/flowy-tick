@@ -46,7 +46,7 @@ import contextlib, fcntl, functools, hashlib, importlib.machinery, importlib.uti
 sys.dont_write_bytecode = True
 BIN = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))  # python3 -I does not add it
-import flowy_approval, flowy_design, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
+import flowy_approval, flowy_design, flowy_engine, flowy_scope, flowy_events, flowy_evidence, flowy_schedule, flowy_schedule_inputs, flowy_tick_report, flowy_tick_spec  # noqa: E402
 from flowy_actions import ActionError, read_task_session, restart_view, tree_sessions, action_dir, alive, action_folders, launcher_alive, start_time, state_lock, write_atomic  # noqa: E402
 from flowy_events import one_line  # noqa: E402
 from flowy_config import ConfigError, feature_workspace  # noqa: E402
@@ -858,10 +858,11 @@ def dependencies(fdir, current, n):
 def schedule_inputs(fdir):
     """(runner, cap, live model tasks), read before the tick lock: it runs `flowy` and maybe agtermctl."""
     try:
-        runner = flowy_schedule_inputs.runner(fdir)
+        state = read_state(fdir)
+        runner = flowy_engine.runner_of(state)
         cap = flowy_schedule_inputs.cap(fdir)
-        live = flowy_schedule_inputs.live_models(fdir, read_state(fdir).get("tasks", {}), runner)
-    except (flowy_schedule_inputs.InputError, ValueError) as exc:
+        live = flowy_schedule_inputs.live_models(fdir, state.get("tasks", {}), runner)
+    except (flowy_schedule_inputs.InputError, ValueError, OSError) as exc:
         raise TickError(str(exc)) from None
     return runner, cap, live
 
@@ -1177,10 +1178,7 @@ def wait_feature(fdir):
         except (ValueError, OSError) as exc:
             raise TickError(f"feature state cannot be read: {exc}") from None
 
-    try:
-        runner = flowy_schedule_inputs.runner(fdir)
-    except flowy_schedule_inputs.InputError as exc:
-        raise TickError(str(exc)) from None
+    runner = flowy_engine.runner_of(tasks_of())
     before = {n: (t.get("stage"), t.get("attempt") or 0) for n, t in tasks_of().get("tasks", {}).items()}
     while time.monotonic() < end:
         failed = set()

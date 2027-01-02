@@ -256,7 +256,7 @@ class ClaimTest(unittest.TestCase):
             fcntl.flock(hold, fcntl.LOCK_EX)
             procs = [subprocess.Popen([self.script, str(self.dir), "claim-next"], cwd=self.cwd, env=self.env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
-            self.wait_calls(6)  # both read the state and the config, and wait for the lock
+            self.wait_calls(4)  # both read the state and the config, and wait for the lock
             flow = {"attempt": 1, "step": "run", "open": [], "count": 0}  # what a pass that ran first left behind
             tasks = self.state()["tasks"]
             tasks["3"] = {"stage": "implementation", "runner": "tick", "attempt": 1, "flow": flow}
@@ -507,7 +507,7 @@ class ClaimTest(unittest.TestCase):
             fcntl.flock(hold, fcntl.LOCK_EX)
             proc = subprocess.Popen([self.script, str(self.dir), "claim-next"], cwd=self.cwd, env=self.env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.wait_calls(3)
+            self.wait_calls(2)
             self.put(tasks={"1": todo(), "2": todo(depends=[1])})  # written while the pass waits for the lock
             fcntl.flock(hold, fcntl.LOCK_UN)
         out, err = proc.communicate(timeout=60)
@@ -518,7 +518,7 @@ class ClaimTest(unittest.TestCase):
         self.put(tasks={"1": todo()})
         self.ok("claim-next")
         self.config(runner="model", cap=2)  # the workspace changed its runner after the claim
-        self.assertEqual(self.state()["engine"], "tick")
+        self.put(engine="model")  # the claim was not the tick's: the stored engine decides
         before = self.raw()
         r = self.cs("claim-refuse", "1", "why")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -589,7 +589,7 @@ class ClaimTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         free = []
         with open(self.dir / ".state.lock", "a") as probe:
-            for call in (1, 2, 3):  # each fake flowy call waits for its release file
+            for call in (1, 2):  # each fake flowy call waits for its release file
                 self.wait_calls(call)
                 try:
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -600,8 +600,8 @@ class ClaimTest(unittest.TestCase):
                 (self.root / f"release-{call}").write_text("")
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(free, [True, True, True], "the state lock was held while flowy ran")
-        self.assertEqual(len(self.calls()), 3, self.calls())  # engine, runtime, planning.max_parallel_tasks
+        self.assertEqual(free, [True, True], "the state lock was held while flowy ran")
+        self.assertEqual(len(self.calls()), 2, self.calls())  # runtime, planning.max_parallel_tasks
         self.assertEqual([p["task"] for p in json.loads(out)], [1])
 
     def test_no_agtermctl_without_model_session(self):
@@ -684,14 +684,13 @@ class ClaimTest(unittest.TestCase):
         self.config("beta", runner="model", cap=3)
         tasks = {"1": todo(), "2": todo(), "3": todo()}
         alpha = self.feature("alpha", tasks=tasks)
-        beta = self.feature("beta", tasks=tasks)
+        beta = self.feature("beta", tasks=tasks, engine="model")
         self.assertEqual([p["task"] for p in json.loads(self.ok("claim-next", fdir=alpha))], [1])  # cap 1
         self.assertEqual(json.loads(self.ok("claim-next", fdir=beta)), [])  # the runner there is model
         self.assertEqual(self.state(beta)["tasks"], tasks)
         calls = self.calls()
         self.assertTrue(calls and all(c.split()[0] in ("alpha", "beta") for c in calls), calls)
         self.assertTrue(any(c.startswith("alpha ws planning.max_parallel_tasks") for c in calls), calls)
-        self.assertTrue(any(c.startswith("beta ws engine") for c in calls), calls)  # key name: test_claim_refuse_uses_the_workspace_runner
 
 
 if __name__ == "__main__":

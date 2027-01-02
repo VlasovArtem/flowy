@@ -56,6 +56,7 @@ import flowy_route  # noqa: E402
 import flowy_scope  # noqa: E402
 import flowy_tick_report  # noqa: E402
 import flowy_commands  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_flow  # noqa: E402
 import flowy_inbox  # noqa: E402
@@ -617,10 +618,10 @@ def find_feature(name):
 def stored_engine(fdir):
     """The engine stored in state.json when it is text, else None (an unreadable state is the loop's to report)."""
     try:
-        engine = (flowy_store.load(fdir) or {}).get("engine")
+        st = flowy_store.load(fdir) or {}
+        return flowy_engine.feature_engine(st) if isinstance(st.get("engine"), str) else None
     except (flowy_store.StoreError, AttributeError):
         return None
-    return engine if isinstance(engine, str) else None
 
 
 def main(argv):

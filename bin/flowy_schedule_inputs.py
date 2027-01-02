@@ -159,7 +159,8 @@ def _setting(fdir, key):
 
 
 def runner(fdir):
-    """engine of the feature's workspace (`model` when not set)."""
+    """engine setting of the feature's workspace (`model` when not set): the engine of a new feature only; an existing
+    feature's engine comes from flowy_engine."""
     return _setting(fdir, "engine") or "model"
 
 

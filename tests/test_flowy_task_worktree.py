@@ -77,7 +77,7 @@ class Fixture:
         self.worktree_path = self.t / "flowy" / "workspaces" / ".worktrees" / "ws-demo-3"
 
     def write_config(self, generate=None, extra_steps=()):
-        lines = [f"repo: {self.repo}", "git:", "  base: main", "agents:", "  coordinator:",
+        lines = [f"repo: {self.repo}", "engine: model", "git:", "  base: main", "agents:", "  coordinator:",
                  "    provider: claude", "    model: claude-sonnet-5-5", "    effort: high"]
         if generate or extra_steps:
             lines += ["commands:", "  generate:"]

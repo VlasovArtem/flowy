@@ -5,6 +5,7 @@ read by the flowy board TUI. Agents write it only through this script (locked, a
 
   init --title T [--ticket K] [--budget USD|none] [--origin automation]
                                                create state.json (keeps it if present); records repo in state.local.json
+  engine coordinator                           move an idle feature (no running task) to the coordinator engine
   orchestrator [session-id [pane-id]] [--role planner|orchestrator]
                                                record the feature's orchestrator/coordinator session
                                                (aliases: coordinator, session; default: this agterm session);
@@ -220,6 +221,7 @@ import flowy_flow  # noqa: E402
 import flowy_version  # noqa: E402
 import flowy_schedule  # noqa: E402
 import flowy_schedule_inputs  # noqa: E402
+import flowy_engine  # noqa: E402
 import flowy_waiters  # noqa: E402
 import flowy_wake  # noqa: E402
 import flowy_store  # noqa: E402
@@ -240,7 +242,7 @@ KNOWN_COMMANDS = {
     "task", "stall-branch", "phase", "need", "done", "release", "close", "cleanup", "sync", "show",
     "event", "events", "event-done", "attempt", "pause",
     "flow-start", "decide", "flow-continue", "flow-pr-round", "claim-next", "claim-refuse", "needs-plan", "wait",
-    "approve", "reject", "approval-round", "adopt",
+    "approve", "reject", "approval-round", "adopt", "engine",
 }
 
 
@@ -672,11 +674,9 @@ def wait_any(fdir, path, args):
             fail(why)
     agterm = flowy_schedule_inputs.runtime(fdir) == "agterm"
     try:
-        runner = flowy_schedule_inputs.runner(fdir)
-    except flowy_schedule_inputs.InputError as e:
-        if not (unlimited and ": flowy: no workspace " in str(e)):  # a feature outside a workspace has no engine
-            fail(str(e))
-        runner = "model"
+        runner = flowy_engine.runner_of(flowy_statefile.load(fdir))
+    except (OSError, ValueError):
+        runner = "model"  # no readable state yet: the wait below reports it
     seen = [None, None]  # when the listing was fetched, the listing
     fetch = {"thread": None, "result": None}
 
@@ -1727,7 +1727,7 @@ def claim_inputs(fdir, path):
             t.get("runner") in (None, "", "tick") for t in tasks.values()):
         return None  # no task that can be the tick's (a closed one still has its need to close)
     try:
-        runner = flowy_schedule_inputs.runner(fdir)
+        runner = flowy_engine.runner_of(st)
         if not any(flowy_schedule.tick_owned(t, runner) for t in tasks.values()):
             return None
         cap = flowy_schedule_inputs.cap(fdir)
@@ -2987,8 +2987,7 @@ def stored_engine(fdir):
         st = flowy_statefile.load(fdir)
     except (OSError, ValueError):
         return None
-    engine = st.get("engine") if isinstance(st, dict) else None
-    return engine if isinstance(engine, str) else None
+    return flowy_engine.feature_engine(st) if isinstance(st, dict) and isinstance(st.get("engine"), str) else None
 
 
 def automation_marker_ok(fdir):
@@ -3010,22 +3009,28 @@ def require_automation_marker(fdir):
 
 def new_feature_engine(fdir):
     """The engine setting of the feature's workspace, read once when the feature starts; None when there is none
-    (a folder outside a workspace) or it cannot be read: init never fails for it."""
+    (a folder outside a workspace). A setting that is not valid fails init before anything is written; a
+    warning of the read (engine tick) shows."""
+    ws = fdir.parent.parent
     try:
-        ws = fdir.parent.parent
         if fdir.parent.name != "features" or not (ws / "flowy.yaml").is_file():
             return None
-        with contextlib.redirect_stderr(io.StringIO()):  # no deprecation line from a read init did not ask for
-            value = flowy_config.get("engine", ws)
-        return value if isinstance(value, str) else None
+        value = flowy_config.get("engine", ws)
+    except flowy_config.ConfigError as err:
+        die(f"init: {err}")
     except Exception:
         return None
+    return value if isinstance(value, str) else None
+
+
+class InitError(Exception):
+    """The coordinator block cannot be built."""
 
 
 def coordinator_block(fdir):
-    """The `coordinator` block of a new coordinator feature: the default flow config the tick engine builds
-    (`flow_config` of flowy-tick, reused in-process, with the standard review level) and `cap` when the workspace
-    sets one. Failure to read the workspace is one warning line and no config; init never fails for it."""
+    """The `coordinator` block of a coordinator feature: the default flow config the tick engine builds
+    (`flow_config` of flowy-tick, reused in-process, with the standard review level) and `cap`
+    (planning.max_parallel_tasks, else 2). InitError when the config cannot be built."""
     block = {"seen": [], "outbox": [], "timers": [], "seq": 0}
     try:
         loader = importlib.machinery.SourceFileLoader("flowy_tick_config", str(pathlib.Path(__file__).resolve().parent / "flowy-tick"))
@@ -3042,13 +3047,10 @@ def coordinator_block(fdir):
             else:
                 os.environ["FLOWY_WS"] = saved
         key = "planning.max_parallel_tasks"
-        with contextlib.redirect_stderr(io.StringIO()):
-            value, source = flowy_config.effective(fdir.parent.parent, keys=[key])[key]
-        if source != "default" and type(value) is int and value >= 1:
-            block["cap"] = value
+        value = flowy_config.effective(fdir.parent.parent, keys=[key])[key][0]
+        block["cap"] = flowy_schedule.cap_value(value)
     except Exception as e:
-        block.pop("cap", None)
-        print(f"flowy-state: init: coordinator.config not stored: {one_line(str(e))}", file=sys.stderr)
+        raise InitError(one_line(str(e))) from e
     return block
 
 
@@ -3112,7 +3114,10 @@ def init_coordinator_feature(fdir, st, args):
     tasks = st.get("tasks") or {}
     if (fdir.parent.parent / "flowy.yaml").is_file() and not any(
             isinstance(t, dict) and isinstance(t.get("flow"), dict) for t in tasks.values()):
-        fresh = coordinator_block(fdir).get("config")
+        try:
+            fresh = coordinator_block(fdir).get("config")
+        except InitError as e:
+            refuse_flow("init", f"coordinator flow config: {e}")
         if isinstance(fresh, dict) and fresh != (st.get("coordinator") or {}).get("config"):
             parts["config"] = fresh
     if not parts:
@@ -3441,6 +3446,41 @@ def run_adopt(fdir, args):
     print(f"adopted: {name}")
 
 
+def run_engine(fdir, args):
+    """`engine coordinator`: move an idle feature that is not a coordinator feature to the coordinator engine
+    (ADR 0082). The check and the write are under one lock; the only writer of the stored engine."""
+    if args != ["coordinator"]:
+        die("engine coordinator")
+    if not (fdir / "state.json").exists():
+        die("no state.json: run init first")
+    with open(fdir / ".state.lock", "w") as lock:
+        lock_exclusive(lock)
+        try:
+            st = flowy_statefile.load(fdir)
+        except (OSError, ValueError) as e:
+            refuse_flow("engine", f"state.json cannot be read: {e}")
+        if flowy_engine.feature_engine(st) == COORDINATOR:
+            print("ok")
+            return
+        busy = flowy_engine.busy_task(fdir, st)
+        if busy:
+            refuse_flow("engine", f"task {busy[0]} is {busy[1]}: finish the feature with flowy "
+                        f"{flowy_engine.LAST_TICK_RELEASE} or close it")
+        try:
+            block = coordinator_block(fdir)
+        except InitError as e:
+            refuse_flow("engine", f"coordinator flow config: {e}")
+        _, deps = flowy_schedule_inputs.graph(fdir, st)
+        for key, task in (st.get("tasks") or {}).items():
+            if isinstance(task, dict) and not task.get("depends") and deps.get(int(key) if str(key).isdigit() else key):
+                task["depends"] = list(deps[int(key)])
+        st["engine"] = COORDINATOR
+        st["coordinator"] = block
+        items = write_state(fdir, st)
+    print("ok")
+    flowy_notify.send(fdir, items)  # never under the lock
+
+
 def dispatch(fdir, cmd, args):
     if os.environ.get("FLOWY_RESULT") and (cmd not in ALLOWED_IN_ACTIONS or (cmd == "event" and "--done" in args)):
         print(f"flowy-state: {cmd}: refused inside an action (FLOWY_RESULT is set): report the result instead",
@@ -3453,6 +3493,9 @@ def dispatch(fdir, cmd, args):
         sys.exit(1)
     if cmd == "adopt":  # never an inbox input
         run_adopt(fdir, args)
+        return
+    if cmd == "engine":
+        run_engine(fdir, args)
         return
     refuse_foreign_start(fdir, cmd, args)
     if cmd == "init" and "--origin" in args:  # before the coordinator dispatch: an existing feature is refused too
@@ -3536,8 +3579,8 @@ def dispatch(fdir, cmd, args):
         if len(args) != 2:
             die('claim-refuse <n> "<reason>"')
         try:
-            runner = flowy_schedule_inputs.runner(fdir)
-        except flowy_schedule_inputs.InputError as e:
+            runner = flowy_engine.runner_of(flowy_statefile.load(fdir))
+        except (OSError, ValueError) as e:
             refuse_flow("claim-refuse", e)
     if cmd == "release":
         check_feature_pr_merged(fdir)  # gh runs without the lock
@@ -3576,7 +3619,10 @@ def dispatch(fdir, cmd, args):
                 if engine:
                     st["engine"] = engine
                 if engine == COORDINATOR:
-                    st["coordinator"] = coordinator_block(fdir)
+                    try:
+                        st["coordinator"] = coordinator_block(fdir)
+                    except InitError as e:
+                        refuse_flow("init", f"coordinator flow config: {e}")
             if "--budget" in opts:
                 st["budget_usd"] = None if opts["--budget"] == "none" else float(opts["--budget"])
             if "--title" in opts:
