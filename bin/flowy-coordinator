@@ -112,9 +112,13 @@ def append_note(plan, block):
     return plan.rstrip(b"\n") + f"\n\n{block}\n".encode()
 
 
+_CONFIG = object()  # `pr_poll` default: read coordinator.pr_poll_seconds from the settings
+
+
 class Loop:
     def __init__(self, fdir, ctx=None, clock=None, sleep=time.sleep, poll=POLL, hook=None, inspect=probe,
-                 configure=None):
+                 configure=None, pr_poll=_CONFIG):
+        self.pr_poll = pr_poll  # seconds between the polls of the open task PRs, or None for no poll timer
         self.configure = configure or flow_config
         self.configs = {}  # flow config per review level, for this process
         self.fdir = pathlib.Path(fdir)

@@ -28,6 +28,7 @@ from tests.test_flowy_step_feature import PASS, feature
 sys.path.insert(0, str(BIN))
 import flowy_actions  # noqa: E402
 import flowy_commands  # noqa: E402
+import flowy_config  # noqa: E402
 import flowy_events  # noqa: E402
 import flowy_inbox  # noqa: E402
 import flowy_statefile  # noqa: E402
@@ -121,9 +122,12 @@ class PollWorld(World):
     """A world whose background helpers answer late: a poll-pr helper writes its pr-state input after `delay` reaps
     (the loop reaps once per sleep), and counts as in flight until then, like the real runner."""
 
-    def __init__(self, fdir, observations, delay=2, silent=()):
+    def __init__(self, fdir, observations, delay=2, silent=(), clock=None):
+        """`observations` maps a task to one observation, or to a list used in order (`None`: the helper wrote
+        nothing, like a failed gh)."""
         super().__init__(fdir, silent)
         self.observations, self.delay, self.helpers, self.late = observations, delay, [], []
+        self.clock, self.wrote = clock, []  # (task, state, fake seconds) of each pr-state written
 
     def start(self, argv, cwd=None, log=None):
         name = flowy_commands.helper_of(argv)
@@ -143,8 +147,13 @@ class PollWorld(World):
                 self.helpers.remove(helper)
                 n = helper[1]
                 task = flowy_store.load(self.fdir)["tasks"][n]
-                obs = self.observations.pop(n, None)
+                obs = self.observations.get(n)
+                if isinstance(obs, list):
+                    obs = obs.pop(0) if obs else None
+                else:
+                    self.observations.pop(n, None)
                 if obs is not None:
+                    self.wrote.append((n, obs["state"], self.clock.t if self.clock else 0))
                     flowy_inbox.write(self.fdir / "inbox", flowy_commands.pr_input(
                         "f", n, task["attempt"], task["pr"], obs, "2026-12-27T14:00:00"))
                     self.late.append(n)
@@ -161,12 +170,12 @@ class Rig:
         flowy_store.save(self.fdir, state)
         self.world, self.clock, self.lines = World(self.fdir, silent), Clock(), []
 
-    def loop(self, hook=None, poll=0.2, configure=None):
+    def loop(self, hook=None, poll=0.2, configure=None, pr_poll=None):
         ctx = flowy_commands.Context(self.fdir, self.world, lambda fdir, n, action, flow: {"argv": ["agent"], "cwd": str(fdir)},
                                      self.clock.now, self.lines.append)
         return C.Loop(self.fdir, ctx, clock=self.clock.now, sleep=self.clock.sleep, poll=poll, hook=hook,
                       inspect=lambda folder: (False, "gone"),
-                      configure=configure or (lambda fdir, plan: dict(self.config)))
+                      configure=configure or (lambda fdir, plan: dict(self.config)), pr_poll=pr_poll)
 
     def state(self):
         return flowy_store.load(self.fdir)
@@ -742,6 +751,61 @@ class LoopPollTest(LoopCase):
         self.assertEqual(rig.world.helpers, [])
         self.assertEqual(rig.state()["tasks"], before["tasks"])
 
+    def waiting(self, name, observations=None):
+        rig = Rig(self.tmp, name)
+        state = waiting_feature()
+        state["coordinator"]["config"] = dict(SMALL)
+        flowy_store.save(rig.fdir, state)
+        rig.world = PollWorld(rig.fdir, {} if observations is None else observations, clock=rig.clock)
+        return rig
+
+    def test_the_interval_comes_from_the_workspace_setting(self):
+        key = "coordinator.pr_poll_seconds"
+        start = BASE.isoformat(timespec="seconds")
+
+        def timers(rig):
+            return [t for t in rig.state()["coordinator"]["timers"] if t["kind"] == "pr-poll"]
+
+        def due(seconds):
+            return (BASE + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+
+        with self.subTest("a setting"):
+            rig = self.waiting("p300")
+            with mock.patch.object(flowy_config, "get", autospec=True, return_value=300) as get:
+                rig.loop(pr_poll=C._CONFIG).start()
+            self.assertEqual([c[0][0] for c in get.call_args_list], [key])
+            self.assertEqual([t["due"] for t in timers(rig)], [due(300)])
+            self.assertNotIn("pr_poll", rig.state()["coordinator"])
+        with self.subTest("a bad setting"):
+            rig = self.waiting("pbad")
+            with mock.patch.object(flowy_config, "get", autospec=True,
+                                   side_effect=flowy_config.ConfigError(f"{key} must be an int")):
+                rig.loop(pr_poll=C._CONFIG).start()
+            self.assertEqual([t["due"] for t in timers(rig)], [due(120)])
+            self.assertEqual(len([l for l in rig.lines if key in l]), 1)
+            self.assertNotIn("pr_poll", rig.state()["coordinator"])
+        with self.subTest("none"):
+            rig = self.waiting("pnone")
+            rig.loop(pr_poll=None).start()
+            self.assertEqual(timers(rig), [])
+            self.assertNotIn("pr_poll", rig.state()["coordinator"])
+        self.assertEqual(start, due(0))
+
+    def test_the_poll_timer_finds_a_merge_after_a_failed_poll_and_the_loop_exits(self):
+        merged = flowy_commands.observe(MERGED, 0)
+        rig = self.waiting("pmerge", {"1": [None, None, merged], "2": [merged]})
+        self.assertEqual(rig.loop(pr_poll=60).run(), 0)
+        state = rig.state()
+        wrote = [t for n, s, t in rig.world.wrote if n == "1" and s == "merged"]
+        self.assertEqual(len(wrote), 1)
+        seen_at = (datetime.fromisoformat(state["tasks"]["1"]["updated"]) - BASE).total_seconds()
+        self.assertLessEqual(seen_at, wrote[0] + 60 + 10)
+        self.assertEqual((state["tasks"]["1"]["stage"], state["tasks"]["2"]["stage"]), ("merged", "merged"))
+        self.assertEqual(state["tasks"]["2"]["pr"], 102)  # task 2 started and shipped in the same run
+        self.assertEqual(state["coordinator"]["timers"], [])
+        self.assertEqual((rig.world.helpers, rig.inbox()), ([], []))
+        self.assertEqual([i for i in state["coordinator"]["seen"] if i.startswith("timer-pr-poll")], [])
+
 
 class LoopExitTest(LoopCase):
     def test_it_exits_at_once_when_nothing_is_open_no_timer_is_set_and_the_inbox_is_empty(self):
@@ -944,7 +1008,7 @@ class RealCase(unittest.TestCase):
 
     def env(self, script, **extra):
         return dict(os.environ, FLOWY_RUNTIME="harness", FLOWY_TEST="1", FLOWY_COORDINATOR_AGENT=str(script), FLOWY_BIN=str(BIN),
-                    FLOWY_EXEC_GRACE="0.2", **extra)
+                    FLOWY_EXEC_GRACE="0.2", FLOWY_PR_POLL="off", **extra)
 
     def start(self, script, **extra):
         proc = subprocess.Popen([sys.executable, "-I", COORD, str(self.fdir), "--poll", "0.02"],

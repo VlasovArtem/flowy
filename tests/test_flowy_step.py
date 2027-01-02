@@ -3,6 +3,7 @@ import ast
 import json
 import sys
 import unittest
+from datetime import datetime, timedelta
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import flowy_flow
 import flowy_events
+import flowy_step
 from flowy_step import due_inputs, outbox_done, recover, recovery, step
 
 CASES = json.loads((ROOT / "tests/fixtures/flow/transitions.json").read_text())
@@ -801,6 +803,21 @@ class OutboxTest(unittest.TestCase):
         self.assertEqual(outbox_done(left, ["nope"]), left)
 
 
+def at(seconds, base=NOW):
+    return (datetime.fromisoformat(base) + timedelta(seconds=seconds)).isoformat()
+
+
+def poll_state(fact=120, **extra):
+    state = feature_state({1: {"pr": 7, "stage": "pr-review"}, 2: {"pr": 8, "stage": "merged"}}, **extra)
+    if fact is not None:
+        state["coordinator"]["pr_poll"] = fact
+    return state
+
+
+def poll_timers(state):
+    return [t for t in state["coordinator"]["timers"] if t.get("kind") == "pr-poll"]
+
+
 class TimerTest(unittest.TestCase):
     def test_each_open_action_has_an_action_timeout(self):
         state, _ = started()
@@ -876,6 +893,85 @@ class TimerTest(unittest.TestCase):
         for data in ({}, {"timer": "x"}, {"timer": "x", "kind": "other"}, {"timer": 3, "kind": "wake"}):
             with self.subTest(data), self.assertRaises(ValueError):
                 step(state, dict(inp("timer", "timer-x"), data=data), NOW)
+
+    def test_a_pr_poll_timer_is_armed_while_a_task_pr_is_open(self):
+        want = [{"id": "pr-poll", "kind": "pr-poll", "due": at(120)}]
+        new, _ = step(poll_state(), change("sc-1", op="sync"), NOW)
+        self.assertEqual(poll_timers(new), want)
+        self.assertNotIn("task", poll_timers(new)[0])
+        later, _ = step(new, change("sc-2", op="sync"), at(50))
+        self.assertEqual(poll_timers(later), want)  # a later step keeps the same due
+        for name, state, expect in (
+                ("every PR ended", feature_state({1: {"pr": 7, "stage": "merged"}, 2: {"pr": 8, "stage": "closed"}},
+                                                 ), []),
+                ("no fact", poll_state(None), []),
+                ("zero", poll_state(0), want), ("text", poll_state("60"), want), ("bool", poll_state(True), want),
+                ("held", poll_state(approval_required=True), want)):
+            with self.subTest(name):
+                if name == "every PR ended":
+                    state["coordinator"]["pr_poll"] = 120
+                    state["coordinator"]["timers"] = [{"id": "pr-poll", "kind": "pr-poll", "due": at(60)}]
+                got, _ = step(state, change("sc-1", op="sync"), NOW)
+                self.assertEqual(poll_timers(got), expect)
+        state = poll_state(60)
+        self.assertEqual(poll_timers(step(state, change("sc-1", op="sync"), NOW)[0])[0]["due"], at(60))
+
+    def test_a_due_pr_poll_polls_each_open_pr_and_arms_again(self):
+        state = feature_state({1: {"pr": 7, "stage": "pr-review"}, 2: {"pr": 8, "stage": "merged"},
+                               4: {"pr": 9, "stage": "testing"}})
+        state["coordinator"]["pr_poll"] = 120
+        armed, _ = step(state, change("sc-1", op="sync"), NOW)
+        self.assertEqual(due_inputs(armed, at(119)), [])
+        events = due_inputs(armed, at(120))
+        self.assertEqual(len(events), 1)
+        [event] = events
+        self.assertEqual(event["data"], {"timer": "pr-poll", "kind": "pr-poll", "due": at(120)})
+        self.assertNotIn("task", event)
+        new, commands = step(armed, event, at(120))
+        self.assertEqual([(c["task"], c["pr"]) for c in kinds(commands, "poll-pr")], [("1", 7), ("4", 9)])
+        self.assertEqual(poll_timers(new), [{"id": "pr-poll", "kind": "pr-poll", "due": at(240)}])
+        self.assertNotIn(event["id"], new["coordinator"]["seen"])
+        self.assertEqual(new["coordinator"]["seq"], armed["coordinator"]["seq"] + 1)
+        again, more = step(new, event, at(121))  # the replay carries the old due
+        self.assertEqual(kinds(more, "poll-pr"), [])
+        self.assertEqual(poll_timers(again), poll_timers(new))
+
+    def test_a_poll_that_brought_nothing_is_tried_again_and_a_merge_starts_the_dependent_task(self):
+        flow = {"feature": "f", "task": "1", "attempt": 1, "step": "done", "open": [], "count": 9, "pr": 7}
+        state = feature_state({1: {"pr": 7, "stage": "pr-review", "attempt": 1, "flow": dict(flow, config=CONFIG)},
+                               2: {"depends": [1]}})
+        state["coordinator"]["pr_poll"] = 120
+        armed, _ = step(state, change("sc-1", op="sync"), NOW)
+        firing = due_inputs(armed, at(120))
+        self.assertEqual(len(firing), 1)
+        [first] = firing
+        one, commands = step(armed, first, at(120))
+        self.assertEqual([(c["task"], c["pr"]) for c in kinds(commands, "poll-pr")], [("1", 7)])
+        firing = due_inputs(one, at(240))
+        self.assertEqual(len(firing), 1)
+        [second] = firing
+        self.assertNotEqual(first["id"], second["id"])  # gh failed: no pr-state came
+        two, commands = step(one, second, at(240))
+        self.assertEqual([(c["task"], c["pr"]) for c in kinds(commands, "poll-pr")], [("1", 7)])
+        self.assertEqual(len(poll_timers(two)), 1)
+        merged, commands = step(two, pr_state("pr-1-7-aa", "merged", "passed", pr=7), at(250))
+        self.assertEqual((stage_of(merged, 1), launched(commands)), ("merged", [("2", "branch")]))
+        self.assertEqual(poll_timers(merged), [])
+
+    def test_pr_poll_firings_do_not_push_other_ids_out_of_seen(self):
+        state = feature_state({1: {"pr": 7, "stage": "pr-review"}})
+        state["coordinator"]["pr_poll"] = 120
+        state, _ = step(state, change("sc-old", op="sync"), NOW)
+        self.assertIn("sc-old", state["coordinator"]["seen"])
+        clock = 0
+        for _ in range(flowy_step.SEEN_MAX + 1):
+            clock += 120
+            events = due_inputs(state, at(clock))
+            self.assertEqual(len(events), 1)
+            state, _ = step(state, events[0], at(clock))
+        self.assertIn("sc-old", state["coordinator"]["seen"])
+        again, commands = step(state, change("sc-old", op="sync"), at(clock))
+        self.assertEqual((again, commands), (state, []))
 
 
 def started_at(now):
@@ -1401,6 +1497,21 @@ class RecoveryTest(unittest.TestCase):
         done = done_state()
         self.assertEqual(recovery(done, {}), [])
         self.assertEqual(recovery(state_with(), {}), [])
+
+    def test_a_restart_arms_the_pr_poll_timer(self):
+        want = [{"id": "pr-poll", "kind": "pr-poll", "due": at(120)}]
+        new, commands = recover(poll_state(), {}, NOW)
+        self.assertEqual(poll_timers(new), want)
+        self.assertIn("recover-poll-1-7", [c["id"] for c in commands])
+        stored = poll_state()
+        stored["coordinator"]["timers"] = [{"id": "pr-poll", "kind": "pr-poll", "due": at(-30)}]
+        kept, _ = recover(stored, {}, NOW)
+        self.assertEqual(poll_timers(kept), [{"id": "pr-poll", "kind": "pr-poll", "due": at(-30)}])
+        self.assertEqual(len(due_inputs(kept, NOW)), 1)  # it fires at once
+        held_new, _ = recover(poll_state(approval_required=True), {}, NOW)
+        self.assertEqual(poll_timers(held_new), want)
+        bare, _ = recover(poll_state(None), {}, NOW)
+        self.assertEqual(poll_timers(bare), [])
 
     def test_a_missing_claim_launches_again_with_the_same_id(self):
         state = self.running()

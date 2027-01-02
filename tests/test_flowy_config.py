@@ -216,6 +216,20 @@ class MergeTest(Base):
                     flowy_config.get(key, self.ws)
                 self.assertIn(key, str(cm.exception))
             self.global_yaml('cleanup:\n  auto: "true"\n')
+        with self.subTest("coordinator.pr_poll_seconds"):
+            key = "coordinator.pr_poll_seconds"
+            self.assertIn(key, flowy_config.KEYS)
+            self.ws_yaml("repo: /x\n")
+            self.global_yaml("")
+            self.assertEqual(flowy_config.get(key, self.ws), 120)
+            self.ws_yaml("coordinator:\n  pr_poll_seconds: 300\n")
+            self.assertEqual(flowy_config.get(key, self.ws), 300)
+            for raw in ("29", '"60"', "true", "1.5"):
+                self.ws_yaml(f"coordinator:\n  pr_poll_seconds: {raw}\n")
+                with self.assertRaises(flowy_config.ConfigError) as cm:
+                    flowy_config.get(key, self.ws)
+                self.assertIn(key, str(cm.exception))
+            self.global_yaml('cleanup:\n  auto: "true"\n')
         with self.subTest("null is unset"):
             self.ws_yaml("tick:\n  max_fixes: null\n")
             self.assertEqual(flowy_config.get("tick.max_fixes", self.ws), 3)
