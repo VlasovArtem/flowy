@@ -119,6 +119,19 @@ class ModelTest(unittest.TestCase):
             empty = board_model.workspace_counts([])
             self.assertEqual([empty[k] for k in ("blocked", "processing", "open", "ready", "cost", "inbox")], [0] * 6)
 
+    def test_workspace_leader_text(self):
+        import flowy_agents
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            write(root, "a/flowy.yaml", "repo: /x\nagents:\n  leader: {provider: claude, model: claude-opus-5-5}\n")
+            write(root, "b/flowy.yaml", "repo: /x\n")
+            write(root, "c/flowy.yaml", "repo: /x\n")
+            with mock.patch.object(flowy_agents, "load_agents", autospec=True, return_value={}):
+                self.assertEqual(board_model.leader_text(root / "a"), "claude/claude-opus-5-5")
+                self.assertEqual(board_model.leader_text(root / "b"), "claude/claude-sonnet-5-5")
+                with mock.patch.object(board_model, "_yq", return_value=""):
+                    self.assertEqual(board_model.leader_text(root / "c"), "claude/claude-sonnet-5-5")
+
     def test_foreign_feature_reads_without_sessions(self):
         """A feature committed on another device (machine keys, no local file) reads as not taken over."""
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:

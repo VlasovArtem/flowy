@@ -80,6 +80,11 @@ def feature_cost(d: pathlib.Path) -> float:
     return total
 
 
+def leader_text(ws_dir: pathlib.Path) -> str:
+    """`provider/model` of the effective leader role. Stub: not implemented yet."""
+    return ""
+
+
 def _repo_text(ws: pathlib.Path) -> str:
     """The workspace repo (flowy.local.yaml over flowy.yaml); empty when unset or unreadable: the board never fails on it."""
     try:

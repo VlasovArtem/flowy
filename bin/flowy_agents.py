@@ -435,6 +435,11 @@ def planner_selector(env=os.environ):
     return env.get("FLOWY_ORCHESTRATOR_AGENT") or None
 
 
+def leader_role(workspace_roles, global_roles=None, model=None):
+    """The effective leader role; `model` replaces only the model. Stub: not implemented yet."""
+    return {}
+
+
 def override_roles(roles, selector, orch_selector, accounts):
     """Apply FLOWY_AGENT / the planning selector (planner role only) to merged roles; returns (roles, kept).
 

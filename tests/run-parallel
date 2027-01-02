@@ -369,6 +369,8 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     "test_flowy_agent_override": (
         "EffectiveRolesIgnoreEnvTest.*",
         "OverrideRolesTest.*",
+        "RoleLayerTest.test_leader_and_advisor_roles",
+        "RoleLayerTest.test_leader_role_helper",
     ),
     "test_flowy_agterm": (
         "Agterm.test_preserve_conflicts",
@@ -406,6 +408,7 @@ _MOVED_UNIT_TESTS = {  # cases that make no external call under the unit guard a
     ),
     "test_flowy_config": (
         "MergeTest.test_every_key_is_in_the_docs_table",
+        "MergeTest.test_leader_keys_validate",
     ),
     "test_flowy_cost": (
         "FlowyCostTest.test_render_sessions_startup_column",

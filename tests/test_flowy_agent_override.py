@@ -276,6 +276,26 @@ class RoleLayerTest(unittest.TestCase):
         self.assertEqual(out["plan_approver"]["provider"], "claude")
         self.assertIn("plan_approver", [k[0] for k in kept])
 
+    def test_leader_and_advisor_roles(self):
+        merged = flowy_agents.effective_roles({}, {})
+        self.assertEqual((merged.get("leader"), merged.get("advisor")), (role(SONNET), role(OPUS)))
+        self.assertEqual(flowy_agents.effective_roles({}, {"leader": role(HAIKU)}).get("leader"), role(HAIKU))
+        merged = flowy_agents.effective_roles({"leader": role(OPUS)}, {"leader": role(HAIKU)})
+        self.assertEqual(merged.get("leader"), role(OPUS))
+        old = flowy_agents.effective_roles({}, {"planner": role("P")})
+        self.assertEqual((old.get("leader"), old.get("advisor")), (role(SONNET), role(OPUS)))
+        self.assertEqual(old["planner"], role("P"))
+        self.assertEqual(old["plan_approver"], role(OPUS))
+        issues = list(flowy_agents.role_issues({"leader": role("gpt-6.2-sol", "codex")}))
+        self.assertTrue(any("agents.leader.provider" in str(i) for i in issues), issues)
+
+    def test_leader_role_helper(self):
+        self.assertEqual(flowy_agents.leader_role({}, {}), role(SONNET))
+        self.assertEqual(flowy_agents.leader_role({}, {"leader": role(HAIKU)}), role(HAIKU))
+        self.assertEqual(flowy_agents.leader_role({"leader": role(OPUS)}, {"leader": role(HAIKU)}), role(OPUS))
+        self.assertEqual(flowy_agents.leader_role({}, {}, model="claude-opus-5-5"), role(OPUS))
+        self.assertEqual(flowy_agents.leader_role({"leader": role(HAIKU)}, None, model=OPUS), role(OPUS))
+
     def test_legacy_and_new_layers(self):
         cases = [
             ("legacy", {"orchestrator": role("X"), "runner": role("Y")}, ("X", "Y", "Y")),
